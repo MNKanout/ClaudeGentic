@@ -151,7 +151,8 @@ export class AgentManager extends EventEmitter {
     const view = agent.view;
     if (message.type === 'system' && message.subtype === 'init') {
       // A project's own Claude settings can supply an API key; that would bill
-      // the paid API instead of the Max plan, so stop before any work happens.
+      // the paid API instead of the Max plan. Stop on the first turn, as soon
+      // as the session reports it (its first request may already be in flight).
       if (message.apiKeySource !== 'none') {
         agent.queue.close();
         agent.session.close();

@@ -20,6 +20,8 @@ npm install
 npm start
 ```
 
+Type into the Conversation box, for example "start an agent in billing to fix the failing test" or "what happened in billing?". Projects are the folders in `~/dev`. Each agent gets a card on the left showing its status and recent activity. Until approvals arrive, agents can only do what Claude Code allows without asking (such as reading files); anything else is refused and shown on the card.
+
 ## Check the Claude login
 
 Sends one tiny Haiku query through the Agent SDK and confirms it used your subscription login, not an API key:
@@ -31,6 +33,7 @@ npm run smoke
 ## Checks
 
 ```bash
+npm test
 npm run typecheck
 npm run lint
 ```

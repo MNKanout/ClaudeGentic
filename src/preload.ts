@@ -1,3 +1,16 @@
-// oxlint-disable eslint-plugin-unicorn/no-empty-file
-// See the Electron documentation for details on how to use preload scripts:
-// https://www.electronjs.org/docs/latest/tutorial/process-model#preload-scripts
+// Exposes a narrow API to the renderer as `window.api`.
+// See https://www.electronjs.org/docs/latest/tutorial/process-model#preload-scripts
+import { contextBridge, ipcRenderer } from 'electron';
+import type { AppState, RendererApi } from './shared/types';
+
+const api: RendererApi = {
+  send: (text) => ipcRenderer.send('send', text),
+  getState: () => ipcRenderer.invoke('get-state'),
+  onState: (callback) => {
+    const listener = (_event: unknown, state: AppState) => callback(state);
+    ipcRenderer.on('state', listener);
+    return () => ipcRenderer.removeListener('state', listener);
+  },
+};
+
+contextBridge.exposeInMainWorld('api', api);

@@ -70,8 +70,8 @@ export function createToolHandlers(
       message: string;
     }): Promise<string> {
       const { project } = await resolveProject(args.project);
-      if (!manager.has(project)) {
-        return `No agent has been started in ${project} yet. Use start_agent.`;
+      if (!manager.isRunning(project)) {
+        return `No agent is running in ${project}. Use start_agent to start one.`;
       }
       manager.send(project, args.message);
       return `Sent to the ${project} agent.`;

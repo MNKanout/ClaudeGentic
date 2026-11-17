@@ -38,7 +38,15 @@ export class Orchestrator extends EventEmitter {
   // Send what the user typed (later: said). Starts the session on first use,
   // or again after a failure.
   send(text: string): void {
-    if (!this.queue) this.startSession();
+    try {
+      if (!this.queue) this.startSession();
+    } catch (err) {
+      this.emit(
+        'failure',
+        `The orchestrator could not start: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
     this.queue!.push(userMessage(text, true));
     this.setBusy(true);
   }

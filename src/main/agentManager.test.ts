@@ -36,7 +36,7 @@ describe('AgentManager', () => {
     manager.start('billing', '/dev/billing', 'list the files');
     const session = sessions[0];
 
-    session.emit({ type: 'system', subtype: 'init' });
+    session.emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
     await tick();
     expect(manager.get('billing')!.status).toBe('working');
 
@@ -169,5 +169,48 @@ describe('AgentManager', () => {
     manager.closeAll();
 
     expect(sessions.every((s) => s.closed)).toBe(true);
+  });
+
+  it('stops an agent whose session would use an API key', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'ANTHROPIC_API_KEY',
+    });
+    await tick();
+
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('billing')!.status).toBe('error');
+    expect(manager.get('billing')!.error).toContain('API key');
+  });
+
+  it('marks the agent as errored when the session cannot start', () => {
+    const manager = new AgentManager(() => {
+      throw new Error('Native CLI binary not found');
+    });
+
+    expect(() => manager.start('billing', '/dev/billing', 'task')).toThrow(
+      'Native CLI binary not found',
+    );
+    expect(manager.get('billing')!.status).toBe('error');
+    expect(manager.isRunning('billing')).toBe(false);
+  });
+
+  it('refuses follow-ups to an agent that has stopped', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].close();
+    await tick();
+
+    expect(manager.get('billing')!.status).toBe('stopped');
+    expect(() => manager.send('billing', 'more')).toThrow(
+      'No agent is running',
+    );
+    expect(manager.get('billing')!.status).toBe('stopped');
   });
 });

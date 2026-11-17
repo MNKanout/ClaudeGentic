@@ -68,7 +68,7 @@ describe('orchestrator tools', () => {
   it('sends follow-ups only to agents that exist', async () => {
     expect(
       await tools.sendToAgent({ project: 'billing', message: 'hi' }),
-    ).toContain('No agent has been started');
+    ).toContain('No agent is running');
     await tools.startAgent({ project: 'billing', task: 'first' });
     expect(
       await tools.sendToAgent({ project: 'billing', message: 'second' }),

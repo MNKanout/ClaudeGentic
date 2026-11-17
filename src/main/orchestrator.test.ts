@@ -88,4 +88,22 @@ describe('Orchestrator', () => {
     orchestrator.send('two');
     expect(sessions).toHaveLength(2);
   });
+
+  it('reports a session that cannot start instead of throwing', () => {
+    const orchestrator = new Orchestrator(
+      () => {
+        throw new Error('Native CLI binary not found');
+      },
+      server,
+      'haiku',
+    );
+    const errors: string[] = [];
+    orchestrator.on('failure', (text) => errors.push(text));
+
+    expect(() => orchestrator.send('hi')).not.toThrow();
+    expect(errors).toEqual([
+      'The orchestrator could not start: Native CLI binary not found',
+    ]);
+    expect(orchestrator.isBusy()).toBe(false);
+  });
 });

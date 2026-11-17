@@ -40,10 +40,6 @@ export class AgentManager extends EventEmitter {
     super();
   }
 
-  has(project: string): boolean {
-    return this.agents.has(project);
-  }
-
   get(project: string): AgentView | undefined {
     return this.agents.get(project)?.view;
   }
@@ -55,16 +51,11 @@ export class AgentManager extends EventEmitter {
   // Start an agent in `cwd` with a first task. If one is already running for
   // this project, the task becomes a follow-up message instead.
   start(project: string, cwd: string, task: string): 'started' | 'sent' {
-    const existing = this.agents.get(project);
-    if (
-      existing &&
-      existing.view.status !== 'error' &&
-      existing.view.status !== 'stopped'
-    ) {
+    if (this.isRunning(project)) {
       this.send(project, task);
       return 'sent';
     }
-    existing?.session.close();
+    this.agents.get(project)?.session.close();
 
     const queue = new MessageQueue();
     const agent: Agent = {
@@ -92,20 +83,34 @@ export class AgentManager extends EventEmitter {
 
     // No `model` or `settingSources`: agents behave like a normal Claude Code
     // session in that folder (the user's model, settings and CLAUDE.md).
-    const session = this.queryFn({
-      prompt: queue,
-      options: { cwd, env: cleanEnv(), canUseTool },
-    });
+    let session: ReturnType<QueryFn>;
+    try {
+      session = this.queryFn({
+        prompt: queue,
+        options: { cwd, env: cleanEnv(), canUseTool },
+      });
+    } catch (err) {
+      this.fail(agent, err);
+      throw err;
+    }
     agent.session = session;
     queue.push(userMessage(task, false));
     void this.consume(agent, session);
     return 'started';
   }
 
+  // True while the agent's session is alive and can take messages.
+  isRunning(project: string): boolean {
+    const status = this.agents.get(project)?.view.status;
+    return status !== undefined && status !== 'error' && status !== 'stopped';
+  }
+
   // Send a follow-up message to a running agent.
   send(project: string, text: string): void {
     const agent = this.agents.get(project);
-    if (!agent) throw new Error(`No agent is running for ${project}.`);
+    if (!agent || !this.isRunning(project)) {
+      throw new Error(`No agent is running for ${project}.`);
+    }
     agent.queue.push(userMessage(text, false));
     agent.view.status = 'working';
     this.log(agent, `Follow-up: ${text}`);
@@ -128,17 +133,36 @@ export class AgentManager extends EventEmitter {
     } catch (err) {
       // The SDK reports some failures (for example an expired login) by
       // throwing from the iterator rather than with a result message.
-      agent.view.status = 'error';
-      agent.view.error = truncate(
-        err instanceof Error ? err.message : String(err),
-      );
+      // Keep an earlier, more specific error if there is one.
+      if (agent.view.status !== 'error') this.fail(agent, err);
     }
     this.changed();
+  }
+
+  private fail(agent: Agent, err: unknown): void {
+    agent.view.status = 'error';
+    agent.view.error = truncate(
+      err instanceof Error ? err.message : String(err),
+    );
+    this.log(agent, `Error: ${agent.view.error}`);
   }
 
   private handle(agent: Agent, message: SDKMessage): void {
     const view = agent.view;
     if (message.type === 'system' && message.subtype === 'init') {
+      // A project's own Claude settings can supply an API key; that would bill
+      // the paid API instead of the Max plan, so stop before any work happens.
+      if (message.apiKeySource !== 'none') {
+        agent.queue.close();
+        agent.session.close();
+        this.fail(
+          agent,
+          new Error(
+            `Stopped: this project's settings make Claude use an API key (${message.apiKeySource}), which would bill the paid API.`,
+          ),
+        );
+        return;
+      }
       view.status = 'working';
       this.changed();
     } else if (

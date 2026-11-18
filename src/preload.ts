@@ -11,6 +11,8 @@ const api: RendererApi = {
     ipcRenderer.on('state', listener);
     return () => ipcRenderer.removeListener('state', listener);
   },
+  getVoiceConnectInfo: () => ipcRenderer.invoke('voice-connect-info'),
+  testMode: ipcRenderer.sendSync('test-mode') === true,
 };
 
 contextBridge.exposeInMainWorld('api', api);

@@ -1,0 +1,784 @@
+"""bot.main()'s startup paths and the process lifecycle Electron relies on.
+
+The speech models are never loaded here: ensure_models and warm_up are
+replaced, so these tests run offline and fast.
+"""
+
+import asyncio
+import json
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
+from pipecat.frames.frames import StartFrame
+from pipecat.processors.frame_processor import FrameProcessor
+
+import bot
+from models import ModelError, ModelPaths
+
+VOICE_DIR = Path(__file__).resolve().parent.parent
+SECRET = "s" * 64
+ORIGIN = "http://localhost:5173"
+
+
+def events(out: str) -> list[dict]:
+    return [json.loads(line[3:]) for line in out.splitlines() if line.startswith("VO ")]
+
+
+@pytest.fixture
+def quiet_logger(monkeypatch):
+    # main() points the global loguru logger at stderr; keep pytest's alone.
+    monkeypatch.setattr(bot.logger, "remove", lambda *a, **k: None)
+    monkeypatch.setattr(bot.logger, "add", lambda *a, **k: 0)
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {},
+        {"VO_SECRET": SECRET},
+        {"VO_ALLOWED_ORIGIN": ORIGIN},
+        {"VO_SECRET": "short", "VO_ALLOWED_ORIGIN": ORIGIN},
+    ],
+)
+def test_refuses_to_start_without_the_launch_settings(monkeypatch, capsys, env):
+    for name in ("VO_SECRET", "VO_ALLOWED_ORIGIN"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    def no_models(_download):
+        raise AssertionError("must not touch the models")
+
+    monkeypatch.setattr(bot, "ensure_models", no_models)
+    assert asyncio.run(bot.main()) == 2
+    assert [e["event"] for e in events(capsys.readouterr().out)] == ["error"]
+
+
+def test_reports_missing_models_and_exits(monkeypatch, capsys, quiet_logger):
+    monkeypatch.setenv("VO_SECRET", SECRET)
+    monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
+    calls = []
+
+    def missing(download):
+        calls.append(download)
+        raise ModelError("Speech models are not available: offline")
+
+    def no_warm_up(_paths):
+        raise AssertionError("must not warm up without models")
+
+    monkeypatch.setattr(bot, "ensure_models", missing)
+    monkeypatch.setattr(bot, "warm_up", no_warm_up)
+    assert asyncio.run(bot.main()) == 1
+    sent = events(capsys.readouterr().out)
+    assert [e["event"] for e in sent] == ["status", "error"]
+    assert sent[-1]["text"].startswith("The speech models are missing or damaged")
+    assert "uv run python models.py" in sent[-1]["text"]
+    assert calls == [True]
+
+
+# --- The real process, as Electron starts it (models stubbed) ----------------
+
+DRIVER = """
+import asyncio, sys
+from pathlib import Path
+import bot
+from models import ModelPaths
+fake = ModelPaths(Path("/nonexistent"), Path("/nonexistent"), Path("/nonexistent"))
+bot.ensure_models = lambda download: fake
+bot.warm_up = lambda paths: None
+sys.exit(asyncio.run(bot.main()))
+"""
+
+
+class Bot:
+    """bot.main() in a child process, with stdout read line by line.
+
+    With a log level, the process's log (stderr) is kept in self.log too.
+    """
+
+    def __init__(self, driver=DRIVER, log_level=None):
+        env = {
+            **os.environ,
+            "VO_SECRET": SECRET,
+            "VO_ALLOWED_ORIGIN": ORIGIN,
+            "VO_PORT": "0",
+            "VO_LOG_LEVEL": log_level or "WARNING",
+        }
+        self.proc = subprocess.Popen(
+            [sys.executable, "-c", driver],
+            cwd=VOICE_DIR,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE if log_level else subprocess.DEVNULL,
+            text=True,
+        )
+        self.lines: queue.Queue[str] = queue.Queue()
+        self.log: list[str] = []
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
+        if log_level:
+            threading.Thread(target=self._read_log, daemon=True).start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.lines.put(line.rstrip("\n"))
+
+    def _read_log(self):
+        for line in self.proc.stderr:
+            self.log.append(line.rstrip("\n"))
+
+    def wait_for_status(self, timeout=60) -> None:
+        """Wait for the first status event: preparing the models has begun."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                line = self.lines.get(timeout=0.5)
+            except queue.Empty:
+                assert self.proc.poll() is None, "bot.py exited before preparing"
+                continue
+            if line.startswith("VO "):
+                event = json.loads(line[3:])
+                assert event["event"] == "status", event
+                return
+        raise AssertionError("bot.py never started preparing")
+
+    def events_left(self) -> list[str]:
+        """The events still unread (call once the process has exited)."""
+        self._reader.join(timeout=5)
+        names = []
+        while not self.lines.empty():
+            line = self.lines.get()
+            if line.startswith("VO "):
+                names.append(json.loads(line[3:])["event"])
+        return names
+
+    def wait_ready(self, timeout=60) -> int:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                line = self.lines.get(timeout=0.5)
+            except queue.Empty:
+                assert self.proc.poll() is None, "bot.py exited before it was ready"
+                continue
+            if line.startswith("VO "):
+                event = json.loads(line[3:])
+                assert event["event"] != "error", event
+                if event["event"] == "ready":
+                    return event["port"]
+        raise AssertionError("bot.py never reported ready")
+
+    def kill(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+
+
+@pytest.fixture
+def started_bot():
+    instance = Bot()
+    try:
+        yield instance
+    finally:
+        instance.kill()
+
+
+def post_offer(port: int, headers: dict) -> int:
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/offer", data=b"{}", headers=headers, method="POST"
+    )
+    # No proxy: the request must go straight to 127.0.0.1.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_serves_on_localhost_with_the_secret_and_exits_when_stdin_closes(started_bot):
+    port = started_bot.wait_ready()
+    assert post_offer(port, {}) == 401
+    # The secret arrived through the environment: with it, the request gets
+    # past the guard (and fails only because "{}" is not an SDP offer).
+    assert post_offer(port, {"Authorization": f"Bearer {SECRET}"}) == 400
+
+    started_bot.proc.stdin.close()  # what happens when Electron quits or dies
+    assert started_bot.proc.wait(timeout=15) == 0
+
+
+def test_exits_on_sigterm_even_while_stdin_stays_open(started_bot):
+    started_bot.wait_ready()
+    started_bot.proc.send_signal(signal.SIGTERM)
+    # The stdin reader thread must not keep the process alive.
+    assert started_bot.proc.wait(timeout=15) == 0
+
+
+# --- Round 2: telemetry off before import, the early stdin watcher, ----------
+# --- the __main__ wiring and a bounded shutdown ------------------------------
+
+TELEMETRY = ("ORT_DISABLE_TELEMETRY", "HF_HUB_DISABLE_TELEMETRY", "DO_NOT_TRACK")
+
+# Records the telemetry switches at the moment onnxruntime and huggingface_hub
+# are first imported, then imports the module under test.
+IMPORT_SPY = """
+import importlib.abc, json, os, sys
+KEYS = {keys!r}
+seen = {{}}
+class Spy(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name in ("onnxruntime", "huggingface_hub") and name not in seen:
+            seen[name] = {{key: os.environ.get(key) for key in KEYS}}
+        return None
+sys.meta_path.insert(0, Spy())
+import {module}
+import huggingface_hub.constants
+print(json.dumps({{"seen": seen, "hf_off": huggingface_hub.constants.HF_HUB_DISABLE_TELEMETRY}}))
+"""
+
+
+def import_with_spy(module: str) -> dict:
+    # Start without the switches (pytest itself has them, from importing bot),
+    # or the test would prove nothing.
+    env = {k: v for k, v in os.environ.items() if k not in TELEMETRY + ("DISABLE_TELEMETRY",)}
+    result = subprocess.run(
+        [sys.executable, "-c", IMPORT_SPY.format(keys=TELEMETRY, module=module)],
+        cwd=VOICE_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_bot_turns_telemetry_off_before_onnxruntime_and_hugging_face_load():
+    report = import_with_spy("bot")
+    # bot really pulls both in at import (Silero VAD and Kokoro use onnxruntime).
+    assert set(report["seen"]) == {"onnxruntime", "huggingface_hub"}
+    for library, env in report["seen"].items():
+        assert env == {key: "1" for key in TELEMETRY}, library
+    assert report["hf_off"] is True
+
+
+def test_models_alone_turns_hugging_face_telemetry_off_first():
+    # `uv run python models.py` (the documented download) never imports bot.
+    report = import_with_spy("models")
+    assert report["seen"]["huggingface_hub"]["HF_HUB_DISABLE_TELEMETRY"] == "1"
+    assert report["hf_off"] is True
+
+
+def test_importing_bot_never_exits_hard():
+    # The hard exit is only for the real voice process. Imported (as here, in
+    # pytest), a closed stdin must only ask main() to stop, never os._exit.
+    assert bot._exit_hard_while_preparing is False
+
+
+# bot.py run as __main__ (as `uv run python bot.py` does), with the models
+# step replaced: "download" never finishes on its own; "ready" is instant.
+MAIN_DRIVER = """
+import runpy, sys, time
+from pathlib import Path
+import models
+
+def ensure_models(download):
+    if {mode!r} == "download":
+        time.sleep(60)  # a first-run download that the app quitting must stop
+        print("download finished", flush=True)
+    return models.ModelPaths(Path("/nonexistent"), Path("/nonexistent"), Path("/nonexistent"))
+
+models.ensure_models = ensure_models  # bot imports it from here
+import mlx_whisper
+mlx_whisper.transcribe = lambda *args, **kwargs: None  # warm_up without a model
+sys.argv = ["bot.py"]
+runpy.run_path("bot.py", run_name="__main__")
+"""
+
+
+@pytest.fixture
+def bot_factory():
+    made = []
+
+    def make(driver, log_level=None):
+        made.append(Bot(driver, log_level))
+        return made[-1]
+
+    yield make
+    for instance in made:
+        instance.kill()
+
+
+def test_as_main_closing_stdin_stops_a_download_at_once(bot_factory):
+    process = bot_factory(MAIN_DRIVER.format(mode="download"))
+    process.wait_for_status()
+    time.sleep(0.5)  # well inside the "download"
+    assert process.proc.poll() is None
+    started = time.monotonic()
+    process.proc.stdin.close()  # Electron quit or crashed
+    assert process.proc.wait(timeout=10) == 0
+    assert time.monotonic() - started < 5
+    left = process.events_left()
+    assert "ready" not in left and "error" not in left
+
+
+def test_as_main_closing_stdin_once_serving_shuts_down_cleanly(bot_factory):
+    # Once the server is up, a closed stdin must go through the normal
+    # shutdown (which closes the WebRTC connection), not the hard exit.
+    process = bot_factory(MAIN_DRIVER.format(mode="ready"), log_level="INFO")
+    process.wait_ready()
+    process.proc.stdin.close()
+    assert process.proc.wait(timeout=15) == 0
+    time.sleep(0.2)  # let the log reader catch up
+    assert any("Shutting down" in line for line in process.log), process.log[-20:]
+
+
+def test_as_main_flushes_its_error_and_exit_code_before_exiting():
+    # bot.py ends with os._exit, which skips Python's own flushing.
+    env = {k: v for k, v in os.environ.items() if k not in ("VO_SECRET", "VO_ALLOWED_ORIGIN")}
+    result = subprocess.run(
+        [sys.executable, "bot.py"],
+        cwd=VOICE_DIR,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 2
+    assert [e["event"] for e in events(result.stdout)] == ["error"]
+
+
+# The live connection's close never finishes (a wedged WebRTC teardown).
+STUCK_SHUTDOWN_DRIVER = DRIVER.replace(
+    "sys.exit(asyncio.run(bot.main()))",
+    """import server
+async def never_closes(self):
+    await asyncio.sleep(3600)
+server.Signalling.close = never_closes
+sys.exit(asyncio.run(bot.main()))""",
+)
+
+
+def test_shutdown_is_bounded_when_closing_the_connection_hangs(bot_factory):
+    process = bot_factory(STUCK_SHUTDOWN_DRIVER, log_level="WARNING")
+    process.wait_ready()
+    started = time.monotonic()
+    process.proc.send_signal(signal.SIGTERM)
+    assert process.proc.wait(timeout=15) == 0
+    # 2 s for the cleanup, plus a margin; well before Electron's SIGKILL at 3 s
+    # would matter only if this were unbounded.
+    assert time.monotonic() - started < 5
+    time.sleep(0.2)
+    assert any("Shutdown timed out" in line for line in process.log), process.log[-20:]
+
+
+# --- Round 3: every session closes its connection, however it ends ----------
+
+NO_MODELS = ModelPaths(Path("/nonexistent"), Path("/nonexistent"), Path("/nonexistent"))
+
+
+@pytest.fixture
+def in_process(monkeypatch, quiet_logger):
+    """bot.main() in this process, with the models, the HTTP routes and the
+    exit signal replaced. Hands out main()'s on_connection and its stop event.
+    No real signal handlers are installed."""
+    monkeypatch.setenv("VO_SECRET", SECRET)
+    monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
+    monkeypatch.setenv("VO_PORT", "0")
+    monkeypatch.setattr(bot, "ensure_models", lambda download: NO_MODELS)
+    monkeypatch.setattr(bot, "warm_up", lambda paths: None)
+    # main() sets this; keep the module's own one untouched for other tests.
+    monkeypatch.setattr(bot, "_serving", threading.Event())
+    handles = SimpleNamespace(on_connection=None, stop=None)
+
+    def create_app(_secret, _origin, on_connection):
+        handles.on_connection = on_connection
+        return web.Application()
+
+    def watch_for_exit():
+        handles.stop = asyncio.Event()
+        return handles.stop
+
+    monkeypatch.setattr(bot, "create_app", create_app)
+    monkeypatch.setattr(bot, "watch_for_exit", watch_for_exit)
+    return handles
+
+
+def run_main(handles, scenario) -> int:
+    """Run bot.main() until it serves, then the scenario, then ask it to exit."""
+
+    async def run():
+        main = asyncio.create_task(bot.main())
+        while handles.on_connection is None or not bot._serving.is_set():
+            assert not main.done(), f"main() ended early: {main.result()}"
+            await asyncio.sleep(0.01)
+        await scenario(handles.on_connection)
+        handles.stop.set()
+        return await asyncio.wait_for(main, timeout=10)
+
+    return asyncio.run(run())
+
+
+class Connection:
+    """Stands in for SmallWebRTCConnection: counts disconnect() calls."""
+
+    def __init__(self):
+        self.disconnects = 0
+        self.closed = asyncio.Event()
+
+    async def disconnect(self):
+        self.disconnects += 1
+        self.closed.set()
+
+
+def fake_runner(monkeypatch, run, add_workers=None):
+    """Replace bot's WorkerRunner; `run` is what its run() does."""
+
+    class Runner:
+        def __init__(self, handle_sigint):
+            assert handle_sigint is False  # main() owns the signals
+
+        async def add_workers(self, worker):
+            if add_workers:
+                await add_workers(worker)
+
+        async def run(self):
+            await run()
+
+    monkeypatch.setattr(bot, "WorkerRunner", Runner)
+
+
+async def ends_at_once():
+    pass  # what run() does once the worker is cancelled (CANCEL policy)
+
+
+async def breaks():
+    raise RuntimeError("the pipeline broke")
+
+
+async def runs_forever():
+    await asyncio.sleep(3600)
+
+
+@pytest.mark.parametrize("run", [ends_at_once, breaks], ids=["ends", "raises"])
+def test_a_session_that_ends_closes_its_connection(monkeypatch, in_process, run):
+    monkeypatch.setattr(bot, "build_worker", lambda connection, paths, voice: object())
+    fake_runner(monkeypatch, run)
+    connection = Connection()
+
+    async def scenario(on_connection):
+        await on_connection(connection)
+        # Closing it is what makes the window notice and connect again.
+        await asyncio.wait_for(connection.closed.wait(), timeout=5)
+
+    assert run_main(in_process, scenario) == 0
+    assert connection.disconnects == 1
+
+
+def test_a_session_still_running_at_shutdown_closes_its_connection(monkeypatch, in_process):
+    monkeypatch.setattr(bot, "build_worker", lambda connection, paths, voice: object())
+    fake_runner(monkeypatch, runs_forever)
+    connection = Connection()
+
+    async def scenario(on_connection):
+        await on_connection(connection)
+        await asyncio.sleep(0.05)
+        assert connection.disconnects == 0  # the session is running
+
+    assert run_main(in_process, scenario) == 0
+    assert connection.disconnects >= 1
+
+
+def test_a_session_that_cannot_start_closes_its_connection(monkeypatch, in_process):
+    # For example Kokoro's model failing to load for this session: without
+    # closing, the window would stay connected to a pipeline that never runs.
+    def build_worker(connection, paths, voice):
+        raise RuntimeError("could not load the TTS model")
+
+    monkeypatch.setattr(bot, "build_worker", build_worker)
+    fake_runner(monkeypatch, runs_forever)
+    connection = Connection()
+
+    async def scenario(on_connection):
+        await on_connection(connection)
+        await asyncio.wait_for(connection.closed.wait(), timeout=5)
+
+    assert run_main(in_process, scenario) == 0
+    assert connection.disconnects == 1
+
+
+class Passthrough(FrameProcessor):
+    def __init__(self, *args, **kwargs):
+        super().__init__()
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+class Service(Passthrough):
+    """A speech service's shape: Service.Settings(...) and Service(settings=...)."""
+
+    class Settings:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+
+class BrokenStt(Service):
+    """Becomes unusable as soon as the pipeline starts (like a processor whose
+    work can no longer succeed)."""
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, StartFrame):
+            await self.push_error("speech recognition broke", force_treat_as_permanent=True)
+
+
+class FakeTransport:
+    made = []
+
+    def __init__(self, webrtc_connection, params):
+        self.connection = webrtc_connection
+        self._input, self._output = Passthrough(), Passthrough()
+        self.handlers = {}
+        FakeTransport.made.append(self)
+
+    def input(self):
+        return self._input
+
+    def output(self):
+        return self._output
+
+    def event_handler(self, name):
+        def register(handler):
+            self.handlers[name] = handler
+            return handler
+
+        return register
+
+
+async def session_closes(connection, timeout=10):
+    """Wait for the session to close its connection. If it doesn't, end the
+    session through its transport before failing: a pipecat session left
+    running would hang asyncio.run() at exit instead of failing the test."""
+    try:
+        await asyncio.wait_for(connection.closed.wait(), timeout)
+    except TimeoutError:
+        for transport in FakeTransport.made:
+            await transport.handlers["on_client_disconnected"](transport, None)
+        await asyncio.sleep(0.5)
+        raise AssertionError("the session did not close its connection") from None
+
+
+@pytest.fixture
+def light_pipeline(monkeypatch):
+    """bot.build_worker with the transport, VAD, Whisper and Kokoro replaced by
+    light stand-ins; the pipeline, its worker and its policies are real."""
+    FakeTransport.made = []
+    monkeypatch.setattr(bot, "SmallWebRTCTransport", FakeTransport)
+    monkeypatch.setattr(bot, "SileroVADAnalyzer", lambda **kwargs: None)
+    monkeypatch.setattr(bot, "VADProcessor", Passthrough)
+    monkeypatch.setattr(bot, "WhisperSTTServiceMLX", BrokenStt)
+    monkeypatch.setattr(bot, "KokoroTTSService", Service)
+
+
+def test_a_part_that_breaks_cancels_the_session_and_closes_the_connection(
+    in_process, light_pipeline
+):
+    connection = Connection()
+
+    async def scenario(on_connection):
+        await on_connection(connection)
+        await session_closes(connection)
+
+    assert run_main(in_process, scenario) == 0
+    assert connection.disconnects == 1
+    assert FakeTransport.made[0].connection is connection
+
+
+def test_the_window_leaving_cancels_the_session(monkeypatch, in_process, light_pipeline):
+    monkeypatch.setattr(bot, "WhisperSTTServiceMLX", Service)  # nothing breaks
+    connection = Connection()
+
+    async def scenario(on_connection):
+        await on_connection(connection)
+        await asyncio.sleep(0.2)
+        assert connection.disconnects == 0  # the session runs while connected
+        transport = FakeTransport.made[0]
+        await transport.handlers["on_client_disconnected"](transport, None)
+        await session_closes(connection)
+
+    assert run_main(in_process, scenario) == 0
+    assert connection.disconnects == 1
+
+
+# --- Round 3: SIGTERM/SIGINT while preparing exit at once ---------------------
+
+
+def captured_signal_handler(monkeypatch):
+    """watch_for_exit()'s SIGTERM handler, captured instead of installed.
+
+    os._exit must never run inside pytest: the stdin watcher thread is not
+    started (under `pytest -s` it would see stdin close), and os._exit is
+    recorded instead of run. The hard exit itself is tested in subprocesses.
+    """
+    exits = []
+    monkeypatch.setattr(bot.os, "_exit", lambda code: exits.append(code))
+    monkeypatch.setattr(
+        bot, "threading", SimpleNamespace(Thread=lambda **kwargs: SimpleNamespace(start=lambda: None))
+    )
+    result = {}
+
+    async def capture():
+        loop = asyncio.get_running_loop()
+        handlers = {}
+        monkeypatch.setattr(loop, "add_signal_handler", lambda sig, cb: handlers.setdefault(sig, cb))
+        done = bot.watch_for_exit()
+        assert set(handlers) == {signal.SIGTERM, signal.SIGINT}
+        result["handler"], result["done"] = handlers[signal.SIGTERM], done
+
+    asyncio.run(capture())
+    return result["handler"], result["done"], exits
+
+
+@pytest.mark.parametrize(
+    "hard, serving", [(False, False), (True, True)], ids=["imported", "serving"]
+)
+def test_signal_asks_for_the_normal_shutdown_unless_preparing(monkeypatch, hard, serving):
+    # Imported (as by pytest), or once serving: a signal only sets the exit
+    # event, so main() closes the WebRTC connection. (While the real voice
+    # process prepares it exits at once: see the __main__ tests below.)
+    monkeypatch.setattr(bot, "_exit_hard_while_preparing", hard)
+    monkeypatch.setattr(bot, "_serving", threading.Event())
+    if serving:
+        bot._serving.set()
+    handler, done, exits = captured_signal_handler(monkeypatch)
+    handler()
+    assert exits == []
+    assert done.is_set()
+
+
+# bot.py as __main__ with the models step replaced; "warm-up" never finishes.
+SLOW_WARM_UP_DRIVER = MAIN_DRIVER.replace(
+    "mlx_whisper.transcribe = lambda *args, **kwargs: None",
+    "mlx_whisper.transcribe = lambda *args, **kwargs: time.sleep(60)",
+)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT], ids=["SIGTERM", "SIGINT"])
+@pytest.mark.parametrize("stage", ["download", "warm-up"])
+def test_as_main_a_signal_while_preparing_exits_at_once(bot_factory, sig, stage):
+    driver = (
+        MAIN_DRIVER.format(mode="download")
+        if stage == "download"
+        else SLOW_WARM_UP_DRIVER.format(mode="ready")
+    )
+    process = bot_factory(driver)
+    process.wait_for_status()
+    time.sleep(1)  # well inside the slow step
+    assert process.proc.poll() is None
+    started = time.monotonic()
+    process.proc.send_signal(sig)
+    assert process.proc.wait(timeout=10) == 0
+    assert time.monotonic() - started < 5
+    left = process.events_left()
+    assert "ready" not in left and "error" not in left
+
+
+def test_as_main_sigterm_once_serving_shuts_down_cleanly(bot_factory):
+    process = bot_factory(MAIN_DRIVER.format(mode="ready"), log_level="INFO")
+    process.wait_ready()
+    process.proc.send_signal(signal.SIGTERM)
+    assert process.proc.wait(timeout=15) == 0
+    time.sleep(0.2)  # let the log reader catch up
+    assert any("Shutting down" in line for line in process.log), process.log[-20:]
+
+
+# --- Round 3: the app quits (or crashes) during a live call -------------------
+
+# bot.py as __main__ with the real server, WebRTC connection and transport, and
+# light stand-ins for the VAD, Whisper and Kokoro.
+LIVE_DRIVER = MAIN_DRIVER.format(mode="ready").replace(
+    'sys.argv = ["bot.py"]',
+    """from pipecat.processors.frame_processor import FrameProcessor
+
+class Passthrough(FrameProcessor):
+    def __init__(self, *args, **kwargs):
+        super().__init__()
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+class Service(Passthrough):
+    class Settings:
+        def __init__(self, **kwargs):
+            pass
+
+import pipecat.audio.vad.silero, pipecat.processors.audio.vad_processor
+import pipecat.services.kokoro.tts, pipecat.services.whisper.stt
+pipecat.audio.vad.silero.SileroVADAnalyzer = lambda **kwargs: None
+pipecat.processors.audio.vad_processor.VADProcessor = Passthrough
+pipecat.services.whisper.stt.WhisperSTTServiceMLX = Service
+pipecat.services.kokoro.tts.KokoroTTSService = Service
+sys.argv = ["bot.py"]""",
+)
+
+
+@pytest.mark.parametrize("how", ["stdin closes", "SIGTERM"])
+def test_as_main_exits_promptly_during_a_live_call(bot_factory, how):
+    process = bot_factory(LIVE_DRIVER, log_level="INFO")
+    port = process.wait_ready()
+
+    async def call():
+        peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))  # no STUN
+        peer.addTransceiver("audio", direction="sendrecv")
+        await peer.setLocalDescription(await peer.createOffer())
+        async with aiohttp.ClientSession() as http:
+            async with http.post(
+                f"http://127.0.0.1:{port}/api/offer",
+                json={"sdp": peer.localDescription.sdp, "type": "offer"},
+                headers={"Authorization": f"Bearer {SECRET}"},
+            ) as response:
+                assert response.status == 200
+                answer = await response.json()
+        await peer.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type="answer"))
+        for _ in range(500):
+            if peer.connectionState == "connected":
+                break
+            await asyncio.sleep(0.02)
+        assert peer.connectionState == "connected"
+        await asyncio.sleep(0.5)  # the session is running
+
+        started = time.monotonic()
+        if how == "stdin closes":
+            process.proc.stdin.close()  # Electron crashed: nobody will SIGKILL us
+        else:
+            process.proc.send_signal(signal.SIGTERM)
+        code = await asyncio.to_thread(process.proc.wait, 15)
+        elapsed = time.monotonic() - started
+        await peer.close()
+        return code, elapsed
+
+    code, elapsed = asyncio.run(call())
+    assert code == 0
+    assert elapsed < 3  # inside Electron's grace period, before its SIGKILL
+    time.sleep(0.2)
+    log = process.log
+    assert any("Shutting down" in line for line in log), log[-20:]
+    # The live session ended through its transport, not by being cut off.
+    assert any("Client disconnected; ending the session" in line for line in log), log[-20:]

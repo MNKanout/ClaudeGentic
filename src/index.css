@@ -186,3 +186,37 @@ button {
   font: inherit;
   cursor: pointer;
 }
+
+.voice-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.voice-bar h1 {
+  margin: 0;
+  flex: 1;
+}
+
+.voice-state {
+  font-size: 12px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  color: var(--idle);
+}
+
+.voice-listening,
+.voice-hearing-you {
+  color: var(--ok);
+}
+
+.voice-speaking,
+.voice-connecting {
+  color: var(--accent);
+}
+
+.voice-error {
+  color: var(--bad);
+}

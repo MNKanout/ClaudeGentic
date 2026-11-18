@@ -5,6 +5,7 @@ Personal Mac app for talking to an orchestrator that manages Claude Code agents 
 ## Requirements
 
 - macOS on Apple Silicon, Node 24
+- [uv](https://docs.astral.sh/uv/) for the local voice process (it installs Python 3.12 itself)
 - Claude Code signed in with your Claude Max plan, in a terminal:
 
   ```bash
@@ -22,6 +23,16 @@ npm start
 
 Type into the Conversation box, for example "start an agent in billing to fix the failing test" or "what happened in billing?". Projects are the folders in `~/dev`. Each agent gets a card on the left showing its status and recent activity. Until approvals arrive, agents can only do what Claude Code allows without asking (such as reading files); anything else is refused and shown on the card.
 
+## Voice
+
+The app starts a local Python voice process (`voice/`, Pipecat with Whisper and Kokoro) and talks to it over WebRTC on 127.0.0.1. Nothing leaves the Mac. Set it up once, which downloads the two speech models (about 2 GB) from Hugging Face:
+
+```bash
+cd voice && uv sync && uv run python models.py
+```
+
+For now (Phase 2) the app repeats what you say, and stops talking as soon as you talk over it. The Mute button on the dashboard stops the microphone.
+
 ## Check the Claude login
 
 Sends one tiny Haiku query through the Agent SDK and confirms it used your subscription login, not an API key:
@@ -36,4 +47,6 @@ npm run smoke
 npm test
 npm run typecheck
 npm run lint
+npm run test:python
+npm run test:barge-in   # starts the app with a fake microphone; about a minute
 ```

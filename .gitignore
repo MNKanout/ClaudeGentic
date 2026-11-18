@@ -144,3 +144,8 @@ vite.config.ts.timestamp-*
 
 # Electron-Forge
 out/
+
+# Python voice process
+voice/.venv/
+__pycache__/
+.pytest_cache/

@@ -20,7 +20,9 @@
     "lint:fix": "oxlint --fix && oxfmt --write",
     "typecheck": "tsc --noEmit",
     "smoke": "node scripts/smoke-sdk.mjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:python": "cd voice && uv run pytest -q",
+    "test:barge-in": "node scripts/barge-in-test.mjs"
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",
@@ -45,6 +47,8 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.326",
+    "@pipecat-ai/client-js": "^1.16.0",
+    "@pipecat-ai/small-webrtc-transport": "^1.11.2",
     "electron-squirrel-startup": "^1.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

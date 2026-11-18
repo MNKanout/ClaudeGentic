@@ -1,4 +1,10 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  session,
+  systemPreferences,
+} from 'electron';
 import os from 'node:os';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
@@ -6,12 +12,37 @@ import type { AppState, TranscriptEntry } from './shared/types';
 import { AgentManager, type QueryFn } from './main/agentManager';
 import { Orchestrator } from './main/orchestrator';
 import { loadSdk } from './main/sdk';
+import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, createToolHandlers } from './main/tools';
+import { VoiceProcess } from './main/voiceProcess';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
   app.quit();
 }
+
+// WebRTC media to the voice process stays on 127.0.0.1 (it offers only a
+// loopback candidate), so let the window use loopback candidates too. Hiding
+// local addresses behind mDNS names is pointless here and would make Chromium
+// listen on UDP 5353 on every network interface.
+app.commandLine.appendSwitch('allow-loopback-in-peer-connection');
+const disabledFeatures = ['WebRtcHideLocalIpsWithMdns'];
+
+// Automated tests only: feed a WAV file in as the microphone, so no real mic
+// (and no macOS permission prompt) is involved. Never set in normal use.
+const TEST_AUDIO = process.env.VO_TEST_FAKE_AUDIO;
+const TEST_MODE = Boolean(TEST_AUDIO);
+if (TEST_AUDIO) {
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+  app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+  app.commandLine.appendSwitch('use-file-for-fake-audio-capture', TEST_AUDIO);
+  // The sandboxed audio service cannot read the WAV file otherwise.
+  disabledFeatures.push('AudioServiceSandbox');
+  if (process.env.VO_TEST_MUTE_OUTPUT)
+    app.commandLine.appendSwitch('mute-audio');
+}
+// One switch: a second disable-features would replace the first.
+app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 
 // Phase 4 moves these into a config file.
 const PROJECTS_ROOT = path.join(os.homedir(), 'dev');
@@ -21,6 +52,7 @@ const MAX_TRANSCRIPT = 200;
 let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
+let voice: VoiceProcess | undefined;
 const transcript: TranscriptEntry[] = [];
 
 function state(): AppState {
@@ -28,6 +60,7 @@ function state(): AppState {
     agents: manager?.list() ?? [],
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
+    voice: voice?.state ?? { status: 'stopped' },
   };
 }
 
@@ -71,12 +104,52 @@ const coreReady = startCore().catch((err: unknown) => {
 });
 
 ipcMain.handle('get-state', () => state());
+ipcMain.handle('voice-connect-info', () => voice?.connectInfo());
+ipcMain.on('test-mode', (event) => {
+  event.returnValue = TEST_MODE;
+});
 ipcMain.on('send', async (_event, text: unknown) => {
   if (typeof text !== 'string' || !text.trim()) return;
   addTranscript('you', text.trim());
   await coreReady;
   orchestrator?.send(text.trim());
 });
+
+// The app's own page: the Vite dev server, or the packaged index.html.
+const appPage: AppPage = {
+  devServerUrl: MAIN_WINDOW_VITE_DEV_SERVER_URL || undefined,
+  indexFile: path.join(
+    __dirname,
+    `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
+  ),
+};
+
+// The only permission the app grants: the microphone, to its own page.
+function allowMicrophoneOnly(): void {
+  session.defaultSession.setPermissionRequestHandler(
+    (_contents, permission, callback, details) => {
+      const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : [];
+      const audioOnly =
+        permission === 'media' &&
+        types.length > 0 &&
+        types.every((type) => type === 'audio');
+      callback(audioOnly && isAppUrl(appPage, details.requestingUrl));
+    },
+  );
+  session.defaultSession.setPermissionCheckHandler(
+    (_contents, permission, requestingOrigin) =>
+      permission === 'media' && isAppOrigin(appPage, requestingOrigin),
+  );
+}
+
+function startVoice(): void {
+  voice = new VoiceProcess({
+    voiceDir: path.join(app.getAppPath(), 'voice'),
+    allowedOrigin: appOrigin(appPage),
+  });
+  voice.on('state', broadcast);
+  voice.start();
+}
 
 const createWindow = () => {
   mainWindow = new BrowserWindow({
@@ -85,15 +158,20 @@ const createWindow = () => {
     title: 'Voice Orchestrator',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      // Tests sample audio levels on a 10 ms timer, even in the background.
+      backgroundThrottling: !TEST_MODE,
     },
   });
+
+  // The window only ever shows the app: no navigating away (for example by
+  // dropping a file on it) and no new windows.
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(
-      path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
-    );
+    mainWindow.loadFile(appPage.indexFile);
   }
   mainWindow.on('closed', () => {
     mainWindow = undefined;
@@ -101,6 +179,12 @@ const createWindow = () => {
 };
 
 app.whenReady().then(() => {
+  allowMicrophoneOnly();
+  // Shows the macOS microphone prompt on first use. Tests use a fake mic.
+  if (!TEST_MODE && process.platform === 'darwin') {
+    void systemPreferences.askForMediaAccess('microphone');
+  }
+  startVoice();
   createWindow();
 
   // On OS X it's common to re-create a window in the app when the
@@ -112,10 +196,17 @@ app.whenReady().then(() => {
   });
 });
 
-// Stop every Claude session on quit, so no agent keeps working on its own.
-app.on('before-quit', () => {
+// Stop every Claude session on quit, so no agent keeps working on its own,
+// and wait for the voice process to exit so no Python process is left behind.
+let voiceStopped = false;
+app.on('before-quit', (event) => {
   orchestrator?.close();
   manager?.closeAll();
+  if (voice?.running && !voiceStopped) {
+    event.preventDefault();
+    voiceStopped = true;
+    void voice.stop().finally(() => app.quit());
+  }
 });
 
 // Quit when all windows are closed, except on macOS. There, it's common

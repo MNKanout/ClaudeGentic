@@ -38,6 +38,9 @@ export class VoiceClient {
   private watchdog?: ReturnType<typeof setInterval>;
   private retry?: ReturnType<typeof setTimeout>;
   private info?: VoiceConnectInfo;
+  // Bumped by every connect() and disconnect(), so an older call that is
+  // still closing the previous client knows it has been superseded.
+  private generation = 0;
 
   constructor(
     private events: VoiceClientEvents,
@@ -49,8 +52,10 @@ export class VoiceClient {
 
   // Connect, and keep reconnecting to this address until disconnect().
   async connect(info: VoiceConnectInfo): Promise<void> {
+    const generation = ++this.generation;
     this.info = info;
     await this.teardown();
+    if (generation !== this.generation) return;
     const media = new LocalMediaManager();
     const transport = new SmallWebRTCTransport({
       iceServers: [], // local only: no STUN or TURN servers
@@ -161,6 +166,7 @@ export class VoiceClient {
 
   // Stop for good (until the next connect()).
   async disconnect(): Promise<void> {
+    this.generation++;
     this.info = undefined;
     await this.teardown();
   }

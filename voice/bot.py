@@ -232,13 +232,13 @@ async def main() -> int:
     sessions: set[asyncio.Task] = set()
 
     async def run_session(connection: SmallWebRTCConnection) -> None:
-        runner = WorkerRunner(handle_sigint=False)
-        await runner.add_workers(build_worker(connection, paths, voice))
         try:
+            runner = WorkerRunner(handle_sigint=False)
+            await runner.add_workers(build_worker(connection, paths, voice))
             await runner.run()
         finally:
-            # However the session ended, drop its connection, so the window
-            # notices and connects again with a fresh session.
+            # However the session ended (or failed to start), drop its
+            # connection, so the window notices and connects again.
             await connection.disconnect()
 
     async def on_connection(connection: SmallWebRTCConnection) -> None:
@@ -258,6 +258,12 @@ async def main() -> int:
 
     await exit_requested.wait()
     logger.info("Shutting down")
+    if _exit_hard_while_preparing:
+        # Never outlive the app because a session would not stop: give the
+        # clean shutdown 5 s, then exit regardless.
+        watchdog = threading.Timer(5, os._exit, args=(0,))
+        watchdog.daemon = True
+        watchdog.start()
     try:
         # Closes the WebRTC connection, which ends the session.
         await asyncio.wait_for(runner.cleanup(), timeout=2)

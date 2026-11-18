@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import aioice.ice
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from aiortc import RTCConfiguration, RTCPeerConnection
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from aiortc.jitterbuffer import JitterBuffer
 from aiortc.rtcicetransport import RTCIceGatherer
 from aiortc.rtp import RtpPacket
@@ -613,3 +613,201 @@ def test_offers_are_negotiated_one_at_a_time(fake_connections, monkeypatch):
     run_with_client(test)
     assert overlaps == []
     assert len(fake_connections) == 3
+
+
+# --- Round 3: real ICE through the candidate filter, the offer lock -----------
+
+# What Chromium offers besides (or instead of) loopback: a LAN address (here
+# TEST-NET-1, which is never routed) and an mDNS name.
+FOREIGN_CANDIDATES = [
+    "candidate:2 1 udp 2130706431 192.0.2.7 50000 typ host",
+    "candidate:3 1 udp 2130706431 0f6a3f1e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.local 50001 typ host",
+]
+
+
+def with_candidates(sdp: str, keep_own: bool, extra: list[str], end: bool) -> str:
+    """The peer's offer with its candidate lines changed."""
+    lines = []
+    for line in sdp.splitlines():
+        if line.startswith("a=candidate:"):
+            if keep_own:
+                lines.append(line)
+        elif line == "a=end-of-candidates":
+            lines += [f"a={candidate}" for candidate in extra]
+            if end:
+                lines.append(line)
+        else:
+            lines.append(line)
+    return "\r\n".join(lines) + "\r\n"
+
+
+@pytest.fixture
+def reaching_aioice(monkeypatch):
+    """The hosts of the remote candidates the filter lets through to the voice
+    process's aioice (the test peer's own side is patched too, being in the
+    same process; the voice process answers, so its side is the controlled one).
+
+    Only loopback ones are passed on, so even if the filter broke, nothing
+    here would send a packet off this machine or resolve an mDNS name.
+    """
+    reached = []
+    original = server._add_remote_candidate
+
+    async def record(self, candidate):
+        if not self.ice_controlling:
+            reached.append(candidate.host if candidate else None)
+        if candidate is None or candidate.host == "127.0.0.1":
+            await original(self, candidate)
+
+    async def no_mdns(_subscriber):
+        raise AssertionError("an mDNS name was resolved (that binds UDP port 5353)")
+
+    monkeypatch.setattr(server, "_add_remote_candidate", record)
+    monkeypatch.setattr(aioice.ice, "get_or_create_mdns_protocol", no_mdns)
+    return reached
+
+
+async def settled(*pcs, timeout=10) -> list[str]:
+    """Wait until every peer connection is connected, or one has failed."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        states = [pc.connectionState for pc in pcs]
+        if "failed" in states or all(state == "connected" for state in states):
+            return states
+        await asyncio.sleep(0.02)
+    return [pc.connectionState for pc in pcs]
+
+
+def call_through_the_filter(offer_sdp, after_answer=None):
+    """Offer to the server, answer the peer, and report both sides' states."""
+    connections = []
+
+    async def on_connection(connection):
+        connections.append(connection)
+
+    result = {}
+
+    async def test(client):
+        peer = local_peer()
+        peer.addTransceiver("audio", direction="sendrecv")
+        await peer.setLocalDescription(await peer.createOffer())
+        response = await client.post(
+            "/api/offer",
+            json={"sdp": offer_sdp(peer.localDescription.sdp), "type": "offer"},
+            headers=AUTH,
+        )
+        assert response.status == 200
+        answer = await response.json()
+        if after_answer:
+            await after_answer(client, answer)
+        await peer.setRemoteDescription(
+            RTCSessionDescription(sdp=answer["sdp"], type="answer")
+        )
+        result["states"] = await settled(peer, connections[0].pc)
+        await peer.close()
+
+    run_with_client(test, on_connection)
+    return result["states"]
+
+
+def test_the_filter_is_what_aioice_calls():
+    assert aioice.ice.Connection.add_remote_candidate is server.add_loopback_candidate_only
+
+
+def test_real_call_connects_on_loopback_and_drops_lan_and_mdns_candidates(reaching_aioice):
+    states = call_through_the_filter(
+        lambda sdp: with_candidates(sdp, keep_own=True, extra=FOREIGN_CANDIDATES, end=True)
+    )
+    assert states == ["connected", "connected"]
+    # Only the peer's own 127.0.0.1 candidate got through; the LAN address,
+    # the mDNS name and the end-of-candidates marker never reached aioice.
+    assert set(reaching_aioice) == {"127.0.0.1"}
+
+
+def test_real_call_connects_when_the_window_trickles_no_loopback_candidate(reaching_aioice):
+    # Like Chromium through Pipecat's JS client: the offer carries no
+    # candidates, they come by PATCH, and none of them is 127.0.0.1. The
+    # voice process learns the window's loopback address from its first
+    # connectivity check (a peer-reflexive candidate).
+    async def trickle(client, answer):
+        body = {
+            "pc_id": answer["pc_id"],
+            "candidates": [
+                {"candidate": c, "sdp_mid": "0", "sdp_mline_index": 0}
+                for c in FOREIGN_CANDIDATES
+            ],
+        }
+        response = await client.patch("/api/offer", json=body, headers=AUTH)
+        assert response.status == 200
+
+    states = call_through_the_filter(
+        lambda sdp: with_candidates(sdp, keep_own=False, extra=[], end=False),
+        after_answer=trickle,
+    )
+    assert states == ["connected", "connected"]
+    assert reaching_aioice == []
+
+
+def test_real_call_connects_when_end_of_candidates_comes_before_any_loopback(
+    reaching_aioice,
+):
+    # Every candidate the window offers is dropped and it says it has no more.
+    # Passed on, that marker made aioice give up (with an empty check list)
+    # before the window's first check could arrive; the server reached ICE
+    # failure within milliseconds. Dropped, the call connects peer-reflexively.
+    states = call_through_the_filter(
+        lambda sdp: with_candidates(sdp, keep_own=False, extra=FOREIGN_CANDIDATES, end=True)
+    )
+    assert states == ["connected", "connected"]
+    assert reaching_aioice == []
+
+
+def test_a_failed_offer_releases_the_lock(fake_connections, monkeypatch):
+    async def initialize(self, sdp, type):
+        self.calls.append(("initialize", sdp, type))
+        if sdp == "broken":
+            raise ValueError("aiortc refused the offer")
+
+    monkeypatch.setattr(FakeConnection, "initialize", initialize)
+
+    async def test(client):
+        response = await client.post(
+            "/api/offer", json={**OFFER, "sdp": "broken"}, headers=AUTH
+        )
+        assert response.status == 500
+        # The next offer (the window's retry) is not stuck behind the lock.
+        response = await asyncio.wait_for(
+            client.post("/api/offer", json=OFFER, headers=AUTH), timeout=5
+        )
+        assert response.status == 200
+        assert (await response.json())["pc_id"] == fake_connections[-1].pc_id
+
+    run_with_client(test)
+
+
+def test_offers_wait_their_turn_in_order(fake_connections, monkeypatch):
+    # While one offer is negotiated the next waits; the last one wins.
+    order = []
+
+    async def initialize(self, sdp, type):
+        order.append(("start", self.pc_id))
+        await asyncio.sleep(0.02)
+        order.append(("end", self.pc_id))
+
+    monkeypatch.setattr(FakeConnection, "initialize", initialize)
+
+    async def test(client):
+        responses = await asyncio.gather(
+            *[client.post("/api/offer", json=OFFER, headers=AUTH) for _ in range(3)]
+        )
+        answers = [await r.json() for r in responses]
+        assert sorted(a["pc_id"] for a in answers) == ["pc-0", "pc-1", "pc-2"]
+        # Each new connection closed the one before it.
+        assert fake_connections[0].calls[-1] == ("disconnect",)
+        assert fake_connections[1].calls[-1] == ("disconnect",)
+        assert ("disconnect",) not in fake_connections[2].calls
+
+    run_with_client(test)
+    starts_and_ends = [kind for kind, _ in order]
+    assert starts_and_ends == ["start", "end"] * 3

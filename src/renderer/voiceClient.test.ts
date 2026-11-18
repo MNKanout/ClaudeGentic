@@ -19,6 +19,8 @@ const pipecat = vi.hoisted(() => {
     finishConnect!: () => void;
     failConnect!: (err: Error) => void;
     disconnectError?: Error;
+    // Set to hold disconnect() open until the test resolves it.
+    disconnectGate?: Promise<void>;
     constructor(public options: any) {
       FakeClient.made.push(this);
     }
@@ -34,6 +36,7 @@ const pipecat = vi.hoisted(() => {
     }
     async disconnect() {
       this.disconnected = true;
+      if (this.disconnectGate) await this.disconnectGate;
       if (this.disconnectError) throw this.disconnectError;
     }
   }
@@ -389,6 +392,212 @@ describe('VoiceClient', () => {
     const { voice } = makeClient();
     const { client } = await connected(voice);
     expect(client.connectParams.webrtcRequestParams.timeout).toBeGreaterThan(0);
+    await voice.disconnect();
+  });
+});
+
+// --- Round 3: the reconnect loop ----------------------------------------------
+
+describe('VoiceClient reconnect loop', () => {
+  const INFO2 = { url: 'http://127.0.0.1:5555', secret: 'b'.repeat(64) };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Lets pending promise callbacks run (connect() awaiting its teardown).
+  async function settle() {
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+
+  async function advance(ms: number) {
+    await vi.advanceTimersByTimeAsync(ms);
+    await settle();
+  }
+
+  // How the real transport reports a failed connection: stop() fires
+  // onDisconnected, then the connect() promise rejects.
+  async function fail(client: any, message = 'Offer request failed') {
+    client.options.callbacks.onDisconnected();
+    client.failConnect(new Error(message));
+    await settle();
+  }
+
+  const made = () => pipecat.FakeClient.made;
+  const newest = () => made().at(-1)!;
+  const live = () => made().filter((client) => !client.disconnected);
+  const endpoint = (client: any) =>
+    client.connectParams?.webrtcRequestParams.endpoint;
+
+  it('retries once every 2 s, never faster, while attempts keep failing', async () => {
+    const { voice } = makeClient();
+    const { callbacks } = await connected(voice);
+    // The session ends; the transport may say so more than once.
+    callbacks.onDisconnected();
+    callbacks.onDisconnected();
+    expect(vi.getTimerCount()).toBe(1); // one retry, no watchdog
+    voice.setMuted(true); // a mute meanwhile applies to the next attempt
+
+    await advance(1999);
+    expect(made()).toHaveLength(1);
+    await advance(1);
+    expect(made()).toHaveLength(2);
+    expect(newest().options.enableMic).toBe(false);
+
+    // The voice process doesn't answer: every attempt fails at once.
+    for (let attempt = 3; attempt <= 7; attempt++) {
+      await fail(newest());
+      expect(vi.getTimerCount()).toBe(1);
+      await advance(1999);
+      expect(made()).toHaveLength(attempt - 1);
+      await advance(1);
+      expect(made()).toHaveLength(attempt);
+    }
+    expect(new Set(made().map(endpoint))).toEqual(
+      new Set([`${INFO.url}/api/offer`]),
+    );
+    // Each attempt replaced the one before: only the newest is still open.
+    expect(live()).toEqual([newest()]);
+    await voice.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops retrying after disconnect() while waiting to retry', async () => {
+    const { voice, statuses } = makeClient();
+    const { callbacks } = await connected(voice);
+    callbacks.onDisconnected();
+    await voice.disconnect();
+    statuses.length = 0;
+    await advance(20_000);
+    expect(made()).toHaveLength(1);
+    expect(statuses).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops retrying after disconnect() during an attempt', async () => {
+    const { voice, statuses } = makeClient();
+    const { callbacks } = await connected(voice);
+    callbacks.onDisconnected();
+    await advance(2000);
+    const attempt = newest();
+    expect(made()).toHaveLength(2);
+    await voice.disconnect();
+    expect(attempt.disconnected).toBe(true);
+    statuses.length = 0;
+    await fail(attempt); // its late failure must not start the loop again
+    await advance(20_000);
+    expect(made()).toHaveLength(2);
+    expect(statuses).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not reconnect when disconnect() comes while an attempt is closing the old client', async () => {
+    const { voice, statuses } = makeClient();
+    const { client, callbacks } = await connected(voice);
+    let release!: () => void;
+    client.disconnectGate = new Promise<void>((resolve) => (release = resolve));
+    callbacks.onDisconnected();
+    await advance(2000); // the retry starts and waits for the old client to close
+    expect(client.disconnected).toBe(true);
+    expect(made()).toHaveLength(1);
+
+    await voice.disconnect(); // for example the voice process stopped
+    statuses.length = 0;
+    release();
+    await advance(20_000);
+    expect(made()).toHaveLength(1);
+    expect(statuses).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a newer connect() replaces the address a pending retry would use', async () => {
+    const { voice } = makeClient();
+    const { callbacks } = await connected(voice);
+    callbacks.onDisconnected(); // a retry to INFO is pending
+
+    const second = voice.connect(INFO2); // the voice process moved
+    await settle();
+    newest().finishConnect();
+    await second;
+    await advance(10_000);
+    expect(made().map(endpoint)).toEqual([
+      `${INFO.url}/api/offer`,
+      `${INFO2.url}/api/offer`,
+    ]);
+
+    // Its own drops are retried at the new address.
+    newest().options.callbacks.onDisconnected();
+    await advance(2000);
+    expect(endpoint(newest())).toBe(`${INFO2.url}/api/offer`);
+    await voice.disconnect();
+  });
+
+  it('a newer connect() supersedes a retry attempt in flight', async () => {
+    const { voice, statuses } = makeClient();
+    const { callbacks } = await connected(voice);
+    callbacks.onDisconnected();
+    await advance(2000);
+    const attempt = newest(); // still connecting to INFO
+
+    const second = voice.connect(INFO2);
+    await settle();
+    expect(attempt.disconnected).toBe(true);
+    const current = newest();
+    expect(endpoint(current)).toBe(`${INFO2.url}/api/offer`);
+    current.finishConnect();
+    await second;
+    (pipecat.FakeTransport.made.at(-1) as any).pc = {
+      connectionState: 'connected',
+    };
+    statuses.length = 0;
+
+    await fail(attempt); // the superseded attempt fails late: ignored
+    await advance(10_000);
+    expect(made()).toHaveLength(3);
+    expect(statuses).toEqual([]);
+    expect(live()).toEqual([current]);
+    await voice.disconnect();
+  });
+
+  it('keeps one connection when connect() is called twice in a row', async () => {
+    const { voice } = makeClient();
+    const first = voice.connect(INFO);
+    const second = voice.connect(INFO2);
+    await settle();
+    // Only the newest call may end up with an open connection.
+    expect(live().map(endpoint)).toEqual([`${INFO2.url}/api/offer`]);
+    for (const client of live()) client.finishConnect();
+    await Promise.all([first, second]);
+    await voice.disconnect();
+  });
+
+  it('ignores a replaced connection that finishes connecting late', async () => {
+    const { voice, statuses } = makeClient();
+    const first = voice.connect(INFO);
+    await settle();
+    const old = newest();
+    const second = voice.connect(INFO2);
+    await settle();
+    const current = newest();
+    current.finishConnect();
+    await second;
+    const transport = pipecat.FakeTransport.made.at(-1) as any;
+    transport.pc = { connectionState: 'connected' };
+    statuses.length = 0;
+
+    old.finishConnect(); // a late "bot ready" from the replaced connection
+    await first;
+    expect(statuses).toEqual([]);
+
+    // The live connection is still watched.
+    transport.pc = { connectionState: 'failed' };
+    await advance(5000);
+    expect(statuses.filter(([s]) => s === 'error')).toHaveLength(1);
     await voice.disconnect();
   });
 });

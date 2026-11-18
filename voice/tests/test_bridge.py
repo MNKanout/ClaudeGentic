@@ -6,6 +6,7 @@ import json
 from aiohttp.test_utils import TestClient, TestServer
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
@@ -181,3 +182,348 @@ def test_a_new_control_connection_replaces_the_old_one():
         await second.close()
 
     run_ws(test, control)
+
+
+# --- Turns and epochs: more cases ---------------------------------------------
+
+
+def test_a_resumed_turn_is_one_turn_with_all_its_words():
+    # A pause shorter than the turn-end timeout: the user carries on in the
+    # same turn, so there is one epoch and one transcript with both parts.
+    control = RecordingControl()
+    frames = [
+        VADUserStartedSpeakingFrame(),
+        transcript("start an agent"),
+        VADUserStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.03),
+        VADUserStartedSpeakingFrame(),
+        transcript("in vo sandbox"),
+        VADUserStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.4),
+    ]
+    asyncio.run(run_test(bridge(control), frames_to_send=frames))
+    assert control.sent == [
+        {"type": "user-speaking", "epoch": 1, "interrupted": False},
+        {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1},
+    ]
+
+
+def test_waits_for_a_transcript_that_arrives_after_the_speech_ended():
+    # Whisper transcribes after the speech ends, so the text comes late.
+    control = RecordingControl()
+    frames = [
+        VADUserStartedSpeakingFrame(),
+        VADUserStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.3),
+        transcript("status please"),
+        SleepFrame(sleep=0.4),
+    ]
+    asyncio.run(run_test(bridge(control), frames_to_send=frames))
+    assert control.sent == [
+        {"type": "user-speaking", "epoch": 1, "interrupted": False},
+        {"type": "transcript", "text": "status please", "epoch": 1},
+    ]
+
+
+def test_text_arriving_after_a_turn_ended_does_not_join_the_next_turn():
+    control = RecordingControl()
+    frames = [
+        VADUserStartedSpeakingFrame(),
+        transcript("first"),
+        VADUserStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.3),  # the turn ends
+        transcript("stray tail"),  # a segment transcribed too late for it
+        SleepFrame(sleep=0.03),
+        VADUserStartedSpeakingFrame(),
+        transcript("second"),
+        VADUserStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.4),
+    ]
+    asyncio.run(run_test(bridge(control), frames_to_send=frames))
+    second = [m for m in control.sent if m["type"] == "transcript" and m["epoch"] == 2]
+    assert second == [{"type": "transcript", "text": "second", "epoch": 2}]
+
+
+def test_each_turn_has_its_own_epoch_and_interrupted_flag():
+    control = RecordingControl()
+    frames = [
+        BotStartedSpeakingFrame(),
+        VADUserStartedSpeakingFrame(),
+        transcript("stop"),
+        VADUserStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.3),
+        BotStoppedSpeakingFrame(),
+        VADUserStartedSpeakingFrame(),
+        transcript("status"),
+        VADUserStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.3),
+    ]
+    asyncio.run(run_test(bridge(control), frames_to_send=frames))
+    assert control.sent == [
+        {"type": "user-speaking", "epoch": 1, "interrupted": True},
+        {"type": "transcript", "text": "stop", "epoch": 1},
+        {"type": "user-speaking", "epoch": 2, "interrupted": False},
+        {"type": "transcript", "text": "status", "epoch": 2},
+    ]
+    assert control.epoch == 2
+
+
+def test_drops_replies_tagged_with_a_turn_it_has_not_reached():
+    # After the voice process restarts its epoch starts again at 0, while a
+    # reply Electron was still streaming carries the old, higher epoch.
+    control = RecordingControl()
+    control.epoch = 0
+    processor = bridge(control)
+
+    async def say_then_wait():
+        await asyncio.sleep(0.1)
+        await control.on_say("From before the restart.", 5)
+
+    async def main():
+        task = asyncio.create_task(say_then_wait())
+        down, _ = await run_test(processor, frames_to_send=[SleepFrame(sleep=0.3)])
+        await task
+        return down
+
+    down = asyncio.run(main())
+    assert not [f for f in down if isinstance(f, TTSSpeakFrame)]
+
+
+def test_a_reply_arriving_as_the_user_starts_talking_is_not_spoken_after_it():
+    # Electron's 'say' can be handled in the same event-loop turn as the start
+    # of the user's speech: after the interruption went out, before the
+    # turn-started handler ran. It must already count as stale then, or it is
+    # queued behind the interruption and spoken over the user.
+    control = RecordingControl()
+
+    class SayAtSpeechStart(ElectronBridge):
+        async def process_frame(self, frame, direction):
+            await super().process_frame(frame, direction)
+            if isinstance(frame, VADUserStartedSpeakingFrame):
+                await control.on_say("Rest of the old reply.", 0)
+
+    processor = SayAtSpeechStart(
+        control,
+        user_turn_strategies=UserTurnStrategies(
+            start=[VADUserTurnStartStrategy()],
+            stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.1)],
+        ),
+    )
+    down, _ = asyncio.run(
+        run_test(
+            processor,
+            frames_to_send=[VADUserStartedSpeakingFrame(), SleepFrame(sleep=0.1)],
+        )
+    )
+    assert not [f for f in down if isinstance(f, TTSSpeakFrame)]
+    assert control.sent[0]["epoch"] == 1
+
+
+def test_an_old_session_ending_late_leaves_the_new_session_speaking():
+    # The window reconnected: a new session's bridge is built before the old
+    # session has finished cleaning up.
+    control = RecordingControl()
+    control.epoch = 2
+    old = bridge(control)
+    new = bridge(control)
+    asyncio.run(run_test(old, frames_to_send=[]))
+    assert control.on_say == new.say
+
+    async def say_then_wait():
+        await asyncio.sleep(0.1)
+        await control.on_say("Still here.", 2)
+
+    async def main():
+        task = asyncio.create_task(say_then_wait())
+        down, _ = await run_test(new, frames_to_send=[SleepFrame(sleep=0.3)])
+        await task
+        return down
+
+    down = asyncio.run(main())
+    assert [f.text for f in down if isinstance(f, TTSSpeakFrame)] == ["Still here."]
+    assert control.on_say is None
+
+
+# --- The control channel: more cases ------------------------------------------
+
+
+def test_control_channel_ignores_binary_and_keeps_working():
+    control = Control()
+    heard = []
+
+    async def on_say(text, epoch):
+        heard.append((text, epoch))
+
+    control.on_say = on_say
+
+    async def test(client):
+        ws = await client.ws_connect("/ws", headers=AUTH)
+        await ws.receive()  # hello
+        await ws.send_bytes(json.dumps({"type": "say", "text": "Bytes.", "epoch": 0}).encode())
+        await ws.send_str(json.dumps({"type": "say", "text": "Text.", "epoch": 0}))
+        await asyncio.sleep(0.05)
+        assert not ws.closed
+        await ws.close()
+
+    run_ws(test, control)
+    assert heard == [("Text.", 0)]
+
+
+def test_an_oversized_message_closes_the_channel():
+    control = Control()
+
+    async def test(client):
+        ws = await client.ws_connect("/ws", headers=AUTH)
+        await ws.receive()  # hello
+        await ws.send_str("x" * (64 * 1024 + 1))
+        closed = await ws.receive()
+        assert closed.type.name in ("CLOSE", "CLOSING", "CLOSED")
+        await asyncio.sleep(0.05)
+        assert await control.send({"type": "user-speaking", "epoch": 1}) is False
+
+    run_ws(test, control)
+
+
+def test_a_plain_request_to_ws_leaves_the_connection_alone():
+    control = Control()
+
+    async def test(client):
+        ws = await client.ws_connect("/ws", headers=AUTH)
+        await ws.receive()  # hello
+        response = await client.get("/ws", headers=AUTH)  # no WebSocket upgrade
+        assert response.status == 400
+        assert await control.send({"type": "user-speaking", "epoch": 1})
+        assert json.loads((await ws.receive()).data)["type"] == "user-speaking"
+        await ws.close()
+
+    run_ws(test, control)
+
+
+def test_hello_carries_the_turns_counted_while_disconnected():
+    control = Control()
+
+    async def test(client):
+        first = await client.ws_connect("/ws", headers=AUTH)
+        assert json.loads((await first.receive()).data) == {"type": "hello", "epoch": 0}
+        await first.close()
+        await asyncio.sleep(0.05)
+        control.epoch = 3  # the user spoke while Electron was away
+        assert await control.send({"type": "user-speaking", "epoch": 3}) is False
+        second = await client.ws_connect("/ws", headers=AUTH)
+        assert json.loads((await second.receive()).data) == {"type": "hello", "epoch": 3}
+        await second.close()
+
+    run_ws(test, control)
+
+
+def test_control_channel_rejects_a_wrong_secret():
+    async def test(client):
+        response = await client.get("/ws", headers={"Authorization": "Bearer " + "t" * 64})
+        assert response.status == 401
+        response = await client.get("/ws", headers={"Authorization": SECRET})
+        assert response.status == 401
+
+    run_ws(test, Control())
+
+
+def test_no_control_route_without_a_handler():
+    async def no_connection(_connection):
+        pass
+
+    async def main():
+        app = create_app(SECRET, "http://localhost:5173", no_connection)
+        async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+            assert (await client.get("/ws")).status == 401
+            assert (await client.get("/ws", headers=AUTH)).status == 404
+
+    asyncio.run(main())
+
+
+# --- End to end: Electron main's side of the channel against a live bridge ----
+
+
+def test_end_to_end_a_spoken_turn_and_its_reply():
+    """A WebSocket client plays Electron main against the real server, control
+    channel and bridge: it hears the turn, then answers with one stale and one
+    current sentence. Only the current one reaches the TTS."""
+    control = Control()
+    processor = bridge(control)
+
+    async def main():
+        async def no_connection(_connection):
+            pass
+
+        app = create_app(SECRET, "http://localhost:5173", no_connection, control.handle)
+        async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+            ws = await client.ws_connect("/ws", headers=AUTH)
+            hello = json.loads((await ws.receive()).data)
+
+            async def electron():
+                speaking = json.loads((await ws.receive()).data)
+                said = json.loads((await ws.receive()).data)
+                await ws.send_str(json.dumps({"type": "say", "text": "Old.", "epoch": 0}))
+                await ws.send_str(
+                    json.dumps({"type": "say", "text": "On it.", "epoch": said["epoch"]})
+                )
+                return [speaking, said]
+
+            task = asyncio.create_task(electron())
+            frames = [
+                VADUserStartedSpeakingFrame(),
+                transcript("start an agent in vo sandbox"),
+                VADUserStoppedSpeakingFrame(),
+                SleepFrame(sleep=0.5),
+            ]
+            down, _ = await run_test(processor, frames_to_send=frames)
+            received = await asyncio.wait_for(task, timeout=2)
+            await ws.close()
+            return hello, received, down
+
+    hello, received, down = asyncio.run(main())
+    assert hello == {"type": "hello", "epoch": 0}
+    assert received == [
+        {"type": "user-speaking", "epoch": 1, "interrupted": False},
+        {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1},
+    ]
+    assert [f.text for f in down if isinstance(f, TTSSpeakFrame)] == ["On it."]
+
+
+def test_talking_over_a_queued_reply_counts_as_interrupting():
+    # The reply was handed to Kokoro but is not audible yet.
+    control = RecordingControl()
+    control.epoch = 2
+    processor = bridge(control)
+
+    async def say_then_talk():
+        await asyncio.sleep(0.1)
+        await control.on_say("A long story.", 2)
+
+    async def main():
+        task = asyncio.create_task(say_then_talk())
+        await run_test(
+            processor,
+            frames_to_send=[SleepFrame(sleep=0.2), VADUserStartedSpeakingFrame(), SleepFrame(sleep=0.1)],
+            expected_down_frames=None,
+        )
+        await task
+
+    asyncio.run(main())
+    assert control.sent[0] == {"type": "user-speaking", "epoch": 3, "interrupted": True}
+
+
+def test_control_starts_from_the_given_epoch_and_rejects_bool_epochs():
+    control = Control(start_epoch=1_700_000_000_000)
+    assert control.epoch == 1_700_000_000_000
+    heard = []
+
+    async def on_say(text, epoch):
+        heard.append(epoch)
+
+    control.on_say = on_say
+
+    async def main():
+        await control._dispatch(json.dumps({"type": "say", "text": "Hi", "epoch": True}))
+        await control._dispatch(json.dumps({"type": "say", "text": "Hi", "epoch": 1}))
+
+    asyncio.run(main())
+    assert heard == [1]

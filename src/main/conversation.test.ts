@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { Conversation } from './conversation';
+import { Conversation, FAILURE_LINE } from './conversation';
 
 class FakeOrchestrator extends EventEmitter {
   sent: string[] = [];
@@ -88,5 +88,62 @@ describe('Conversation', () => {
     expect(transcript).toEqual([['you', 'say pong', undefined]]);
     orchestrator.emit('sentence', 'Pong.');
     expect(bridge.said).toEqual([['Pong.', 7]]);
+  });
+});
+
+describe('Conversation, more cases', () => {
+  it('tags a whole reply with its turn until the next turn is heard', () => {
+    const { orchestrator, bridge } = setup();
+    bridge.emit('transcript', 'status', 1);
+    orchestrator.emit('sentence', 'Billing is working.');
+    bridge.emit('user-speaking', 2, true); // talked over: dropped by Python
+    orchestrator.emit('sentence', 'It started at ten.');
+    bridge.emit('transcript', 'and website?', 2);
+    orchestrator.emit('sentence', 'Website is idle.');
+    expect(bridge.said).toEqual([
+      ['Billing is working.', 1],
+      ['It started at ten.', 1],
+      ['Website is idle.', 2],
+    ]);
+    expect(orchestrator.sent).toEqual(['status', 'and website?']);
+  });
+
+  it('notes an interruption once, and interrupts once, when both apply', () => {
+    const { orchestrator, bridge, transcript } = setup();
+    bridge.emit('transcript', 'tell me everything', 1);
+    bridge.emit('user-speaking', 2, true);
+    expect(orchestrator.interrupts).toBe(1);
+    expect(transcript.filter(([speaker]) => speaker === 'system')).toEqual([
+      ['system', 'Reply interrupted.', undefined],
+    ]);
+  });
+
+  it('speaks a typed reply for the restarted voice process', () => {
+    const { orchestrator, bridge, conversation } = setup();
+    bridge.emit('transcript', 'hello', 5);
+    bridge.latestEpoch = 0; // the voice process restarted and said hello
+    conversation.typed('status');
+    orchestrator.emit('sentence', 'Nothing is running.');
+    expect(bridge.said).toEqual([['Nothing is running.', 0]]);
+  });
+
+  it('answers a spoken turn that follows a typed message for that turn', () => {
+    const { orchestrator, bridge, conversation, transcript } = setup();
+    bridge.latestEpoch = 2;
+    conversation.typed('first');
+    bridge.emit('transcript', 'second', 3);
+    orchestrator.emit('sentence', 'Done.');
+    expect(bridge.said).toEqual([['Done.', 3]]);
+    expect(transcript).toEqual([
+      ['you', 'first', undefined],
+      ['you', 'second', 'voice'],
+    ]);
+  });
+
+  it('says out loud when something failed', () => {
+    const { orchestrator, bridge } = setup();
+    bridge.latestEpoch = 9;
+    orchestrator.emit('failure', 'The orchestrator failed: boom');
+    expect(bridge.said).toEqual([[FAILURE_LINE, 9]]);
   });
 });

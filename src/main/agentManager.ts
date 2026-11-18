@@ -90,7 +90,14 @@ export class AgentManager extends EventEmitter {
     try {
       session = this.queryFn({
         prompt: queue,
-        options: { cwd, env: cleanEnv(), canUseTool },
+        // An explicit mode: a project's own settings may not pick one (such
+        // as bypassPermissions) for an agent started by voice.
+        options: {
+          cwd,
+          env: cleanEnv(),
+          canUseTool,
+          permissionMode: 'default',
+        },
       });
     } catch (err) {
       this.fail(agent, err);
@@ -163,6 +170,17 @@ export class AgentManager extends EventEmitter {
           agent,
           new Error(
             `Stopped: this project's settings make Claude use an API key (${message.apiKeySource}), which would bill the paid API.`,
+          ),
+        );
+        return;
+      }
+      if (message.permissionMode === 'bypassPermissions') {
+        agent.queue.close();
+        agent.session.close();
+        this.fail(
+          agent,
+          new Error(
+            'Stopped: the agent started in Bypass mode, which only the config file or a click on its card may set.',
           ),
         );
         return;

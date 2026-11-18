@@ -35,3 +35,47 @@ describe('SentenceSplitter', () => {
     ]);
   });
 });
+
+describe('SentenceSplitter, edge cases', () => {
+  it('waits for the space after a full stop, which may come in the next chunk', () => {
+    const splitter = new SentenceSplitter();
+    expect(splitter.push('Done.')).toEqual([]);
+    expect(splitter.push(' Next')).toEqual(['Done.']);
+    expect(splitter.flush()).toEqual(['Next']);
+  });
+
+  it('flushes a last sentence that ends in punctuation', () => {
+    expect(split(['All done.'])).toEqual(['All done.']);
+  });
+
+  it('keeps ?!, brackets and single quotes with their sentence', () => {
+    expect(split(["Really?! Yes (it is.) He said 'ok.' End"])).toEqual([
+      'Really?!',
+      'Yes (it is.)',
+      "He said 'ok.'",
+      'End',
+    ]);
+  });
+
+  it('treats tabs and Windows line breaks as boundaries', () => {
+    expect(split(['One.\r\nTwo.\tThree'])).toEqual(['One.', 'Two.', 'Three']);
+  });
+
+  it('works one character at a time', () => {
+    expect(split([...'Hi there. Bye now!'])).toEqual(['Hi there.', 'Bye now!']);
+  });
+
+  it('returns nothing for empty or blank text', () => {
+    const splitter = new SentenceSplitter();
+    expect(splitter.push('')).toEqual([]);
+    expect(splitter.push('  \n ')).toEqual([]);
+    expect(splitter.flush()).toEqual([]);
+  });
+
+  it('does not split inside numbers or on a mid-word full stop', () => {
+    expect(split(['It costs 3.50 now. See vo-sandbox.ts too'])).toEqual([
+      'It costs 3.50 now.',
+      'See vo-sandbox.ts too',
+    ]);
+  });
+});

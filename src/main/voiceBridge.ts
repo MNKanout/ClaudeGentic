@@ -14,6 +14,9 @@
 import { EventEmitter } from 'node:events';
 
 const RETRY_MS = 500;
+// Longer text is cut: the voice process speaks at most this much at once, and
+// a spoken turn is never this long.
+export const MAX_TEXT = 2000;
 
 type Incoming =
   | { type: 'hello'; epoch: number }
@@ -35,7 +38,7 @@ export function parseIncoming(data: unknown): Incoming | undefined {
   if (type === 'user-speaking')
     return { type, epoch, interrupted: interrupted === true };
   if (type === 'transcript' && typeof text === 'string' && text.trim())
-    return { type, text: text.trim(), epoch };
+    return { type, text: text.trim().slice(0, MAX_TEXT), epoch };
   return undefined;
 }
 
@@ -72,7 +75,9 @@ export class VoiceBridge extends EventEmitter {
   // Speak one sentence of the reply to the user's turn `epoch`.
   say(text: string, epoch: number): void {
     if (!this.connected || !text.trim()) return;
-    this.ws!.send(JSON.stringify({ type: 'say', text, epoch }));
+    this.ws!.send(
+      JSON.stringify({ type: 'say', text: text.slice(0, MAX_TEXT), epoch }),
+    );
   }
 
   private open(): void {

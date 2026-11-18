@@ -37,9 +37,12 @@ import json
 import signal
 import sys
 import threading
+import time
 
 import numpy as np
+import pipecat.services.kokoro.tts as pipecat_kokoro
 from aiohttp import web
+from kokoro_onnx import Kokoro
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
@@ -126,13 +129,36 @@ def build_worker(
     return worker
 
 
+_kokoro_models: dict[tuple[str, str], Kokoro] = {}
+
+
+def shared_kokoro(model_path: str, voices_path: str) -> Kokoro:
+    """One Kokoro model for the whole process.
+
+    Pipecat's Kokoro service loads its own model for every WebRTC session, and
+    a fresh model speaks its first sentence about twice as slowly. Sharing one
+    that warm_up() has already used keeps the first reply quick and saves the
+    memory of a second copy during reconnects.
+    """
+    key = (model_path, voices_path)
+    if key not in _kokoro_models:
+        _kokoro_models[key] = Kokoro(model_path, voices_path)
+    return _kokoro_models[key]
+
+
+pipecat_kokoro.Kokoro = shared_kokoro
+
+
 def warm_up(paths: ModelPaths) -> None:
-    """Load Whisper once so the first real utterance doesn't wait for it."""
+    """Load Whisper and Kokoro once, so the first turn doesn't wait for them."""
     import mlx_whisper
 
     mlx_whisper.transcribe(
         np.zeros(16000, dtype=np.float32), path_or_hf_repo=str(paths.whisper_dir), language="en"
     )
+    kokoro = shared_kokoro(str(paths.kokoro_model), str(paths.kokoro_voices))
+    voice = "af_heart" if "af_heart" in kokoro.voices else kokoro.voices.files[0]
+    kokoro.create("Ready.", voice=voice, lang="en-us")
 
 
 def watch_for_exit() -> asyncio.Event:
@@ -212,7 +238,7 @@ async def main() -> int:
     await asyncio.to_thread(warm_up, paths)
 
     sessions: set[asyncio.Task] = set()
-    control = Control()
+    control = Control(start_epoch=int(time.time() * 1000))
 
     async def run_session(connection: SmallWebRTCConnection) -> None:
         try:

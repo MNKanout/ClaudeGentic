@@ -2,11 +2,13 @@
 // through the Agent SDK). The fake microphone says, with pauses:
 //   1. a task: start an agent in vo-sandbox to list its files,
 //   2. a status question about that agent,
-//   3. "Wait, stop." over the spoken status summary.
+//   3. "Wait, stop." over the spoken status summary,
+//   4. a request for a long story, and "Stop." about 2 s later, while the
+//      reply is still being written or has only just started.
 // Expected: the task is transcribed and acknowledged out loud, a vo-sandbox
-// agent card appears, the summary is spoken, and talking over it stops the
-// speech and cancels the reply. In test mode the orchestrator can only see
-// ~/dev/vo-sandbox.
+// agent card appears, the summary is spoken, and talking over a reply stops
+// the speech and cancels the reply. In test mode the orchestrator can only
+// see ~/dev/vo-sandbox.
 //
 // Usage: node scripts/voice-e2e-test.mjs
 //   VO_E2E_BARGE_AFTER=<secs>  pause after the question before talking over
@@ -28,10 +30,12 @@ const TASK = 'Start an agent in the vo sandbox project to list its files.';
 const QUESTION =
   'What is the status of the vo sandbox agent? Tell me what it found.';
 const BARGE = 'Wait, stop.';
+const STORY =
+  'Tell me a long story about the sea, in at least ten sentences, please.';
 
 const work = workDir('voice-e2e');
 const parts = [4, TASK, 45, QUESTION];
-if (BARGE_AFTER > 0) parts.push(BARGE_AFTER, BARGE);
+if (BARGE_AFTER > 0) parts.push(BARGE_AFTER, BARGE, 12, STORY, 2, 'Stop.');
 parts.push(25);
 const wav = makeWav(work, parts);
 const stopApp = startApp(work, wav.file);
@@ -63,6 +67,23 @@ try {
   );
   const task = said.find((e) => /sand ?box|agent/i.test(e.text));
   const question = said.find((e) => /status|found/i.test(e.text));
+  const story = said.find((e) => /story|sea/i.test(e.text));
+  const notedAfter = (entry) =>
+    Boolean(entry) &&
+    state.transcript.some(
+      (e) =>
+        e.speaker === 'system' &&
+        e.text === 'Reply interrupted.' &&
+        e.time > entry.time,
+    );
+  const failedAfter = (entry) =>
+    Boolean(entry) &&
+    state.transcript.some(
+      (e) =>
+        e.speaker === 'system' &&
+        e.text !== 'Reply interrupted.' &&
+        e.time > entry.time,
+    );
 
   checks.taskTranscribed = Boolean(task);
   checks.acknowledgedOutLoud = Boolean(task) && spokenAfter(task.time);
@@ -74,22 +95,20 @@ try {
   checks.questionTranscribed = Boolean(question);
   checks.summarySpoken = Boolean(question) && spokenAfter(question.time);
   if (BARGE_AFTER > 0) {
-    checks.replyInterrupted = state.transcript.some(
-      (e) =>
-        e.speaker === 'system' &&
-        e.text === 'Reply interrupted.' &&
-        question &&
-        e.time > question.time,
-    );
+    checks.replyInterrupted = notedAfter(question);
+    checks.storyCancelled = notedAfter(story) && !failedAfter(question);
     // Measure the barge-in from the question on: its runs are then the
     // question and the barge-in, as the analysis expects.
+    // Up to the story request, so the story's own utterances don't count.
     const from = question ? question.time - origin - 15_000 : 0;
+    const to = story ? story.time - origin - 6_000 : Infinity;
     const bargeIn = analyse(
       {
-        samples: trace.samples.filter(([t]) => t >= from),
-        events: trace.events.filter(([t]) => t >= from),
+        samples: trace.samples.filter(([t]) => t >= from && t < to),
+        events: trace.events.filter(([t]) => t >= from && t < to),
       },
       300,
+      { speakingLevel: 0.02 },
     );
     checks.speechStoppedWhenTalkedOver = bargeIn.verdict === 'pass';
     report.bargeIn = {

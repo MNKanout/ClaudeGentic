@@ -147,4 +147,16 @@ describe('analyse', () => {
     );
     expect(result.verdict).toBe('fail');
   });
+
+  it('can require the app to be clearly speaking at the barge-in', () => {
+    // The app's level is 0.05 here: enough for the default, not for 0.1.
+    const run = trace({
+      mic: USER,
+      bot: [[4000, 6100]],
+    });
+    expect(analyse(run, 300).verdict).toBe('pass');
+    expect(analyse(run, 300, { speakingLevel: 0.1 }).verdict).toBe(
+      'inconclusive',
+    );
+  });
 });

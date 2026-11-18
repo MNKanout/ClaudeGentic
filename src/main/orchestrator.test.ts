@@ -209,3 +209,225 @@ describe('Orchestrator', () => {
     expect(sessions[0].prompt.map((m) => m.message.content)).toEqual(['hi']);
   });
 });
+
+describe('Orchestrator, more cases', () => {
+  const stream = (
+    session: { emit(message: Record<string, unknown>): void },
+    event: Record<string, unknown>,
+    parent: string | null = null,
+  ) =>
+    session.emit({
+      type: 'stream_event',
+      parent_tool_use_id: parent,
+      event,
+    });
+  const text = (t: string) => ({
+    type: 'content_block_delta',
+    index: 0,
+    delta: { type: 'text_delta', text: t },
+  });
+  const stop = { type: 'content_block_stop', index: 0 };
+  const start = { type: 'message_start', message: {} };
+
+  it('streams sentences across text blocks, tool calls and messages', async () => {
+    const { orchestrator, sessions } = setup();
+    const sentences: string[] = [];
+    orchestrator.on('sentence', (s) => sentences.push(s));
+    orchestrator.send('start billing and tell me when');
+    const s = sessions[0];
+    stream(s, start);
+    stream(s, text('On it, starting billing'));
+    stream(s, stop); // no full stop: the block's end finishes it
+    stream(s, {
+      type: 'content_block_start',
+      index: 1,
+      content_block: { type: 'tool_use', id: 't1', name: 'start_agent' },
+    });
+    stream(s, {
+      type: 'content_block_delta',
+      index: 1,
+      delta: {
+        type: 'input_json_delta',
+        partial_json: '{"project": "billing. x"}',
+      },
+    });
+    stream(s, { type: 'content_block_stop', index: 1 });
+    stream(s, { type: 'message_stop' });
+    stream(s, start); // the reply after the tool result
+    stream(s, {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'thinking_delta', thinking: 'Should I. Yes. ' },
+    });
+    stream(s, text('Started. It is '));
+    stream(s, text('working'));
+    stream(s, stop);
+    await tick();
+    expect(sentences).toEqual([
+      'On it, starting billing',
+      'Started.',
+      'It is working',
+    ]);
+  });
+
+  it('drops the unfinished text of a message cut off by a new one', async () => {
+    const { orchestrator, sessions } = setup();
+    const sentences: string[] = [];
+    orchestrator.on('sentence', (s) => sentences.push(s));
+    orchestrator.send('tell me everything');
+    stream(sessions[0], start);
+    stream(sessions[0], text('First part. And half a sent'));
+    stream(sessions[0], start); // interrupted: no content_block_stop came
+    stream(sessions[0], text('Okay.'));
+    stream(sessions[0], stop);
+    await tick();
+    expect(sentences).toEqual(['First part.', 'Okay.']);
+  });
+
+  it('only interrupts a reply that is still being written', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    await orchestrator.interrupt(); // no session yet
+    orchestrator.start();
+    await orchestrator.interrupt(); // a session, but idle
+    orchestrator.send('hi');
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Hi.',
+    });
+    await tick();
+    await orchestrator.interrupt(); // the reply already finished
+    expect(sessions[0].interrupts).toBe(0);
+
+    // No interrupt was flagged, so a real failure is still reported.
+    orchestrator.send('again');
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+    });
+    await tick();
+    expect(errors).toEqual([
+      'The orchestrator stopped: error_during_execution',
+    ]);
+  });
+
+  it('reports an interrupt that fails', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('tell me everything');
+    sessions[0].interrupt = async () => {
+      throw new Error('CLI gone');
+    };
+    await orchestrator.interrupt();
+    expect(errors).toEqual(['Could not interrupt the orchestrator: CLI gone']);
+  });
+
+  it('reports a success result that is marked as an error', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      result: 'Usage limit reached',
+    });
+    await tick();
+    expect(errors).toEqual(['The orchestrator stopped: Usage limit reached']);
+  });
+
+  it('reports busy changes and replies only with its own words', async () => {
+    const { orchestrator, sessions, replies } = setup();
+    const busy: boolean[] = [];
+    orchestrator.on('busy', (b) => busy.push(b));
+    orchestrator.send('hi');
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: 'tool-1',
+      message: { content: [{ type: 'text', text: 'Subagent text.' }] },
+    });
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        content: [
+          { type: 'text', text: '  On it.  ' },
+          { type: 'tool_use', id: 't1', name: 'start_agent', input: {} },
+          { type: 'text', text: '   ' },
+        ],
+      },
+    });
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'On it.',
+    });
+    await tick();
+    expect(replies).toEqual(['On it.']);
+    expect(busy).toEqual([true, false]);
+  });
+
+  it('stops a session that does not say which login it uses', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit({ type: 'system', subtype: 'init' });
+    await tick();
+    expect(sessions[0].closed).toBe(true);
+    expect(errors[0]).toContain('would use an API key (undefined)');
+  });
+
+  it('stays stopped for good once a session would use an API key', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'user',
+    });
+    await tick();
+    await tick();
+    expect(orchestrator.isBusy()).toBe(false);
+    orchestrator.send('hi again');
+    orchestrator.start();
+    expect(sessions).toHaveLength(1); // never tries again
+    expect(errors).toHaveLength(2);
+    expect(errors[1]).toContain('paid API');
+  });
+
+  it('explains an expired login instead of showing the raw error', async () => {
+    const { orchestrator, sessions, errors, replies } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      error: 'authentication_failed',
+      message: { content: [{ type: 'text', text: 'API Error: 401' }] },
+    });
+    await tick();
+    expect(replies).toEqual([]);
+    expect(errors[0]).toContain('claude auth login');
+  });
+
+  it('reports a session that cannot start early, and tries again on send', () => {
+    let calls = 0;
+    const orchestrator = new Orchestrator(
+      () => {
+        calls++;
+        throw new Error('Native CLI binary not found');
+      },
+      server,
+      'haiku',
+    );
+    const errors: string[] = [];
+    orchestrator.on('failure', (text) => errors.push(text));
+    expect(() => orchestrator.start()).not.toThrow();
+    expect(() => orchestrator.send('hi')).not.toThrow();
+    expect(calls).toBe(2);
+    expect(errors).toEqual([
+      'The orchestrator could not start: Native CLI binary not found',
+      'The orchestrator could not start: Native CLI binary not found',
+    ]);
+    expect(orchestrator.isBusy()).toBe(false);
+  });
+});

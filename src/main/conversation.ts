@@ -21,6 +21,9 @@ export type AddTranscript = (
   via?: TranscriptEntry['via'],
 ) => void;
 
+export const FAILURE_LINE =
+  "Sorry, that didn't work. The details are on the screen.";
+
 export class Conversation {
   // The user turn the current reply answers. The voice process only speaks
   // replies to its latest turn, so a reply the user talked over goes quiet.
@@ -39,6 +42,10 @@ export class Conversation {
     );
     orchestrator.on('sentence', (sentence: string) =>
       bridge.say(sentence, this.replyEpoch),
+    );
+    // Someone talking to the app may not be looking at it.
+    orchestrator.on('failure', () =>
+      bridge.say(FAILURE_LINE, this.bridge.latestEpoch),
     );
   }
 

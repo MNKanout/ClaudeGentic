@@ -44,9 +44,11 @@ class Control:
     process, so it survives WebRTC reconnects.
     """
 
-    def __init__(self):
+    def __init__(self, start_epoch: int = 0):
         self._ws: web.WebSocketResponse | None = None
-        self.epoch = 0
+        # bot.py starts it from the clock, so a restarted voice process never
+        # reuses an epoch that a reply still in flight might carry.
+        self.epoch = start_epoch
         self.on_say: Callable[[str, int], Awaitable[None]] | None = None
 
     async def send(self, message: dict) -> bool:
@@ -92,6 +94,7 @@ class Control:
                 isinstance(text, str)
                 and text.strip()
                 and isinstance(epoch, int)
+                and not isinstance(epoch, bool)
                 and self.on_say is not None
             ):
                 await self.on_say(text.strip()[:MAX_SAY_CHARS], epoch)
@@ -103,6 +106,8 @@ class ElectronBridge(UserTurnProcessor):
         self._control = control
         self._parts: list[str] = []
         self._bot_speaking = False
+        # Reply speech handed to Kokoro that hasn't finished playing yet.
+        self._speech_queued = False
         self._speaking_at_turn_start = False
         control.on_say = self.say
         self.add_event_handler("on_user_turn_started", self._on_turn_started)
@@ -125,18 +130,30 @@ class ElectronBridge(UserTurnProcessor):
             self._bot_speaking = True
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
+            self._speech_queued = False
         elif isinstance(frame, VADUserStartedSpeakingFrame):
-            self._speaking_at_turn_start = self._bot_speaking
+            # Talking over the app also counts when its reply is queued but
+            # not audible yet: the interruption drops it all the same.
+            self._speaking_at_turn_start = self._bot_speaking or self._speech_queued
         await super().process_frame(frame, direction)
 
     async def say(self, text: str, epoch: int) -> None:
         if epoch != self._control.epoch:
             logger.debug(f"Dropped stale reply text (epoch {epoch}, now {self._control.epoch})")
             return
+        self._speech_queued = True
         await self.push_frame(TTSSpeakFrame(text))
 
-    async def _on_turn_started(self, _processor, _strategy) -> None:
+    async def _on_user_turn_started(self, controller, strategy, params) -> None:
+        # Count the new turn before the interruption goes out. The
+        # on_user_turn_started event runs later, as its own task, and a reply
+        # sentence handled in between would otherwise still pass as current
+        # and be queued behind the interruption, spoken over the user.
         self._control.epoch += 1
+        self._speech_queued = False  # the interruption drops it
+        await super()._on_user_turn_started(controller, strategy, params)
+
+    async def _on_turn_started(self, _processor, _strategy) -> None:
         self._parts = []
         await self._control.send(
             {

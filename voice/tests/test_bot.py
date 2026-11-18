@@ -304,6 +304,16 @@ def ensure_models(download):
 models.ensure_models = ensure_models  # bot imports it from here
 import mlx_whisper
 mlx_whisper.transcribe = lambda *args, **kwargs: None  # warm_up without a model
+
+class FakeKokoro:
+    voices = {{"af_heart": None}}
+    def __init__(self, model_path, voices_path):
+        pass
+    def create(self, *args, **kwargs):
+        return None
+
+import kokoro_onnx
+kokoro_onnx.Kokoro = FakeKokoro  # bot imports it from here
 sys.argv = ["bot.py"]
 runpy.run_path("bot.py", run_name="__main__")
 """
@@ -782,3 +792,20 @@ def test_as_main_exits_promptly_during_a_live_call(bot_factory, how):
     assert any("Shutting down" in line for line in log), log[-20:]
     # The live session ended through its transport, not by being cut off.
     assert any("Client disconnected; ending the session" in line for line in log), log[-20:]
+
+
+def test_every_session_shares_one_kokoro_model(monkeypatch):
+    made = []
+
+    class FakeKokoro:
+        def __init__(self, model_path, voices_path):
+            made.append((model_path, voices_path))
+
+    monkeypatch.setattr(bot, "Kokoro", FakeKokoro)
+    monkeypatch.setattr(bot, "_kokoro_models", {})
+    # Pipecat's Kokoro service builds its model through this name.
+    assert bot.pipecat_kokoro.Kokoro is bot.shared_kokoro
+    first = bot.pipecat_kokoro.Kokoro("m.onnx", "v.bin")
+    second = bot.pipecat_kokoro.Kokoro("m.onnx", "v.bin")
+    assert first is second
+    assert made == [("m.onnx", "v.bin")]

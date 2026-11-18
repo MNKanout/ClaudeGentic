@@ -133,8 +133,12 @@ ipcMain.on('test-mode', (event) => {
 ipcMain.on('send', async (_event, text: unknown) => {
   if (typeof text !== 'string' || !text.trim()) return;
   await coreReady;
-  if (conversation) conversation.typed(text.trim());
-  else addTranscript('system', 'The orchestrator is not available.');
+  if (conversation) {
+    conversation.typed(text.trim());
+  } else {
+    addTranscript('you', text.trim());
+    addTranscript('system', 'The orchestrator is not available.');
+  }
 });
 
 // The app's own page: the Vite dev server, or the packaged index.html.

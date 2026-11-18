@@ -32,6 +32,8 @@ export class Orchestrator extends EventEmitter {
   private session?: ReturnType<QueryFn>;
   private busy = false;
   private splitter = new SentenceSplitter();
+  // Set for good once the session turns out to use an API key.
+  private refused = false;
   // Set by interrupt() until the next result, so the interrupted turn's
   // "stopped" result is not reported as a failure. (Text the interrupted
   // reply still streams is dropped by the voice process, which only speaks
@@ -54,6 +56,10 @@ export class Orchestrator extends EventEmitter {
   // are stamped as human input. Starts the session on first use, or again
   // after a failure.
   send(text: string): void {
+    if (this.refused) {
+      this.emit('failure', REFUSED);
+      return;
+    }
     try {
       if (!this.queue) this.startSession();
     } catch (err) {
@@ -67,6 +73,7 @@ export class Orchestrator extends EventEmitter {
   // Start the session ahead of the first message, so the first reply doesn't
   // wait for Claude Code to start. Nothing is sent to Claude until then.
   start(): void {
+    if (this.refused) return;
     try {
       if (!this.queue) this.startSession();
     } catch (err) {
@@ -136,6 +143,7 @@ export class Orchestrator extends EventEmitter {
     if (msg.type === 'system' && msg.subtype === 'init') {
       // Never bill the paid API: stop if this session would use an API key.
       if (msg.apiKeySource !== 'none') {
+        this.refused = true;
         this.emit(
           'failure',
           `Stopped: the orchestrator would use an API key (${msg.apiKeySource}), which bills the paid API.`,
@@ -158,6 +166,12 @@ export class Orchestrator extends EventEmitter {
           this.emit('sentence', sentence);
       }
     } else if (msg.type === 'assistant' && msg.parent_tool_use_id === null) {
+      // An API error comes back as an assistant message; say what it means
+      // instead of showing its raw text as a reply.
+      if (msg.error) {
+        this.emit('failure', describeError(msg.error));
+        return;
+      }
       for (const block of msg.message.content) {
         if (block.type === 'text' && block.text.trim())
           this.emit('reply', block.text.trim());
@@ -179,6 +193,17 @@ export class Orchestrator extends EventEmitter {
     this.busy = busy;
     this.emit('busy', busy);
   }
+}
+
+const REFUSED =
+  'The orchestrator is stopped because Claude would use an API key (paid API). Remove the key and restart the app.';
+
+function describeError(error: string): string {
+  if (error === 'authentication_failed')
+    return 'The Claude login has expired or is invalid. Sign in again in a terminal with: claude auth login';
+  if (error === 'rate_limit')
+    return 'Claude usage limit reached for now. Try again later.';
+  return `Claude could not answer (${error}).`;
 }
 
 function message(err: unknown): string {

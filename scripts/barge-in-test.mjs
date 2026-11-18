@@ -9,7 +9,9 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { analyse } from './barge-in-analysis.mjs';
 
+// From the user's first sound until the app's speech is no longer heard.
 const LIMIT_MS = Number(process.env.VO_BARGE_IN_LIMIT_MS ?? 300);
 const CDP_PORT = 9333;
 const RATE = 16000;
@@ -67,7 +69,7 @@ function wavFile(pcm) {
 const first = sayPcm(
   'This is a test of the voice orchestrator. Please repeat this whole sentence back to me slowly and clearly, so I can interrupt you in the middle.',
 );
-const second = sayPcm('Stop, wait a moment please.');
+const second = sayPcm('Wait, wait. Please stop for a moment.');
 const audioFile = path.join(work, 'barge-in.wav');
 writeFileSync(
   audioFile,
@@ -146,96 +148,6 @@ function stopApp() {
   }
 }
 
-// --- Analysis ----------------------------------------------------------------
-
-const MIC_LEVEL = 0.01;
-const VOICED_LEVEL = 0.05;
-const BOT_LEVEL = 0.005;
-const BOT_GONE_MS = 300; // silence this long means the speech has stopped
-
-// Runs of speech in a [time, level] series, merging gaps shorter than mergeMs.
-function speechRuns(series, level, mergeMs) {
-  const runs = [];
-  for (const [t, v] of series) {
-    if (v < level) continue;
-    const last = runs.at(-1);
-    if (last && t - last.end <= mergeMs) last.end = t;
-    else runs.push({ start: t, end: t });
-  }
-  return runs;
-}
-
-function analyse(trace) {
-  const mic = trace.samples.map(([t, m]) => [t, m]);
-  const bot = trace.samples.map(([t, , b]) => [t, b]);
-  const micRuns = speechRuns(mic, MIC_LEVEL, 400).filter(
-    (r) => r.end - r.start > 300,
-  );
-  if (micRuns.length < 2)
-    return {
-      verdict: 'inconclusive',
-      why: 'did not see both utterances on the mic',
-      micRuns,
-    };
-  const firstSound = micRuns[1].start;
-  // Where the voice gets loud: the soft start of "Stop" is a quiet hiss.
-  const voiced =
-    mic.find(([t, v]) => t >= firstSound && v >= VOICED_LEVEL)?.[0] ??
-    firstSound;
-  const botBefore = bot.some(
-    ([t, v]) => t >= firstSound - 300 && t <= firstSound && v >= BOT_LEVEL,
-  );
-  if (!botBefore)
-    return {
-      verdict: 'inconclusive',
-      why: 'the app was not speaking when the user talked over it',
-      micRuns,
-    };
-
-  // The app's speech reaches the speakers through the <audio> element, which
-  // the window mutes the moment the voice process reports the user speaking.
-  const mutedAt = trace.events.find(
-    ([t, e]) => e === 'player-muted' && t >= firstSound,
-  )?.[0];
-  // First moment after the barge-in from which the incoming audio stays silent.
-  let trackSilentAt;
-  for (const [t] of bot) {
-    if (t < firstSound) continue;
-    const window = bot.filter(([u]) => u >= t && u < t + BOT_GONE_MS);
-    if (window.length && window.every(([, v]) => v < BOT_LEVEL)) {
-      trackSilentAt = t;
-      break;
-    }
-  }
-  const stoppedAt = Math.min(mutedAt ?? Infinity, trackSilentAt ?? Infinity);
-  if (!Number.isFinite(stoppedAt))
-    return { verdict: 'fail', why: 'the app kept speaking', micRuns };
-  const ms = (t) => (t === undefined ? null : Math.round(t - voiced));
-  const latencyMs = ms(stoppedAt);
-  return {
-    verdict: latencyMs <= LIMIT_MS ? 'pass' : 'fail',
-    latencyMs,
-    limitMs: LIMIT_MS,
-    fromFirstSoundMs: Math.round(stoppedAt - firstSound),
-    mutedAfterMs: ms(mutedAt),
-    incomingAudioSilentAfterMs: ms(trackSilentAt),
-    micRuns: micRuns.map((r) => ({
-      start: Math.round(r.start),
-      end: Math.round(r.end),
-    })),
-    events: trace.events.map(([t, name]) => [Math.round(t), name]),
-    jitterBufferMs: (trace.stats ?? []).map((r) => ({
-      averageMs: Math.round(
-        (1000 * r.jitterBufferDelay) / r.jitterBufferEmittedCount,
-      ),
-      targetMs: Math.round(
-        (1000 * r.jitterBufferTargetDelay) / r.jitterBufferEmittedCount,
-      ),
-      jitterMs: Math.round(1000 * r.jitter),
-    })),
-  };
-}
-
 // --- Main --------------------------------------------------------------------
 
 let result;
@@ -264,7 +176,7 @@ try {
     return out;
   })()`);
   writeFileSync(path.join(work, 'trace.json'), JSON.stringify(trace));
-  result = analyse(trace);
+  result = analyse(trace, LIMIT_MS);
 } catch (err) {
   result = { verdict: 'error', why: String(err) };
 } finally {

@@ -56,7 +56,22 @@ export function voiceEnv(
     VO_ALLOWED_ORIGIN: allowedOrigin,
     VO_PORT: '0',
     ...(kokoroVoice ? { VO_KOKORO_VOICE: kokoroVoice } : {}),
+    // Nothing may leave the Mac: onnxruntime (Silero VAD, Kokoro) would
+    // otherwise send usage telemetry to Microsoft. bot.py sets these too.
+    ORT_DISABLE_TELEMETRY: '1',
+    HF_HUB_DISABLE_TELEMETRY: '1',
+    DO_NOT_TRACK: '1',
   };
+}
+
+// SIGKILL on uv alone would leave Python running, so kill the whole group.
+function killGroup(child: ChildProcess): void {
+  try {
+    if (child.pid === undefined) throw new Error('no pid');
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    child.kill('SIGKILL');
+  }
 }
 
 export class VoiceProcess extends EventEmitter {
@@ -104,6 +119,8 @@ export class VoiceProcess extends EventEmitter {
         this.opts.kokoroVoice,
       ),
       stdio: ['pipe', 'pipe', 'pipe'],
+      // Its own process group, so a forced stop reaches Python under uv.
+      detached: true,
     });
     this.child = child;
 
@@ -114,6 +131,11 @@ export class VoiceProcess extends EventEmitter {
       console.log(`[voice] ${line}`),
     );
     child.on('error', (err) => {
+      // A process that never started emits no 'exit': forget it here, or
+      // stop() would wait forever and start() could never try again.
+      if (child.pid === undefined && this.child === child) {
+        this.child = undefined;
+      }
       this.setState({
         status: 'error',
         text: `The voice process could not start: ${err.message}`,
@@ -138,7 +160,7 @@ export class VoiceProcess extends EventEmitter {
     if (!child) return Promise.resolve();
     this.stopping = true;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => child.kill('SIGKILL'), STOP_GRACE_MS);
+      const timer = setTimeout(() => killGroup(child), STOP_GRACE_MS);
       child.once('exit', () => {
         clearTimeout(timer);
         resolve();
@@ -159,6 +181,7 @@ export class VoiceProcess extends EventEmitter {
     } catch {
       return;
     }
+    if (typeof message !== 'object' || message === null) return;
     const text = typeof message.text === 'string' ? message.text : undefined;
     if (message.event === 'status') {
       this.setState({ status: 'starting', text });

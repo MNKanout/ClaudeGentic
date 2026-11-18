@@ -23,11 +23,16 @@ export type VoiceClientEvents = {
   onStatus(status: MicStatus, detail?: string): void;
 };
 
+// How long the WebRTC connection may be down before the dashboard says so.
+// (The transport keeps retrying on its own meanwhile.)
+const LOST_AFTER_S = 5;
+
 export class VoiceClient {
   private client?: PipecatClient;
   private player = new Audio();
   private muted = false;
   private trace?: VoiceTrace;
+  private watchdog?: ReturnType<typeof setInterval>;
 
   constructor(
     private events: VoiceClientEvents,
@@ -92,6 +97,7 @@ export class VoiceClient {
         webrtcRequestParams: {
           endpoint: `${info.url}/api/offer`,
           headers: new Headers({ Authorization: `Bearer ${info.secret}` }),
+          timeout: 10_000,
         },
       });
     } catch (err) {
@@ -106,6 +112,30 @@ export class VoiceClient {
     const mic = media.tracks().local.audio;
     if (mic) this.trace?.watchMic(mic);
     this.events.onStatus('listening');
+    this.watchConnection(client, transport);
+  }
+
+  // A voice process that hangs keeps the window's state "ready", so check the
+  // peer connection itself once a second.
+  private watchConnection(
+    client: PipecatClient,
+    transport: SmallWebRTCTransport,
+  ): void {
+    clearInterval(this.watchdog);
+    let downFor = 0;
+    this.watchdog = setInterval(() => {
+      if (this.client !== client) return;
+      const pc = (transport as unknown as { pc?: RTCPeerConnection }).pc;
+      if (pc?.connectionState === 'connected') {
+        if (downFor >= LOST_AFTER_S) this.events.onStatus('listening');
+        downFor = 0;
+      } else if (++downFor === LOST_AFTER_S) {
+        this.events.onStatus(
+          'error',
+          'Lost the connection to the voice process. Retrying…',
+        );
+      }
+    }, 1000);
   }
 
   setMuted(muted: boolean): void {
@@ -114,6 +144,7 @@ export class VoiceClient {
   }
 
   async disconnect(): Promise<void> {
+    clearInterval(this.watchdog);
     const client = this.client;
     this.client = undefined;
     this.player.srcObject = null;

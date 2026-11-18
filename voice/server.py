@@ -8,13 +8,21 @@ environment, never on the command line.
 
 The renderer calls from another origin (the Vite dev server, or file://), so
 the server answers CORS preflights for exactly that origin. Preflights carry no
-secret by design and grant nothing on their own.
+secret by design and grant nothing on their own. In a packaged build the
+origin is "null", which any sandboxed page can also claim, so there the secret
+is the only gate; it is 256 bits and never leaves the app.
+
+WebRTC media also stays on this machine: the voice process offers only a
+127.0.0.1 ICE candidate (aioice would otherwise open UDP sockets on every LAN
+and IPv6 address), and no STUN or TURN servers are used.
 """
 
 import hmac
 from collections.abc import Awaitable, Callable
 
+import aioice.ice
 from aiohttp import web
+from aiortc.jitterbuffer import JitterBuffer
 from aiortc.sdp import candidate_from_sdp
 from loguru import logger
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
@@ -24,11 +32,33 @@ OnConnection = Callable[[SmallWebRTCConnection], Awaitable[None]]
 MAX_BODY_BYTES = 256 * 1024
 
 
+def loopback_only(use_ipv4: bool, use_ipv6: bool) -> list[str]:
+    return ["127.0.0.1"]
+
+
+# aioice looks this up each time it gathers candidates.
+aioice.ice.get_host_addresses = loopback_only
+
+
+def low_latency_audio(connection: SmallWebRTCConnection) -> None:
+    """Decode incoming audio as soon as each packet is complete.
+
+    aiortc holds 4 audio packets (80 ms) to smooth out network jitter. Over
+    loopback there is none, and those 80 ms would delay noticing that the user
+    started talking over the app. Pipecat swaps this same buffer for video.
+    """
+    for receiver in connection.pc.getReceivers():
+        if getattr(receiver.track, "kind", None) == "audio":
+            receiver._RTCRtpReceiver__jitter_buffer = JitterBuffer(capacity=16, prefetch=1)
+
+
 def is_authorized(header: str | None, secret: str) -> bool:
     """True when the Authorization header carries exactly the secret."""
     if not header or not header.startswith("Bearer "):
         return False
-    return hmac.compare_digest(header[len("Bearer ") :].encode(), secret.encode())
+    # surrogateescape: aiohttp decodes header bytes that are not UTF-8 that way.
+    token = header[len("Bearer ") :].encode("utf-8", "surrogateescape")
+    return hmac.compare_digest(token, secret.encode())
 
 
 def cors_headers(origin: str) -> dict[str, str]:
@@ -56,7 +86,12 @@ def make_guard(secret: str, allowed_origin: str):
             return web.Response(status=204, headers=cors)
         if not is_authorized(request.headers.get("Authorization"), secret):
             return web.Response(status=401, headers=cors)
-        response = await handler(request)
+        try:
+            response = await handler(request)
+        except web.HTTPException as error:
+            # Let the renderer read error statuses instead of a CORS failure.
+            error.headers.update(cors)
+            raise
         response.headers.update(cors)
         return response
 
@@ -80,6 +115,7 @@ class Signalling:
 
         if current and pc_id and pc_id == current.pc_id:
             await current.renegotiate(sdp=sdp, type=kind, restart_pc=bool(body.get("restart_pc")))
+            low_latency_audio(current)
         else:
             if current:
                 logger.info("New offer: replacing the previous connection")
@@ -87,6 +123,7 @@ class Signalling:
             # No ICE servers: nothing leaves this machine (no STUN or TURN).
             connection = SmallWebRTCConnection(ice_servers=[])
             await connection.initialize(sdp=sdp, type=kind)
+            low_latency_audio(connection)
             self.connection = connection
 
             @connection.event_handler("closed")
@@ -113,7 +150,10 @@ class Signalling:
             if not isinstance(c, dict):
                 raise web.HTTPBadRequest(text="Bad candidate")
             if c.get("candidate"):
-                candidate = candidate_from_sdp(str(c["candidate"]))
+                try:
+                    candidate = candidate_from_sdp(str(c["candidate"]))
+                except (AssertionError, ValueError, IndexError) as e:
+                    raise web.HTTPBadRequest(text="Bad candidate") from e
                 candidate.sdpMid = c.get("sdp_mid")
                 candidate.sdpMLineIndex = c.get("sdp_mline_index")
             else:
@@ -148,6 +188,7 @@ def create_app(secret: str, allowed_origin: str, on_connection: OnConnection) ->
     app["signalling"] = signalling
     app.router.add_post("/api/offer", signalling.offer)
     app.router.add_patch("/api/offer", signalling.ice_candidates)
+
     # Preflights reach the middleware only if a route matches the method.
     async def preflight(_request: web.Request) -> web.Response:
         return web.Response(status=204)

@@ -11,8 +11,12 @@ Both are downloaded once into the standard Hugging Face cache
 """
 
 import hashlib
+import os
 from dataclasses import dataclass
 from pathlib import Path
+
+# No usage telemetry from huggingface_hub (it only sends some on downloads).
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 
 from huggingface_hub import hf_hub_download, snapshot_download
 

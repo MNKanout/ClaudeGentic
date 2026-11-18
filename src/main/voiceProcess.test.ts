@@ -1,10 +1,14 @@
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { VoiceProcess, findUv, voiceEnv, type SpawnFn } from './voiceProcess';
 import { tick } from './testing';
 
 class FakeChild extends EventEmitter {
+  // Node leaves pid undefined when the process could not be spawned.
+  pid: number | undefined = 4242;
   stdin = new PassThrough();
   stdout = new PassThrough();
   stderr = new PassThrough();
@@ -40,6 +44,15 @@ function makeProcess() {
 }
 
 describe('voiceEnv', () => {
+  it('omits the voice when none is set, and the launch secret always wins', () => {
+    const env = voiceEnv('launch-secret', 'null', undefined, {
+      PATH: '/bin',
+      VO_SECRET: 'inherited',
+    });
+    expect(env.VO_SECRET).toBe('launch-secret');
+    expect(env).not.toHaveProperty('VO_KOKORO_VOICE');
+  });
+
   it('drops Anthropic and Claude variables and adds the launch settings', () => {
     const env = voiceEnv('secret', 'null', 'af_heart', {
       PATH: '/bin',
@@ -52,6 +65,9 @@ describe('voiceEnv', () => {
       VO_ALLOWED_ORIGIN: 'null',
       VO_PORT: '0',
       VO_KOKORO_VOICE: 'af_heart',
+      ORT_DISABLE_TELEMETRY: '1',
+      HF_HUB_DISABLE_TELEMETRY: '1',
+      DO_NOT_TRACK: '1',
     });
   });
 });
@@ -64,6 +80,12 @@ describe('findUv', () => {
     expect(findUv((p) => p === '/custom/uv', '/x:/custom')).toBe('/custom/uv');
     expect(findUv(() => false, '/x')).toBeUndefined();
   });
+
+  it('checks the user install before Homebrew', () => {
+    expect(findUv(() => true, '/x')).toBe(
+      path.join(os.homedir(), '.local', 'bin', 'uv'),
+    );
+  });
 });
 
 describe('VoiceProcess', () => {
@@ -75,6 +97,8 @@ describe('VoiceProcess', () => {
     expect(args.join(' ')).not.toContain(voice.secret);
     expect(options.cwd).toBe('/app/voice');
     expect(options.env.VO_SECRET).toBe(voice.secret);
+    expect(options.env.ORT_DISABLE_TELEMETRY).toBe('1');
+    expect(options.detached).toBe(true);
     expect(voice.secret).toMatch(/^[0-9a-f]{64}$/);
     expect(voice.state.status).toBe('starting');
   });
@@ -143,5 +167,128 @@ describe('VoiceProcess', () => {
     expect(voice.state.status).toBe('error');
     expect(voice.state.text).toContain('uv was not found');
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it('starts only one process at a time', () => {
+    const { voice, calls } = makeProcess();
+    voice.start();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('ignores ready events without a numeric port, and unknown events', async () => {
+    const { voice, child } = makeProcess();
+    child.stdout.write('VO {"event":"ready","port":"4321"}\n');
+    child.stdout.write('VO {"event":"ready"}\n');
+    child.stdout.write('VO {"event":"something-else","text":"x"}\n');
+    await tick();
+    expect(voice.state.status).toBe('starting');
+    expect(voice.connectInfo()).toBeUndefined();
+  });
+
+  it('ignores event lines whose JSON is not an object', async () => {
+    const { voice, child } = makeProcess();
+    child.stdout.write('VO null\n');
+    child.stdout.write('VO 42\n');
+    child.stdout.write('VO "ready"\n');
+    child.stdout.write('VO {"event":"ready","port":4321}\n');
+    await tick();
+    expect(voice.state).toEqual({ status: 'ready', port: 4321 });
+  });
+
+  it("keeps the voice process's own error when it then exits", async () => {
+    // The missing-models path: bot.py prints the reason, then exits 1.
+    const { voice, child } = makeProcess();
+    child.stdout.write(
+      'VO {"event":"error","text":"Speech models are not available"}\n',
+    );
+    await tick();
+    child.emit('exit', 1, null);
+    expect(voice.state).toEqual({
+      status: 'error',
+      text: 'Speech models are not available',
+    });
+    expect(voice.running).toBe(false);
+  });
+
+  it('names the signal when the process is killed from outside', () => {
+    const { voice, child } = makeProcess();
+    child.emit('exit', null, 'SIGSEGV');
+    expect(voice.state.text).toContain('SIGSEGV');
+  });
+
+  it('can start again after an unexpected exit', () => {
+    const { voice, child, calls } = makeProcess();
+    child.emit('exit', 1, null);
+    voice.start();
+    expect(calls).toHaveLength(2);
+    expect(voice.state.status).toBe('starting');
+    expect(voice.running).toBe(true);
+  });
+
+  it('stops without SIGKILL when the process exits in time', async () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, child } = makeProcess();
+      const states: string[] = [];
+      voice.on('state', (s) => states.push(s.status));
+      const stopped = voice.stop();
+      expect(child.signals).toEqual(['SIGTERM']);
+      child.emit('exit', 0, null);
+      await stopped;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(child.signals).toEqual(['SIGTERM']);
+      expect(states).toEqual(['stopped']);
+      expect(voice.running).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves stop() at once when nothing is running', async () => {
+    const fake = fakeSpawn();
+    const voice = new VoiceProcess({
+      voiceDir: '/app/voice',
+      allowedOrigin: 'null',
+      spawnFn: fake.spawnFn,
+      locateUv: () => '/bin/uv',
+    });
+    await voice.stop();
+    expect(voice.state.status).toBe('stopped');
+  });
+
+  it('starts cleanly again after a stop', async () => {
+    const { voice, child, children } = makeProcess();
+    const stopped = voice.stop();
+    child.emit('exit', 0, null);
+    await stopped;
+    voice.start();
+    expect(children).toHaveLength(2);
+    // A later crash of the new process is an error again, not a stop.
+    children[1].emit('exit', 1, null);
+    expect(voice.state.status).toBe('error');
+  });
+
+  it('forgets a process that could not be spawned', async () => {
+    // Node emits 'error' and never 'exit' when spawning fails (ENOENT,
+    // EACCES, a missing cwd). The app must still be able to quit and retry.
+    const { voice, child, calls } = makeProcess();
+    child.pid = undefined;
+    child.emit(
+      'error',
+      Object.assign(new Error('spawn /bin/uv EACCES'), { code: 'EACCES' }),
+    );
+    expect(voice.state.status).toBe('error');
+    expect(voice.state.text).toContain('EACCES');
+    expect(voice.running).toBe(false);
+    await voice.stop(); // must not wait for an 'exit' that never comes
+    voice.start();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('keeps tracking a running process after an error event', () => {
+    // 'error' can also mean a signal could not be delivered to a live child.
+    const { voice, child } = makeProcess();
+    child.emit('error', new Error('kill EPERM'));
+    expect(voice.running).toBe(true);
   });
 });

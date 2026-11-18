@@ -90,6 +90,9 @@ export function App() {
         {state.voice.status === 'error' && state.voice.text && (
           <p className="error">{state.voice.text}</p>
         )}
+        {state.voice.status === 'ready' &&
+          mic.status === 'error' &&
+          mic.detail && <p className="error">{mic.detail}</p>}
         {state.agents.length === 0 ? (
           <p className="muted">
             No agents yet. Ask the orchestrator to start one.

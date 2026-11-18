@@ -20,11 +20,20 @@ When you start speaking, the user-turn processor broadcasts an interruption,
 which makes Kokoro and the output transport drop whatever is still queued.
 """
 
+import os
+
+# Nothing may leave this machine. onnxruntime (used by Silero VAD and Kokoro)
+# otherwise sends usage telemetry to Microsoft; Hugging Face sends some on
+# downloads. Set before those libraries are imported.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["DO_NOT_TRACK"] = "1"
+
 import asyncio
 import json
-import os
 import signal
 import sys
+import threading
 
 import numpy as np
 from aiohttp import web
@@ -56,8 +65,10 @@ from models import ModelError, ModelPaths, ensure_models
 from server import create_app
 
 # Speech must last this long before it counts as the user talking (and
-# interrupts the app). Lower reacts faster but lets short noises interrupt.
-VAD_START_SECS = 0.15
+# interrupts the app). Silero judges 32 ms windows, so 0.1 s is 3 of them.
+# Lower reacts faster but lets short noises interrupt; 0.15 s (5 windows)
+# measured about 60 ms slower to stop the app's speech.
+VAD_START_SECS = 0.1
 # Silence after speech before the VAD reports the end of a segment.
 VAD_STOP_SECS = 0.3
 # Further silence before the user's turn counts as finished.
@@ -138,20 +149,47 @@ def warm_up(paths: ModelPaths) -> None:
     )
 
 
-async def wait_for_exit() -> None:
-    """Return on SIGTERM/SIGINT, or when stdin closes (the parent app is gone)."""
+def watch_for_exit() -> asyncio.Event:
+    """An event set on SIGTERM/SIGINT, or when stdin closes (the app is gone).
+
+    Started first thing, so a first-run model download doesn't outlive the
+    app either: until the server is up, a closed stdin exits at once.
+    """
     loop = asyncio.get_running_loop()
     done = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, done.set)
 
-    async def watch_stdin():
-        await asyncio.to_thread(sys.stdin.buffer.read)
-        done.set()
+    def watch_stdin():
+        try:
+            fd = sys.stdin.fileno()
+        except (OSError, ValueError):
+            return  # no real stdin (for example under pytest)
+        try:
+            while os.read(fd, 65536):
+                pass
+        except OSError:
+            pass
+        if _exit_hard_while_preparing and not _serving.is_set():
+            os._exit(0)  # still downloading or loading models: nothing to clean up
+        try:
+            loop.call_soon_threadsafe(done.set)
+        except RuntimeError:  # the loop has already closed
+            pass
 
-    watcher = asyncio.create_task(watch_stdin())
-    await done.wait()
-    watcher.cancel()
+    # A daemon thread rather than asyncio.to_thread: asyncio.run() waits for
+    # its worker threads on exit, so a read still blocked on an open stdin
+    # would keep the process alive after SIGTERM. It reads the raw file
+    # descriptor because a daemon thread blocked inside sys.stdin.buffer
+    # holds its lock and crashes the interpreter at shutdown.
+    threading.Thread(target=watch_stdin, daemon=True).start()
+    return done
+
+
+# Set once the server accepts connections.
+_serving = threading.Event()
+# Only when run as the app's voice process (not when tests import main()).
+_exit_hard_while_preparing = False
 
 
 async def main() -> int:
@@ -165,12 +203,13 @@ async def main() -> int:
 
     logger.remove()
     logger.add(sys.stderr, level=os.environ.get("VO_LOG_LEVEL", "INFO"))
+    exit_requested = watch_for_exit()
 
     emit("status", text="Preparing speech models (the first run downloads about 2 GB)…")
     try:
         paths = await asyncio.to_thread(ensure_models, True)
     except ModelError as e:
-        emit("error", text=str(e))
+        emit("error", text=f"{e} To download them: cd voice && uv run python models.py")
         return 1
     emit("status", text="Loading speech models…")
     await asyncio.to_thread(warm_up, paths)
@@ -191,15 +230,25 @@ async def main() -> int:
     await site.start()
     bound_port = runner.addresses[0][1]
     logger.info(f"Voice process listening on 127.0.0.1:{bound_port}")
+    _serving.set()
     emit("ready", port=bound_port)
 
-    await wait_for_exit()
+    await exit_requested.wait()
     logger.info("Shutting down")
-    await runner.cleanup()  # closes the WebRTC connection, which ends the session
+    try:
+        # Closes the WebRTC connection, which ends the session.
+        await asyncio.wait_for(runner.cleanup(), timeout=2)
+    except TimeoutError:
+        logger.warning("Shutdown timed out")
     for session in list(sessions):
         session.cancel()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    _exit_hard_while_preparing = True
+    code = asyncio.run(main())
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # Exit now, even if a library left a non-daemon thread running.
+    os._exit(code)

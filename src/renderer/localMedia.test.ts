@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LocalMediaManager, MIC_CONSTRAINTS } from './localMedia';
 
 function fakeMedia() {
@@ -61,5 +61,66 @@ describe('LocalMediaManager', () => {
       cam: false,
       screenShare: false,
     });
+  });
+
+  it('captures the mic only once per connection', async () => {
+    const { manager, requests } = fakeMedia();
+    await manager.connect();
+    await manager.connect();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('reports a refused mic and can try again', async () => {
+    const errors: unknown[] = [];
+    let refuse = true;
+    const manager = new LocalMediaManager(async () => {
+      if (refuse) throw new Error('Permission denied');
+      return {
+        getAudioTracks: () => [{ enabled: true }],
+        getTracks: () => [],
+      } as unknown as MediaStream;
+    });
+    manager.setClientOptions({
+      callbacks: { onDeviceError: (error) => errors.push(error) },
+    });
+    await expect(manager.connect()).rejects.toThrow('Permission denied');
+    expect(errors).toHaveLength(1);
+    expect(manager.tracks().local.audio).toBeUndefined();
+    refuse = false;
+    await manager.connect();
+    expect(manager.tracks().local.audio).toBeDefined();
+  });
+
+  it('keeps the first client options unless told to override', () => {
+    const { manager } = fakeMedia();
+    manager.setClientOptions({ enableMic: false });
+    manager.setClientOptions({ enableMic: true });
+    expect(manager.isMicEnabled).toBe(false);
+    manager.setClientOptions({ enableMic: true }, true);
+    expect(manager.isMicEnabled).toBe(true);
+  });
+
+  it('lists only audio inputs as mics and audio outputs as speakers', async () => {
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        enumerateDevices: async () => [
+          { kind: 'audioinput', deviceId: 'mic' },
+          { kind: 'videoinput', deviceId: 'cam' },
+          { kind: 'audiooutput', deviceId: 'speaker' },
+        ],
+      },
+    });
+    try {
+      const { manager } = fakeMedia();
+      expect((await manager.getAllMics()).map((d) => d.deviceId)).toEqual([
+        'mic',
+      ]);
+      expect((await manager.getAllSpeakers()).map((d) => d.deviceId)).toEqual([
+        'speaker',
+      ]);
+      expect(await manager.getAllCams()).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

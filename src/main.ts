@@ -7,6 +7,7 @@ import {
 } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import started from 'electron-squirrel-startup';
 import type { AppState, TranscriptEntry } from './shared/types';
 import { AgentManager, type QueryFn } from './main/agentManager';
@@ -19,6 +20,10 @@ import { VoiceProcess } from './main/voiceProcess';
 if (started) {
   app.quit();
 }
+
+// WebRTC media to the voice process stays on 127.0.0.1 (it offers only a
+// loopback candidate), so let the window use loopback candidates too.
+app.commandLine.appendSwitch('allow-loopback-in-peer-connection');
 
 // Automated tests only: feed a WAV file in as the microphone, so no real mic
 // (and no macOS permission prompt) is involved. Never set in normal use.
@@ -112,31 +117,47 @@ function appOrigin(): string {
     : 'null';
 }
 
+function indexFile(): string {
+  return path.join(
+    __dirname,
+    `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
+  );
+}
+
+// True for the app's own page (dev server or its index.html), nothing else.
 function isAppUrl(url: string): boolean {
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    try {
-      return new URL(url).origin === appOrigin();
-    } catch {
-      return false;
-    }
+  try {
+    const parsed = new URL(url);
+    if (MAIN_WINDOW_VITE_DEV_SERVER_URL) return parsed.origin === appOrigin();
+    parsed.hash = '';
+    parsed.search = '';
+    return parsed.href === pathToFileURL(indexFile()).href;
+  } catch {
+    return false;
   }
-  return url.startsWith('file://');
+}
+
+function isAppOrigin(origin: string): boolean {
+  return MAIN_WINDOW_VITE_DEV_SERVER_URL
+    ? origin === appOrigin()
+    : origin.startsWith('file://');
 }
 
 // The only permission the app grants: the microphone, to its own page.
 function allowMicrophoneOnly(): void {
   session.defaultSession.setPermissionRequestHandler(
     (_contents, permission, callback, details) => {
+      const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : [];
       const audioOnly =
         permission === 'media' &&
-        'mediaTypes' in details &&
-        (details.mediaTypes ?? []).every((type) => type === 'audio');
+        types.length > 0 &&
+        types.every((type) => type === 'audio');
       callback(audioOnly && isAppUrl(details.requestingUrl));
     },
   );
   session.defaultSession.setPermissionCheckHandler(
     (_contents, permission, requestingOrigin) =>
-      permission === 'media' && isAppUrl(requestingOrigin),
+      permission === 'media' && isAppOrigin(requestingOrigin),
   );
 }
 
@@ -161,12 +182,15 @@ const createWindow = () => {
     },
   });
 
+  // The window only ever shows the app: no navigating away (for example by
+  // dropping a file on it) and no new windows.
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(
-      path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
-    );
+    mainWindow.loadFile(indexFile());
   }
   mainWindow.on('closed', () => {
     mainWindow = undefined;

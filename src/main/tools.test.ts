@@ -34,6 +34,15 @@ describe('orchestrator tools', () => {
     );
   });
 
+  it('can be limited to some projects (automated tests)', async () => {
+    const limited = createToolHandlers(manager, root, ['website']);
+    expect(await limited.listProjects()).toBe(`Projects in ${root}: website`);
+    await expect(
+      limited.startAgent({ project: 'billing', task: 'list files' }),
+    ).rejects.toThrow('No project named "billing"');
+    expect(sessions).toHaveLength(0);
+  });
+
   it('starts an agent in the matching folder, ignoring case', async () => {
     const reply = await tools.startAgent({
       project: 'Billing',

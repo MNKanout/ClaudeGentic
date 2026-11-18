@@ -35,6 +35,12 @@ export class FakeSession implements AsyncIterable<SDKMessage> {
     this.waiting?.({ value: undefined, done: true });
   }
 
+  interrupts = 0;
+
+  async interrupt(): Promise<void> {
+    this.interrupts++;
+  }
+
   close(): void {
     this.closed = true;
     this.waiting?.({ value: undefined, done: true });

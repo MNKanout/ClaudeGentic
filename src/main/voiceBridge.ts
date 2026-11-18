@@ -1,0 +1,106 @@
+// The control channel to the voice process: a WebSocket to its /ws route on
+// 127.0.0.1, authenticated with the per-launch secret in a header. Electron
+// main is the client, so it reconnects on its own after the voice process
+// restarts. Messages are JSON:
+//   from Python: {type: 'hello', epoch} when the channel opens
+//                {type: 'user-speaking', epoch, interrupted} when the user
+//                  starts talking (interrupted: over the app's speech)
+//                {type: 'transcript', text, epoch} when their turn ends
+//   to Python:   {type: 'say', text, epoch} one sentence of a reply to speak
+// The epoch counts the user's turns. A reply is tagged with the epoch of the
+// turn it answers, and Python only speaks text tagged with the current one,
+// so once the user starts talking again, the rest of an older reply is
+// never spoken.
+import { EventEmitter } from 'node:events';
+
+const RETRY_MS = 500;
+
+type Incoming =
+  | { type: 'hello'; epoch: number }
+  | { type: 'user-speaking'; epoch: number; interrupted: boolean }
+  | { type: 'transcript'; text: string; epoch: number };
+
+export function parseIncoming(data: unknown): Incoming | undefined {
+  if (typeof data !== 'string') return undefined;
+  let message: Record<string, unknown>;
+  try {
+    message = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  if (!message || typeof message !== 'object') return undefined;
+  const { type, epoch, text, interrupted } = message;
+  if (typeof epoch !== 'number' || !Number.isInteger(epoch)) return undefined;
+  if (type === 'hello') return { type, epoch };
+  if (type === 'user-speaking')
+    return { type, epoch, interrupted: interrupted === true };
+  if (type === 'transcript' && typeof text === 'string' && text.trim())
+    return { type, text: text.trim(), epoch };
+  return undefined;
+}
+
+export class VoiceBridge extends EventEmitter {
+  private ws?: WebSocket;
+  private target?: { url: string; secret: string };
+  private retry?: ReturnType<typeof setTimeout>;
+  // The epoch of the user's latest turn, as last reported by Python.
+  latestEpoch = 0;
+
+  constructor(private WebSocketImpl: typeof WebSocket = WebSocket) {
+    super();
+  }
+
+  // Connect to the voice process at this address (again, if it changed).
+  connect(url: string, secret: string): void {
+    const wsUrl = url.replace(/^http/, 'ws') + '/ws';
+    if (this.target?.url === wsUrl && this.target.secret === secret) return;
+    this.target = { url: wsUrl, secret };
+    this.open();
+  }
+
+  disconnect(): void {
+    this.target = undefined;
+    clearTimeout(this.retry);
+    this.ws?.close();
+    this.ws = undefined;
+  }
+
+  get connected(): boolean {
+    return this.ws?.readyState === 1; // OPEN
+  }
+
+  // Speak one sentence of the reply to the user's turn `epoch`.
+  say(text: string, epoch: number): void {
+    if (!this.connected || !text.trim()) return;
+    this.ws!.send(JSON.stringify({ type: 'say', text, epoch }));
+  }
+
+  private open(): void {
+    clearTimeout(this.retry);
+    this.ws?.close();
+    const target = this.target;
+    if (!target) return;
+    // Node's WebSocket (undici) accepts headers; browsers cannot set them.
+    const ws = new this.WebSocketImpl(target.url, {
+      headers: { Authorization: `Bearer ${target.secret}` },
+    } as unknown as string[]);
+    this.ws = ws;
+    ws.addEventListener('open', () => this.emit('connected'));
+    ws.addEventListener('message', (event) => {
+      const message = parseIncoming(event.data);
+      if (!message) return;
+      this.latestEpoch = message.epoch;
+      if (message.type === 'user-speaking')
+        this.emit('user-speaking', message.epoch, message.interrupted);
+      else if (message.type === 'transcript')
+        this.emit('transcript', message.text, message.epoch);
+    });
+    ws.addEventListener('close', () => {
+      if (this.ws !== ws) return;
+      this.ws = undefined;
+      this.emit('disconnected');
+      if (this.target === target)
+        this.retry = setTimeout(() => this.open(), RETRY_MS);
+    });
+  }
+}

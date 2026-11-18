@@ -405,7 +405,7 @@ def in_process(monkeypatch, quiet_logger):
     monkeypatch.setattr(bot, "_serving", threading.Event())
     handles = SimpleNamespace(on_connection=None, stop=None)
 
-    def create_app(_secret, _origin, on_connection):
+    def create_app(_secret, _origin, on_connection, _control=None):
         handles.on_connection = on_connection
         return web.Application()
 
@@ -476,7 +476,7 @@ async def runs_forever():
 
 @pytest.mark.parametrize("run", [ends_at_once, breaks], ids=["ends", "raises"])
 def test_a_session_that_ends_closes_its_connection(monkeypatch, in_process, run):
-    monkeypatch.setattr(bot, "build_worker", lambda connection, paths, voice: object())
+    monkeypatch.setattr(bot, "build_worker", lambda connection, paths, voice, control: object())
     fake_runner(monkeypatch, run)
     connection = Connection()
 
@@ -490,7 +490,7 @@ def test_a_session_that_ends_closes_its_connection(monkeypatch, in_process, run)
 
 
 def test_a_session_still_running_at_shutdown_closes_its_connection(monkeypatch, in_process):
-    monkeypatch.setattr(bot, "build_worker", lambda connection, paths, voice: object())
+    monkeypatch.setattr(bot, "build_worker", lambda connection, paths, voice, control: object())
     fake_runner(monkeypatch, runs_forever)
     connection = Connection()
 
@@ -506,7 +506,7 @@ def test_a_session_still_running_at_shutdown_closes_its_connection(monkeypatch, 
 def test_a_session_that_cannot_start_closes_its_connection(monkeypatch, in_process):
     # For example Kokoro's model failing to load for this session: without
     # closing, the window would stay connected to a pipeline that never runs.
-    def build_worker(connection, paths, voice):
+    def build_worker(connection, paths, voice, control):
         raise RuntimeError("could not load the TTS model")
 
     monkeypatch.setattr(bot, "build_worker", build_worker)

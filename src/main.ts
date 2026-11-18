@@ -14,6 +14,8 @@ import { Orchestrator } from './main/orchestrator';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, createToolHandlers } from './main/tools';
+import { Conversation } from './main/conversation';
+import { VoiceBridge } from './main/voiceBridge';
 import { VoiceProcess } from './main/voiceProcess';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
@@ -53,6 +55,16 @@ let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
 let voice: VoiceProcess | undefined;
+let conversation: Conversation | undefined;
+// The control channel to the voice process (transcripts in, speech out).
+const bridge = new VoiceBridge();
+// Barge-in test only: repeat each spoken turn instead of asking Claude, so the
+// whole voice path is exercised without touching the Max plan.
+const TEST_ECHO = TEST_MODE && Boolean(process.env.VO_TEST_ECHO);
+if (TEST_ECHO)
+  bridge.on('transcript', (text: string, epoch: number) =>
+    bridge.say(text, epoch),
+  );
 const transcript: TranscriptEntry[] = [];
 
 function state(): AppState {
@@ -71,8 +83,9 @@ function broadcast(): void {
 function addTranscript(
   speaker: TranscriptEntry['speaker'],
   text: string,
+  via?: TranscriptEntry['via'],
 ): void {
-  transcript.push({ time: Date.now(), speaker, text });
+  transcript.push({ time: Date.now(), speaker, text, ...(via ? { via } : {}) });
   if (transcript.length > MAX_TRANSCRIPT) transcript.shift();
   broadcast();
 }
@@ -83,7 +96,12 @@ async function startCore(): Promise<void> {
   const queryFn = sdk.query as unknown as QueryFn;
   manager = new AgentManager(queryFn);
   manager.on('change', broadcast);
-  const handlers = createToolHandlers(manager, PROJECTS_ROOT);
+  // Automated tests may only touch the throwaway ~/dev/vo-sandbox.
+  const handlers = createToolHandlers(
+    manager,
+    PROJECTS_ROOT,
+    TEST_MODE ? ['vo-sandbox'] : undefined,
+  );
   orchestrator = new Orchestrator(
     queryFn,
     buildToolServer(sdk, handlers),
@@ -94,6 +112,10 @@ async function startCore(): Promise<void> {
   );
   orchestrator.on('failure', (text: string) => addTranscript('system', text));
   orchestrator.on('busy', broadcast);
+  if (!TEST_ECHO) {
+    conversation = new Conversation(orchestrator, bridge, addTranscript);
+    orchestrator.start();
+  }
 }
 
 const coreReady = startCore().catch((err: unknown) => {
@@ -110,9 +132,9 @@ ipcMain.on('test-mode', (event) => {
 });
 ipcMain.on('send', async (_event, text: unknown) => {
   if (typeof text !== 'string' || !text.trim()) return;
-  addTranscript('you', text.trim());
   await coreReady;
-  orchestrator?.send(text.trim());
+  if (conversation) conversation.typed(text.trim());
+  else addTranscript('system', 'The orchestrator is not available.');
 });
 
 // The app's own page: the Vite dev server, or the packaged index.html.
@@ -147,7 +169,14 @@ function startVoice(): void {
     voiceDir: path.join(app.getAppPath(), 'voice'),
     allowedOrigin: appOrigin(appPage),
   });
-  voice.on('state', broadcast);
+  voice.on('state', () => {
+    // Follow the voice process: connect the control channel once it is
+    // ready (again, after a restart), drop it when it stops.
+    const info = voice?.connectInfo();
+    if (info) bridge.connect(info.url, info.secret);
+    else bridge.disconnect();
+    broadcast();
+  });
   voice.start();
 }
 
@@ -200,6 +229,7 @@ app.whenReady().then(() => {
 // and wait for the voice process to exit so no Python process is left behind.
 let voiceStopped = false;
 app.on('before-quit', (event) => {
+  bridge.disconnect();
   orchestrator?.close();
   manager?.closeAll();
   if (voice?.running && !voiceStopped) {

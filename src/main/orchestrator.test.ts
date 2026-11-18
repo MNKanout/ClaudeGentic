@@ -39,6 +39,7 @@ describe('Orchestrator', () => {
       Object.keys(options.env!).some((k) => k.startsWith('ANTHROPIC_')),
     ).toBe(false);
     expect(sessions[0].prompt[0].origin).toEqual({ kind: 'human' });
+    expect(options.includePartialMessages).toBe(true);
   });
 
   it('emits replies and tracks when it is busy', async () => {
@@ -105,5 +106,106 @@ describe('Orchestrator', () => {
       'The orchestrator could not start: Native CLI binary not found',
     ]);
     expect(orchestrator.isBusy()).toBe(false);
+  });
+
+  it('streams each finished sentence while the reply is being written', async () => {
+    const { orchestrator, sessions } = setup();
+    const sentences: string[] = [];
+    orchestrator.on('sentence', (text) => sentences.push(text));
+    orchestrator.send('start an agent in vo-sandbox');
+    const delta = (text: string, parent: string | null = null) =>
+      sessions[0].emit({
+        type: 'stream_event',
+        parent_tool_use_id: parent,
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text },
+        },
+      });
+    sessions[0].emit({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'message_start', message: {} },
+    });
+    delta('On it, start');
+    delta('ing vo-sandbox. I will');
+    await tick();
+    expect(sentences).toEqual(['On it, starting vo-sandbox.']);
+    delta('Subagent text. ', 'tool-1'); // not the orchestrator's own reply
+    delta(' check back');
+    sessions[0].emit({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'content_block_stop', index: 0 },
+    });
+    await tick();
+    expect(sentences).toEqual([
+      'On it, starting vo-sandbox.',
+      'I will check back',
+    ]);
+  });
+
+  it('interrupts the reply in progress without reporting a failure', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    await orchestrator.interrupt(); // nothing in progress: no-op
+    orchestrator.send('tell me everything');
+    await tick();
+    await orchestrator.interrupt();
+    expect(sessions[0].interrupts).toBe(1);
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+    });
+    await tick();
+    expect(errors).toEqual([]);
+    expect(orchestrator.isBusy()).toBe(false);
+
+    // A later genuine failure is still reported.
+    orchestrator.send('again');
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'error_max_turns',
+      is_error: true,
+    });
+    await tick();
+    expect(errors).toEqual(['The orchestrator stopped: error_max_turns']);
+  });
+
+  it('stops at once if the session would use an API key', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'ANTHROPIC_API_KEY',
+    });
+    await tick();
+    expect(sessions[0].closed).toBe(true);
+    expect(errors[0]).toContain('would use an API key (ANTHROPIC_API_KEY)');
+  });
+
+  it('carries on when the session uses the subscription login', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    await tick();
+    expect(sessions[0].closed).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it('can start its session ahead of the first message', async () => {
+    const { orchestrator, sessions } = setup();
+    orchestrator.start();
+    orchestrator.start();
+    await tick();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].prompt).toEqual([]);
+    expect(orchestrator.isBusy()).toBe(false);
+    orchestrator.send('hi');
+    await tick();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].prompt.map((m) => m.message.content)).toEqual(['hi']);
   });
 });

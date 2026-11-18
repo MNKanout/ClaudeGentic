@@ -22,7 +22,8 @@
     "smoke": "node scripts/smoke-sdk.mjs",
     "test": "vitest run",
     "test:python": "cd voice && uv run pytest -q",
-    "test:barge-in": "node scripts/barge-in-test.mjs"
+    "test:barge-in": "node scripts/barge-in-test.mjs",
+    "test:voice-e2e": "node scripts/voice-e2e-test.mjs"
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",

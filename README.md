@@ -31,7 +31,7 @@ The app starts a local Python voice process (`voice/`, Pipecat with Whisper and 
 cd voice && uv sync && uv run python models.py
 ```
 
-For now (Phase 2) the app repeats what you say, and stops talking as soon as you talk over it. The Mute button on the dashboard stops the microphone.
+Talk to the orchestrator as you would type to it: what you say is transcribed locally (Whisper), sent to the orchestrator, and its reply is spoken sentence by sentence (Kokoro). Talk over a reply and it stops at once; a reply still being written is cancelled. Spoken turns show as "You (spoken)" in the conversation. The Mute button on the dashboard stops the microphone.
 
 ## Check the Claude login
 
@@ -49,4 +49,5 @@ npm run typecheck
 npm run lint
 npm run test:python
 npm run test:barge-in   # starts the app with a fake microphone; about a minute
+npm run test:voice-e2e  # full spoken run with the real orchestrator (uses your Max plan); about 2 minutes
 ```

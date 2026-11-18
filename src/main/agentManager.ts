@@ -15,7 +15,10 @@ import { MessageQueue, cleanEnv, userMessage } from './sdk';
 export type QueryFn = (params: {
   prompt: AsyncIterable<SDKUserMessage>;
   options: Options;
-}) => AsyncIterable<SDKMessage> & { close(): void };
+}) => AsyncIterable<SDKMessage> & {
+  close(): void;
+  interrupt(): Promise<unknown>;
+};
 
 type Agent = {
   view: AgentView;

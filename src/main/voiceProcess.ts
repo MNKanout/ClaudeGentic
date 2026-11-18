@@ -43,7 +43,10 @@ export function findUv(
 }
 
 // Keys and tokens for other services: the voice process never needs them.
-const SECRET_NAME = /(API_KEY|TOKEN|SECRET|PASSWORD)$/i;
+// A credential word at the end of the name or before an underscore
+// (AWS_SECRET_ACCESS_KEY, npm's ..._authToken), not inside a word
+// (TOKENIZERS_PARALLELISM).
+const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
 
 // The environment for the voice process: the app's own, minus Anthropic and
 // Claude variables and other credentials (it needs none), plus the launch

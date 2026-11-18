@@ -809,3 +809,137 @@ def test_every_session_shares_one_kokoro_model(monkeypatch):
     second = bot.pipecat_kokoro.Kokoro("m.onnx", "v.bin")
     assert first is second
     assert made == [("m.onnx", "v.bin")]
+
+
+# --- Phase 3 round 2: the shared, warmed Kokoro model and the start epoch -----
+
+
+class NpzKokoro:
+    """Stands in for kokoro_onnx.Kokoro: its voices are a real NumPy NpzFile,
+    like the real class's np.load(voices_path); create() is recorded."""
+
+    made: list["NpzKokoro"] = []
+
+    def __init__(self, model_path, voices_path):
+        import numpy as np
+
+        self.paths = (model_path, voices_path)
+        self.voices = np.load(voices_path)
+        self.created = []
+        NpzKokoro.made.append(self)
+
+    def create(self, text, voice, lang, **kwargs):
+        self.created.append((text, voice, lang))
+
+
+def voices_file(tmp_path, *names) -> Path:
+    import numpy as np
+
+    path = tmp_path / "voices-v1.0.bin"
+    with path.open("wb") as f:
+        np.savez(f, **{name: np.zeros((2, 1, 4), dtype=np.float32) for name in names})
+    return path
+
+
+@pytest.fixture
+def fake_models(monkeypatch, tmp_path):
+    import mlx_whisper
+
+    transcribed = []
+    monkeypatch.setattr(
+        mlx_whisper, "transcribe", lambda audio, **kwargs: transcribed.append(kwargs)
+    )
+    NpzKokoro.made = []
+    monkeypatch.setattr(bot, "Kokoro", NpzKokoro)
+    monkeypatch.setattr(bot, "_kokoro_models", {})
+
+    def paths(*voices):
+        return ModelPaths(
+            tmp_path / "whisper", tmp_path / "kokoro-v1.0.onnx", voices_file(tmp_path, *voices)
+        )
+
+    return SimpleNamespace(paths=paths, transcribed=transcribed)
+
+
+def test_warm_up_speaks_with_af_heart_when_the_voices_file_has_it(fake_models):
+    paths = fake_models.paths("af_bella", "af_heart", "am_adam")
+    bot.warm_up(paths)
+    [kokoro] = NpzKokoro.made
+    assert kokoro.paths == (str(paths.kokoro_model), str(paths.kokoro_voices))
+    assert kokoro.created == [("Ready.", "af_heart", "en-us")]
+    assert fake_models.transcribed == [
+        {"path_or_hf_repo": str(paths.whisper_dir), "language": "en"}
+    ]
+
+
+def test_warm_up_falls_back_to_the_first_voice_without_af_heart(fake_models):
+    bot.warm_up(fake_models.paths("bf_emma", "am_adam"))
+    [kokoro] = NpzKokoro.made
+    assert kokoro.created == [("Ready.", "bf_emma", "en-us")]
+
+
+def test_sessions_get_the_model_warm_up_loaded(fake_models):
+    paths = fake_models.paths("af_heart")
+    bot.warm_up(paths)
+    # What Pipecat's Kokoro service calls for every session.
+    session_model = bot.pipecat_kokoro.Kokoro(str(paths.kokoro_model), str(paths.kokoro_voices))
+    assert session_model is NpzKokoro.made[0]
+    assert len(NpzKokoro.made) == 1
+
+
+def test_pipecat_kokoro_service_uses_the_shared_model(monkeypatch, fake_models):
+    """The real KokoroTTSService, built as build_worker builds it, takes the
+    model warm_up loaded instead of loading its own."""
+    from pipecat.services.kokoro.tts import KokoroTTSService
+    from pipecat.transcriptions.language import Language
+
+    # It would download the real model files if they were missing.
+    monkeypatch.setattr(bot.pipecat_kokoro, "_ensure_model_files", lambda *a: None)
+    paths = fake_models.paths("af_heart")
+    bot.warm_up(paths)
+    services = [
+        KokoroTTSService(
+            model_path=str(paths.kokoro_model),
+            voices_path=str(paths.kokoro_voices),
+            settings=KokoroTTSService.Settings(voice="af_heart", language=Language.EN),
+        )
+        for _ in range(2)
+    ]
+    assert all(service._kokoro is NpzKokoro.made[0] for service in services)
+    assert len(NpzKokoro.made) == 1
+
+
+def test_different_model_files_get_their_own_model(fake_models, tmp_path):
+    paths = fake_models.paths("af_heart")
+    first = bot.shared_kokoro(str(paths.kokoro_model), str(paths.kokoro_voices))
+    other_voices = tmp_path / "other"
+    other_voices.mkdir()
+    second = bot.shared_kokoro(
+        str(paths.kokoro_model), str(voices_file(other_voices, "af_heart"))
+    )
+    assert first is not second
+    assert len(NpzKokoro.made) == 2
+
+
+def test_epochs_start_from_the_clock_and_survive_reconnects(monkeypatch, in_process):
+    controls = []
+
+    def build_worker(connection, paths, voice, control):
+        controls.append(control)
+        return object()
+
+    monkeypatch.setattr(bot, "build_worker", build_worker)
+    fake_runner(monkeypatch, ends_at_once)
+    before = int(time.time() * 1000)
+
+    async def scenario(on_connection):
+        for _ in range(2):  # the window connects, drops, connects again
+            connection = Connection()
+            await on_connection(connection)
+            await asyncio.wait_for(connection.closed.wait(), timeout=5)
+
+    assert run_main(in_process, scenario) == 0
+    after = int(time.time() * 1000)
+    assert len(controls) == 2
+    assert controls[0] is controls[1]
+    assert before <= controls[0].epoch <= after

@@ -3,6 +3,7 @@
 import asyncio
 import json
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -527,3 +528,125 @@ def test_control_starts_from_the_given_epoch_and_rejects_bool_epochs():
 
     asyncio.run(main())
     assert heard == [1]
+
+
+# --- Phase 3 round 2: when a queued reply counts as talked over ---------------
+
+
+def run_with_says(control, processor, says, frames):
+    """Run the bridge on `frames` while Electron's 'say' messages arrive at
+    the given times: says is a list of (delay in s, text, epoch)."""
+
+    async def electron():
+        for delay, text, epoch in says:
+            await asyncio.sleep(delay)
+            await control.on_say(text, epoch)
+
+    async def main():
+        task = asyncio.create_task(electron())
+        down, _ = await run_test(processor, frames_to_send=frames, expected_down_frames=None)
+        await task
+        return down
+
+    return asyncio.run(main())
+
+
+def test_a_reply_that_finished_playing_is_not_talked_over():
+    control = RecordingControl()
+    processor = bridge(control)
+    run_with_says(
+        control,
+        processor,
+        [(0.05, "Done.", 0)],
+        [
+            SleepFrame(sleep=0.1),
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),  # the reply played to the end
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert control.sent[0] == {"type": "user-speaking", "epoch": 1, "interrupted": False}
+
+
+def test_the_next_turn_starts_with_nothing_queued():
+    # The interruption at the first turn dropped the queued reply; the turn
+    # after it must not count as talking over that reply again.
+    control = RecordingControl()
+    processor = bridge(control)
+    run_with_says(
+        control,
+        processor,
+        [(0.05, "A long story.", 0)],
+        [
+            SleepFrame(sleep=0.1),
+            VADUserStartedSpeakingFrame(),
+            transcript("wait"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+            VADUserStartedSpeakingFrame(),
+            transcript("go on"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+    )
+    assert [m for m in control.sent if m["type"] == "user-speaking"] == [
+        {"type": "user-speaking", "epoch": 1, "interrupted": True},
+        {"type": "user-speaking", "epoch": 2, "interrupted": False},
+    ]
+
+
+def test_a_dropped_stale_reply_is_not_queued_speech():
+    control = RecordingControl()
+    control.epoch = 3
+    processor = bridge(control)
+    down = run_with_says(
+        control,
+        processor,
+        [(0.05, "From an older turn.", 2)],
+        [SleepFrame(sleep=0.1), VADUserStartedSpeakingFrame(), SleepFrame(sleep=0.1)],
+    )
+    assert not [f for f in down if isinstance(f, TTSSpeakFrame)]
+    assert control.sent[0] == {"type": "user-speaking", "epoch": 4, "interrupted": False}
+
+
+def test_the_failure_line_counts_as_queued_speech():
+    # Electron says the failure line with the latest epoch, like any reply.
+    control = RecordingControl()
+    control.epoch = 5
+    processor = bridge(control)
+    down = run_with_says(
+        control,
+        processor,
+        [(0.05, "Sorry, that didn't work. The details are on the screen.", 5)],
+        [SleepFrame(sleep=0.1), VADUserStartedSpeakingFrame(), SleepFrame(sleep=0.1)],
+    )
+    assert [f.text for f in down if isinstance(f, TTSSpeakFrame)] == [
+        "Sorry, that didn't work. The details are on the screen."
+    ]
+    assert control.sent[0] == {"type": "user-speaking", "epoch": 6, "interrupted": True}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Known gap: BotStoppedSpeaking between two sentences clears the flag "
+    "while the next sentence is still being synthesized, so talking over it "
+    "is not reported as an interruption.",
+)
+def test_a_sentence_still_being_made_between_two_sentences_counts_as_talked_over():
+    control = RecordingControl()
+    processor = bridge(control)
+    run_with_says(
+        control,
+        processor,
+        [(0.05, "First sentence.", 0), (0.1, "Second sentence.", 0)],
+        [
+            SleepFrame(sleep=0.1),
+            BotStartedSpeakingFrame(),  # the first sentence plays
+            SleepFrame(sleep=0.1),  # the second one is handed to Kokoro
+            BotStoppedSpeakingFrame(),  # the first one ended; the second isn't audible yet
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert control.sent[0] == {"type": "user-speaking", "epoch": 1, "interrupted": True}

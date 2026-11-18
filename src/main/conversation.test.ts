@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { Conversation, FAILURE_LINE } from './conversation';
+import { Orchestrator } from './orchestrator';
+import { fakeQuery, tick } from './testing';
 
 class FakeOrchestrator extends EventEmitter {
   sent: string[] = [];
@@ -145,5 +148,82 @@ describe('Conversation, more cases', () => {
     bridge.latestEpoch = 9;
     orchestrator.emit('failure', 'The orchestrator failed: boom');
     expect(bridge.said).toEqual([[FAILURE_LINE, 9]]);
+  });
+});
+
+describe('Conversation, failures said out loud', () => {
+  function withRealOrchestrator() {
+    const { queryFn, sessions } = fakeQuery();
+    const orchestrator = new Orchestrator(
+      queryFn,
+      { type: 'sdk', name: 'o' } as unknown as McpSdkServerConfigWithInstance,
+      'haiku',
+    );
+    const bridge = new FakeBridge();
+    const transcript: string[] = [];
+    orchestrator.on('failure', (text: string) => transcript.push(text));
+    const conversation = new Conversation(orchestrator, bridge, () => {});
+    return { orchestrator, sessions, bridge, transcript, conversation };
+  }
+
+  it('says the failure line once for an API error that ends the turn', async () => {
+    const { sessions, bridge, transcript } = withRealOrchestrator();
+    bridge.latestEpoch = 4;
+    bridge.emit('transcript', 'status please', 4);
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      error: 'authentication_failed',
+      message: { content: [{ type: 'text', text: 'Invalid API key' }] },
+    });
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      result: 'Invalid API key',
+      api_error: 'authentication_failed',
+    });
+    await tick();
+    expect(bridge.said).toEqual([[FAILURE_LINE, 4]]);
+    expect(transcript).toHaveLength(1);
+  });
+
+  it('never speaks the raw API error text as a reply', async () => {
+    const { sessions, bridge } = withRealOrchestrator();
+    bridge.emit('transcript', 'hi', 1);
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      error: 'rate_limit',
+      message: { content: [{ type: 'text', text: 'API Error: 429' }] },
+    });
+    await tick();
+    expect(bridge.said.map(([text]) => text)).toEqual([FAILURE_LINE]);
+  });
+
+  it('says it each time the stopped orchestrator is asked again', async () => {
+    const { orchestrator, sessions, bridge } = withRealOrchestrator();
+    orchestrator.start();
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'user' });
+    await tick();
+    await tick();
+    bridge.latestEpoch = 7;
+    bridge.emit('transcript', 'hello?', 7);
+    expect(bridge.said).toEqual([
+      [FAILURE_LINE, 0],
+      [FAILURE_LINE, 7],
+    ]);
+  });
+
+  it('says the failure for the latest turn, not the turn the reply was for', () => {
+    const { orchestrator, bridge } = setup();
+    bridge.emit('transcript', 'first', 1);
+    bridge.latestEpoch = 2; // the user has started another turn since
+    orchestrator.emit('failure', 'The orchestrator failed: boom');
+    orchestrator.emit('sentence', 'Late.');
+    expect(bridge.said).toEqual([
+      [FAILURE_LINE, 2],
+      ['Late.', 1],
+    ]);
   });
 });

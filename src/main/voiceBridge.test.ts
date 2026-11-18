@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { VoiceBridge, parseIncoming } from './voiceBridge';
+import { MAX_TEXT, VoiceBridge, parseIncoming } from './voiceBridge';
 
 class FakeSocket extends EventTarget {
   static made: FakeSocket[] = [];
@@ -313,5 +313,65 @@ describe('VoiceBridge, more cases', () => {
     expect(FakeSocket.made[1].init.headers).toEqual({
       Authorization: 'Bearer new-secret',
     });
+  });
+});
+
+describe('VoiceBridge text caps', () => {
+  it('cuts a long transcript to MAX_TEXT after trimming it', () => {
+    const long = '  ' + 'a'.repeat(MAX_TEXT + 500) + '  ';
+    const message = parseIncoming(
+      JSON.stringify({ type: 'transcript', text: long, epoch: 1 }),
+    );
+    expect(message).toEqual({
+      type: 'transcript',
+      text: 'a'.repeat(MAX_TEXT),
+      epoch: 1,
+    });
+  });
+
+  it('keeps a transcript of exactly MAX_TEXT whole', () => {
+    const text = 'b'.repeat(MAX_TEXT);
+    expect(
+      parseIncoming(JSON.stringify({ type: 'transcript', text, epoch: 2 })),
+    ).toMatchObject({ text });
+  });
+
+  it('cuts a long sentence to MAX_TEXT before sending it', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    bridge.say('c'.repeat(MAX_TEXT * 3), 5);
+    bridge.say('d'.repeat(MAX_TEXT), 5);
+    const sent = socket.sent.map((s) => JSON.parse(s));
+    expect(sent[0]).toEqual({
+      type: 'say',
+      text: 'c'.repeat(MAX_TEXT),
+      epoch: 5,
+    });
+    expect(sent[1].text).toHaveLength(MAX_TEXT);
+  });
+
+  it('matches the voice process limit on spoken text', () => {
+    // voice/electron_bridge.py: MAX_SAY_CHARS = 2000
+    expect(MAX_TEXT).toBe(2000);
+  });
+
+  it('accepts the clock-based epochs a voice process starts from', () => {
+    const epoch = Date.now();
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch });
+    expect(bridge.latestEpoch).toBe(epoch);
+    socket.receive({
+      type: 'user-speaking',
+      epoch: epoch + 1,
+      interrupted: true,
+    });
+    expect(bridge.latestEpoch).toBe(epoch + 1);
+    bridge.say('Okay.', epoch + 1);
+    expect(JSON.parse(socket.sent[0]).epoch).toBe(epoch + 1);
   });
 });

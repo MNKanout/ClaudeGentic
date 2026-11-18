@@ -28,6 +28,7 @@ describe('Orchestrator', () => {
     expect(options.model).toBe('haiku');
     expect(options.tools).toEqual([]);
     expect(options.settingSources).toEqual([]);
+    expect(options.permissionMode).toBe('default'); // never Auto by default
     expect(options.mcpServers).toEqual({ orchestrator: server });
     expect(options.allowedTools).toEqual([
       'mcp__orchestrator__list_projects',
@@ -429,5 +430,209 @@ describe('Orchestrator, more cases', () => {
       'The orchestrator could not start: Native CLI binary not found',
     ]);
     expect(orchestrator.isBusy()).toBe(false);
+  });
+});
+
+describe('Orchestrator, refusal and API errors', () => {
+  const apiError = (error: string, parent: string | null = null) => ({
+    type: 'assistant',
+    parent_tool_use_id: parent,
+    error,
+    message: { content: [{ type: 'text', text: `API Error: ${error}` }] },
+  });
+  // What the CLI sends after an API error ends the turn: a 'success' result
+  // marked is_error, carrying the raw error text.
+  const errorResult = (error: string) => ({
+    type: 'result',
+    subtype: 'success',
+    is_error: true,
+    result: `API Error: ${error}`,
+    api_error: error,
+  });
+
+  it.each([
+    ['authentication_failed', 'claude auth login'],
+    ['rate_limit', 'usage limit reached'],
+    [
+      'oauth_org_not_allowed',
+      'Claude could not answer (oauth_org_not_allowed).',
+    ],
+    ['account_on_hold', 'Claude could not answer (account_on_hold).'],
+    [
+      'verification_required',
+      'Claude could not answer (verification_required).',
+    ],
+    ['billing_error', 'Claude could not answer (billing_error).'],
+    ['overloaded', 'Claude could not answer (overloaded).'],
+    ['invalid_request', 'Claude could not answer (invalid_request).'],
+    ['model_not_found', 'Claude could not answer (model_not_found).'],
+    ['server_error', 'Claude could not answer (server_error).'],
+    ['unknown', 'Claude could not answer (unknown).'],
+    ['max_output_tokens', 'Claude could not answer (max_output_tokens).'],
+    [
+      'cloud_credential_error',
+      'Claude could not answer (cloud_credential_error).',
+    ],
+  ])(
+    'explains a %s error without showing its raw text',
+    async (error, expected) => {
+      const { orchestrator, sessions, errors, replies } = setup();
+      orchestrator.send('hi');
+      sessions[0].emit(apiError(error));
+      await tick();
+      expect(replies).toEqual([]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(expected);
+      expect(errors[0]).not.toContain('API Error');
+    },
+  );
+
+  it('reports an API error once, not again with its raw text when the turn ends', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit(apiError('authentication_failed'));
+    sessions[0].emit(errorResult('authentication_failed'));
+    await tick();
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('claude auth login');
+    expect(errors.join(' ')).not.toContain('API Error');
+    expect(orchestrator.isBusy()).toBe(false);
+  });
+
+  it('reports the next turn failing after an API error was reported', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit(apiError('overloaded'));
+    sessions[0].emit(errorResult('overloaded'));
+    orchestrator.send('again');
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      result: 'I cannot help with that.',
+    });
+    await tick();
+    expect(errors).toEqual([
+      'Claude could not answer (overloaded).',
+      'The orchestrator stopped: I cannot help with that.',
+    ]);
+  });
+
+  it('still reports an error result after an API error in the same turn', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit(apiError('server_error'));
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+    });
+    await tick();
+    expect(errors).toEqual([
+      'Claude could not answer (server_error).',
+      'The orchestrator stopped: error_during_execution',
+    ]);
+  });
+
+  it('does not carry an API error over to a new session', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit(apiError('server_error'));
+    await tick();
+    sessions[0].close(); // the session ends before its result
+    await tick();
+    await tick();
+    orchestrator.send('again');
+    expect(sessions).toHaveLength(2);
+    sessions[1].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      result: 'Refused.',
+    });
+    await tick();
+    expect(errors).toEqual([
+      'Claude could not answer (server_error).',
+      'The orchestrator stopped: Refused.',
+    ]);
+  });
+
+  it('ignores an API error inside a subagent', async () => {
+    const { orchestrator, sessions, errors, replies } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit(apiError('overloaded', 'toolu_1'));
+    await tick();
+    expect(errors).toEqual([]);
+    expect(replies).toEqual([]);
+  });
+
+  it('stays stopped when the early-started session would use an API key', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.start();
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'user' });
+    await tick();
+    await tick();
+    expect(sessions[0].closed).toBe(true);
+    expect(errors).toHaveLength(1);
+
+    let busyEvents = 0;
+    orchestrator.on('busy', () => busyEvents++);
+    orchestrator.send('hello');
+    orchestrator.start();
+    await orchestrator.interrupt();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].prompt).toEqual([]); // nothing reached Claude
+    expect(errors).toHaveLength(2);
+    expect(errors[1]).toContain('paid API');
+    expect(orchestrator.isBusy()).toBe(false);
+    expect(busyEvents).toBe(0);
+  });
+
+  it('says it is stopped on every message after a refusal, never retrying', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'ANTHROPIC_API_KEY',
+    });
+    await tick();
+    await tick();
+    for (const text of ['one', 'two', 'three']) orchestrator.send(text);
+    expect(sessions).toHaveLength(1);
+    expect(errors.slice(1)).toHaveLength(3);
+    expect(new Set(errors.slice(1)).size).toBe(1);
+  });
+
+  it('does not refuse a session using the subscription login', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.start();
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    await tick();
+    orchestrator.send('hi');
+    await tick();
+    expect(errors).toEqual([]);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].closed).toBe(false);
+    expect(sessions[0].prompt).toHaveLength(1);
+  });
+
+  it('reports a failed new session after an earlier one was interrupted', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.send('hi');
+    await orchestrator.interrupt();
+    sessions[0].close(); // ends before the interrupted turn's result
+    await tick();
+    await tick();
+    orchestrator.send('again');
+    sessions[1].emit({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+    });
+    await tick();
+    expect(errors).toEqual([
+      'The orchestrator stopped: error_during_execution',
+    ]);
   });
 });

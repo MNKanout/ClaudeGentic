@@ -24,8 +24,11 @@ export type VoiceClientEvents = {
 };
 
 // How long the WebRTC connection may be down before the dashboard says so.
-// (The transport keeps retrying on its own meanwhile.)
-const LOST_AFTER_S = 5;
+// (The transport keeps retrying on its own meanwhile.) ICE itself takes about
+// 7 s to notice a silent peer.
+const LOST_AFTER_S = 3;
+// After the connection is gone for good (or could not be made), start over.
+const RECONNECT_MS = 2000;
 
 export class VoiceClient {
   private client?: PipecatClient;
@@ -33,6 +36,8 @@ export class VoiceClient {
   private muted = false;
   private trace?: VoiceTrace;
   private watchdog?: ReturnType<typeof setInterval>;
+  private retry?: ReturnType<typeof setTimeout>;
+  private info?: VoiceConnectInfo;
 
   constructor(
     private events: VoiceClientEvents,
@@ -42,8 +47,10 @@ export class VoiceClient {
     if (testMode) this.trace = new VoiceTrace();
   }
 
+  // Connect, and keep reconnecting to this address until disconnect().
   async connect(info: VoiceConnectInfo): Promise<void> {
-    await this.disconnect();
+    this.info = info;
+    await this.teardown();
     const media = new LocalMediaManager();
     const transport = new SmallWebRTCTransport({
       iceServers: [], // local only: no STUN or TURN servers
@@ -82,11 +89,18 @@ export class VoiceClient {
           this.trace?.event('bot-stopped');
           this.events.onStatus('listening');
         },
+        // Not ours: the voice process ended the session (or the transport
+        // gave up retrying). Start a fresh one.
         onDisconnected: () => {
-          if (this.client === client) this.events.onStatus('off');
+          if (this.client !== client) return;
+          this.events.onStatus('connecting', 'Reconnecting…');
+          this.reconnectSoon();
         },
-        onError: (message) =>
-          this.events.onStatus('error', JSON.stringify(message.data)),
+        onError: (message) => {
+          const data = message.data as { error?: unknown; message?: unknown };
+          const text = data?.error ?? data?.message ?? JSON.stringify(data);
+          this.events.onStatus('error', String(text));
+        },
       },
     });
     this.client = client;
@@ -106,6 +120,7 @@ export class VoiceClient {
           'error',
           err instanceof Error ? err.message : String(err),
         );
+        this.reconnectSoon();
       }
       return;
     }
@@ -143,7 +158,24 @@ export class VoiceClient {
     this.client?.enableMic(!muted);
   }
 
+  // Stop for good (until the next connect()).
   async disconnect(): Promise<void> {
+    this.info = undefined;
+    await this.teardown();
+  }
+
+  private reconnectSoon(): void {
+    const info = this.info;
+    clearTimeout(this.retry);
+    clearInterval(this.watchdog);
+    if (!info) return;
+    this.retry = setTimeout(() => {
+      if (this.info === info) void this.connect(info);
+    }, RECONNECT_MS);
+  }
+
+  private async teardown(): Promise<void> {
+    clearTimeout(this.retry);
     clearInterval(this.watchdog);
     const client = this.client;
     this.client = undefined;

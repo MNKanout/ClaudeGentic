@@ -186,15 +186,37 @@ describe('VoiceClient', () => {
     await done;
   });
 
-  it('reports a disconnect only for the current connection', async () => {
-    const { voice, statuses } = makeClient();
-    const { callbacks } = await connected(voice);
-    callbacks.onDisconnected();
-    expect(statuses.at(-1)?.[0]).toBe('off');
-    statuses.length = 0;
-    await voice.disconnect();
-    callbacks.onDisconnected();
-    expect(statuses).toEqual([]);
+  it('reconnects when the voice process ends the session', async () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, statuses } = makeClient();
+      const { callbacks } = await connected(voice);
+      callbacks.onDisconnected();
+      expect(statuses.at(-1)).toEqual(['connecting', 'Reconnecting…']);
+      expect(pipecat.FakeClient.made).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(pipecat.FakeClient.made).toHaveLength(2);
+      expect(pipecat.FakeClient.made[1].connectParams).toBeDefined();
+      await voice.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores the disconnect of a connection it closed itself', async () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, statuses } = makeClient();
+      const { callbacks } = await connected(voice);
+      statuses.length = 0;
+      await voice.disconnect();
+      callbacks.onDisconnected();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(statuses).toEqual([]);
+      expect(pipecat.FakeClient.made).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('disconnects quietly, even when the client fails to', async () => {
@@ -213,10 +235,14 @@ describe('VoiceClient', () => {
     const { voice, statuses } = makeClient();
     const { callbacks } = await connected(voice);
     callbacks.onError({ data: { message: 'boom' } });
-    expect(statuses.at(-1)).toEqual(['error', '{"message":"boom"}']);
+    expect(statuses.at(-1)).toEqual(['error', 'boom']);
+    callbacks.onError({ data: { error: 'Output timed out' } });
+    expect(statuses.at(-1)).toEqual(['error', 'Output timed out']);
+    callbacks.onError({ data: { other: 1 } });
+    expect(statuses.at(-1)).toEqual(['error', '{"other":1}']);
   });
 
-  it('reports a lost connection after 5 s and recovers when it is back', async () => {
+  it('reports a lost connection after 3 s and recovers when it is back', async () => {
     vi.useFakeTimers();
     try {
       const { voice, statuses } = makeClient();
@@ -225,7 +251,7 @@ describe('VoiceClient', () => {
       transport.pc = { connectionState: 'connected' };
       await vi.advanceTimersByTimeAsync(3000);
       transport.pc = { connectionState: 'disconnected' };
-      await vi.advanceTimersByTimeAsync(4000);
+      await vi.advanceTimersByTimeAsync(2000);
       expect(statuses.at(-1)?.[0]).toBe('listening');
       await vi.advanceTimersByTimeAsync(1000);
       expect(statuses.at(-1)?.[0]).toBe('error');
@@ -237,5 +263,132 @@ describe('VoiceClient', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // --- The connection watchdog's edge cases ---------------------------------
+
+  // Fake timers, a finished connection, and its transport's peer connection.
+  async function watched() {
+    const made = makeClient();
+    const { client } = await connected(made.voice);
+    const transport = pipecat.FakeTransport.made[0] as any;
+    transport.pc = { connectionState: 'connected' };
+    made.statuses.length = 0;
+    return { ...made, client, transport };
+  }
+
+  function lostReports(statuses: [MicStatus, string | undefined][]) {
+    return statuses.filter(
+      ([status, detail]) => status === 'error' && detail?.includes('Lost'),
+    );
+  }
+
+  it('reports a long outage once, not every second', async () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, statuses, transport } = await watched();
+      transport.pc = { connectionState: 'disconnected' };
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(statuses).toHaveLength(1);
+      expect(lostReports(statuses)).toHaveLength(1);
+      await voice.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a brief drop pass without changing the status', async () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, statuses, transport } = await watched();
+      transport.pc = { connectionState: 'disconnected' };
+      await vi.advanceTimersByTimeAsync(2000);
+      transport.pc = { connectionState: 'connected' };
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(statuses).toEqual([]);
+      await voice.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts a missing peer connection as down', async () => {
+    // The transport drops its peer connection (pc = null) when it gives up
+    // or while it builds a new one.
+    vi.useFakeTimers();
+    try {
+      const { voice, statuses, transport } = await watched();
+      transport.pc = null;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(lostReports(statuses)).toHaveLength(1);
+      await voice.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops watching once disconnected', async () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, statuses, transport } = await watched();
+      await voice.disconnect();
+      transport.pc = { connectionState: 'closed' };
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(statuses).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('watches only the newest connection after a reconnect', async () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, statuses, transport: first } = await watched();
+      const again = voice.connect(INFO);
+      await vi.waitFor(() => expect(pipecat.FakeClient.made.length).toBe(2));
+      pipecat.FakeClient.made[1].finishConnect();
+      await again;
+      const second = pipecat.FakeTransport.made[1] as any;
+      second.pc = { connectionState: 'connected' };
+      first.pc = { connectionState: 'closed' }; // the replaced one is gone
+      statuses.length = 0;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(statuses).toEqual([]);
+
+      second.pc = { connectionState: 'failed' };
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lostReports(statuses)).toHaveLength(1);
+      await voice.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a failed connection instead of watching it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { voice, statuses } = makeClient();
+      const done = voice.connect(INFO);
+      await vi.waitFor(() => expect(pipecat.FakeClient.made.length).toBe(1));
+      pipecat.FakeClient.made[0].failConnect(new Error('offer timed out'));
+      await done;
+      expect(statuses.at(-1)).toEqual(['error', 'offer timed out']);
+      expect(vi.getTimerCount()).toBe(1); // the retry, no watchdog
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(pipecat.FakeClient.made).toHaveLength(2);
+      await voice.disconnect();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives the connection request a timeout', async () => {
+    // Without one, a hung voice process would leave the window "Connecting…".
+    const { voice } = makeClient();
+    const { client } = await connected(voice);
+    expect(client.connectParams.webrtcRequestParams.timeout).toBeGreaterThan(0);
+    await voice.disconnect();
   });
 });

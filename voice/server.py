@@ -17,6 +17,7 @@ WebRTC media also stays on this machine: the voice process offers only a
 and IPv6 address), and no STUN or TURN servers are used.
 """
 
+import asyncio
 import hmac
 from collections.abc import Awaitable, Callable
 
@@ -38,6 +39,23 @@ def loopback_only(use_ipv4: bool, use_ipv6: bool) -> list[str]:
 
 # aioice looks this up each time it gathers candidates.
 aioice.ice.get_host_addresses = loopback_only
+
+_add_remote_candidate = aioice.ice.Connection.add_remote_candidate
+
+
+async def add_loopback_candidate_only(self, remote_candidate):
+    """Ignore the window's candidates that are not 127.0.0.1.
+
+    The window also offers LAN addresses and mDNS names; mDNS names would make
+    aioice open a UDP socket on every interface to resolve them. The window
+    still reaches us on loopback, directly or as a peer-reflexive candidate.
+    """
+    if remote_candidate is not None and remote_candidate.host != "127.0.0.1":
+        return
+    await _add_remote_candidate(self, remote_candidate)
+
+
+aioice.ice.Connection.add_remote_candidate = add_loopback_candidate_only
 
 
 def low_latency_audio(connection: SmallWebRTCConnection) -> None:
@@ -104,9 +122,16 @@ class Signalling:
     def __init__(self, on_connection: OnConnection):
         self._on_connection = on_connection
         self.connection: SmallWebRTCConnection | None = None
+        # The window may send several offers at once while reconnecting; aiortc
+        # can only negotiate one at a time.
+        self._lock = asyncio.Lock()
 
     async def offer(self, request: web.Request) -> web.Response:
         body = await read_json(request)
+        async with self._lock:
+            return await self._offer(body)
+
+    async def _offer(self, body: dict) -> web.Response:
         sdp, kind = body.get("sdp"), body.get("type")
         if not isinstance(sdp, str) or kind != "offer":
             raise web.HTTPBadRequest(text="Expected an SDP offer")

@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VoiceProcess, findUv, voiceEnv, type SpawnFn } from './voiceProcess';
 import { tick } from './testing';
 
@@ -70,6 +71,17 @@ describe('voiceEnv', () => {
       DO_NOT_TRACK: '1',
     });
   });
+
+  it("keeps telemetry off even when the app's own environment turns it on", () => {
+    const env = voiceEnv('secret', 'null', undefined, {
+      ORT_DISABLE_TELEMETRY: '0',
+      HF_HUB_DISABLE_TELEMETRY: '0',
+      DO_NOT_TRACK: '0',
+    });
+    expect(env.ORT_DISABLE_TELEMETRY).toBe('1');
+    expect(env.HF_HUB_DISABLE_TELEMETRY).toBe('1');
+    expect(env.DO_NOT_TRACK).toBe('1');
+  });
 });
 
 describe('findUv', () => {
@@ -89,6 +101,17 @@ describe('findUv', () => {
 });
 
 describe('VoiceProcess', () => {
+  // A forced stop signals the child's process group with process.kill. The
+  // fake children have made-up pids, so the real call must never run here:
+  // it could SIGKILL some unrelated process group on this machine.
+  let processKill: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    processKill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('runs bot.py with uv and passes the secret only in the environment', () => {
     const { voice, calls } = makeProcess();
     const { command, args, options } = calls[0];
@@ -135,7 +158,7 @@ describe('VoiceProcess', () => {
     expect(voice.running).toBe(false);
   });
 
-  it('stops by closing stdin and sending SIGTERM, then SIGKILL if needed', async () => {
+  it('stops by closing stdin and sending SIGTERM, then SIGKILL to the whole group', async () => {
     vi.useFakeTimers();
     try {
       const { voice, child } = makeProcess();
@@ -145,11 +168,51 @@ describe('VoiceProcess', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(stdinClosed).toBe(true);
       expect(child.signals).toEqual(['SIGTERM']);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(processKill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      // uv's whole process group (a negative pid), so Python dies with it.
+      expect(processKill).toHaveBeenCalledExactlyOnceWith(-4242, 'SIGKILL');
+      expect(child.signals).toEqual(['SIGTERM']);
+      child.emit('exit', null, 'SIGKILL');
+      await stopped;
+      expect(voice.state.status).toBe('stopped');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to killing uv alone when its group cannot be signalled', async () => {
+    vi.useFakeTimers();
+    try {
+      processKill.mockImplementation(() => {
+        throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+      });
+      const { voice, child } = makeProcess();
+      const stopped = voice.stop();
       await vi.advanceTimersByTimeAsync(3000);
+      expect(processKill).toHaveBeenCalledWith(-4242, 'SIGKILL');
       expect(child.signals).toEqual(['SIGTERM', 'SIGKILL']);
       child.emit('exit', null, 'SIGKILL');
       await stopped;
       expect(voice.state.status).toBe('stopped');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never signals a process group for a child without a pid', async () => {
+    // process.kill(-undefined) would be NaN; never guess a group.
+    vi.useFakeTimers();
+    try {
+      const { voice, child } = makeProcess();
+      child.pid = undefined;
+      const stopped = voice.stop();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(processKill).not.toHaveBeenCalled();
+      expect(child.signals).toEqual(['SIGTERM', 'SIGKILL']);
+      child.emit('exit', null, 'SIGKILL');
+      await stopped;
     } finally {
       vi.useRealTimers();
     }
@@ -237,6 +300,7 @@ describe('VoiceProcess', () => {
       await stopped;
       await vi.advanceTimersByTimeAsync(5000);
       expect(child.signals).toEqual(['SIGTERM']);
+      expect(processKill).not.toHaveBeenCalled();
       expect(states).toEqual(['stopped']);
       expect(voice.running).toBe(false);
     } finally {
@@ -292,3 +356,71 @@ describe('VoiceProcess', () => {
     expect(voice.running).toBe(true);
   });
 });
+
+// A real process tree, as `uv run python bot.py` makes: a parent that ignores
+// SIGTERM and a child of its own. Only killing the whole group reaches the
+// child; killing the parent alone would leave it running (the orphaned-Python
+// bug). The stand-in for uv reports its child's pid as a status event.
+describe.skipIf(process.platform === 'win32')(
+  'VoiceProcess, real processes',
+  () => {
+    const FAKE_UV = `#!/bin/sh
+trap '' TERM
+sleep 30 &
+echo "VO {\\"event\\":\\"status\\",\\"text\\":\\"$!\\"}"
+wait
+`;
+    const realSetTimeout = globalThis.setTimeout;
+    const sleep = (ms: number) =>
+      new Promise((resolve) => realSetTimeout(resolve, ms));
+
+    function alive(pid: number): boolean {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    it('a forced stop kills the child of the process it started', async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'vo-fake-uv-'));
+      const uv = path.join(dir, 'uv');
+      writeFileSync(uv, FAKE_UV);
+      chmodSync(uv, 0o755);
+      let grandchild: number | undefined;
+      // Only the 3 s grace period is faked; the processes are real.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const voice = new VoiceProcess({
+          voiceDir: dir,
+          allowedOrigin: 'null',
+          locateUv: () => uv,
+        });
+        voice.start();
+        for (
+          let i = 0;
+          i < 100 && voice.state.text?.match(/^\d+$/) == null;
+          i++
+        )
+          await sleep(20);
+        grandchild = Number(voice.state.text);
+        expect(grandchild).toBeGreaterThan(0);
+        expect(alive(grandchild)).toBe(true);
+
+        const stopped = voice.stop();
+        await sleep(200);
+        expect(voice.running).toBe(true); // SIGTERM was ignored
+        await vi.advanceTimersByTimeAsync(3000); // the grace period ends
+        await stopped;
+        for (let i = 0; i < 50 && alive(grandchild); i++) await sleep(20);
+        expect(alive(grandchild)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        if (grandchild && alive(grandchild))
+          process.kill(grandchild, 'SIGKILL');
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  },
+);

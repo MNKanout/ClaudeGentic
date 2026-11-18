@@ -46,7 +46,7 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.kokoro.tts import KokoroTTSService
@@ -130,6 +130,10 @@ def build_worker(connection: SmallWebRTCConnection, paths: ModelPaths, voice: st
         params=PipelineParams(audio_in_sample_rate=16000, audio_out_sample_rate=24000),
         # Always listening: never end the session because the user is quiet.
         idle_timeout_secs=None,
+        # If a part breaks for good (for example the audio output timing out
+        # after the window froze), end the session rather than run on silently.
+        # The connection is then closed and the window reconnects.
+        processor_unusable_policy=ProcessorUnusablePolicy.CANCEL,
     )
 
     @transport.event_handler("on_client_disconnected")
@@ -157,8 +161,14 @@ def watch_for_exit() -> asyncio.Event:
     """
     loop = asyncio.get_running_loop()
     done = asyncio.Event()
+
+    def on_signal():
+        if _exit_hard_while_preparing and not _serving.is_set():
+            os._exit(0)  # a download or model load can't be interrupted
+        done.set()
+
     for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, done.set)
+        loop.add_signal_handler(sig, on_signal)
 
     def watch_stdin():
         try:
@@ -209,17 +219,30 @@ async def main() -> int:
     try:
         paths = await asyncio.to_thread(ensure_models, True)
     except ModelError as e:
-        emit("error", text=f"{e} To download them: cd voice && uv run python models.py")
+        logger.error(str(e))
+        emit(
+            "error",
+            text="The speech models are missing or damaged. To download them: "
+            "cd voice && uv run python models.py",
+        )
         return 1
     emit("status", text="Loading speech models…")
     await asyncio.to_thread(warm_up, paths)
 
     sessions: set[asyncio.Task] = set()
 
-    async def on_connection(connection: SmallWebRTCConnection) -> None:
+    async def run_session(connection: SmallWebRTCConnection) -> None:
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(build_worker(connection, paths, voice))
-        session = asyncio.create_task(runner.run())
+        try:
+            await runner.run()
+        finally:
+            # However the session ended, drop its connection, so the window
+            # notices and connects again with a fresh session.
+            await connection.disconnect()
+
+    async def on_connection(connection: SmallWebRTCConnection) -> None:
+        session = asyncio.create_task(run_session(connection))
         sessions.add(session)
         session.add_done_callback(sessions.discard)
 

@@ -1,15 +1,36 @@
 import asyncio
 from types import SimpleNamespace
 
+import aioice.ice
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from aiortc import RTCPeerConnection
+from aiortc import RTCConfiguration, RTCPeerConnection
+from aiortc.jitterbuffer import JitterBuffer
+from aiortc.rtcicetransport import RTCIceGatherer
+from aiortc.rtp import RtpPacket
 
-from server import create_app, is_authorized
+import server
+from server import create_app, is_authorized, loopback_only, low_latency_audio
 
 SECRET = "s" * 64
 ORIGIN = "http://localhost:5173"
 AUTH = {"Authorization": f"Bearer {SECRET}"}
+
+
+@pytest.fixture(autouse=True)
+def no_default_stun(monkeypatch):
+    """aiortc falls back to Google's public STUN server when a peer connection
+    has no ICE configuration. Nothing here (server or test peer) may use it."""
+
+    def refuse(cls):
+        raise AssertionError("a peer connection asked for the default STUN server")
+
+    monkeypatch.setattr(RTCIceGatherer, "getDefaultIceServers", classmethod(refuse))
+
+
+def local_peer() -> RTCPeerConnection:
+    """The browser's side of the call, without STUN (so the tests stay offline)."""
+    return RTCPeerConnection(RTCConfiguration(iceServers=[]))
 
 
 def run_with_client(test, on_connection=None):
@@ -98,7 +119,7 @@ def test_offer_creates_one_connection_and_answers():
         connections.append(connection)
 
     async def test(client):
-        peer = RTCPeerConnection()
+        peer = local_peer()
         peer.addTransceiver("audio", direction="sendrecv")
         await peer.setLocalDescription(await peer.createOffer())
         offer = {"sdp": peer.localDescription.sdp, "type": "offer"}
@@ -343,7 +364,7 @@ def test_shutdown_closes_the_live_connection(fake_connections):
 
 def test_answer_offers_only_a_loopback_candidate():
     async def test(client):
-        peer = RTCPeerConnection()
+        peer = local_peer()
         peer.addTransceiver("audio", direction="sendrecv")
         await peer.setLocalDescription(await peer.createOffer())
         response = await client.post(
@@ -379,7 +400,7 @@ def test_incoming_audio_is_not_held_back():
         connections.append(connection)
 
     async def test(client):
-        peer = RTCPeerConnection()
+        peer = local_peer()
         peer.addTransceiver("audio", direction="sendrecv")
         await peer.setLocalDescription(await peer.createOffer())
         await client.post(
@@ -396,3 +417,199 @@ def test_incoming_audio_is_not_held_back():
         await peer.close()
 
     run_with_client(test, on_connection)
+
+
+# --- Round 2: loopback-only ICE, the low-latency audio buffer, CORS on errors --
+
+
+def test_ice_gathering_is_limited_to_loopback():
+    # aioice looks the function up in its own module on every gather, so the
+    # replacement must be installed there (by importing server).
+    assert aioice.ice.get_host_addresses is loopback_only
+    for use_ipv4, use_ipv6 in ((True, True), (True, False), (False, True)):
+        assert loopback_only(use_ipv4, use_ipv6) == ["127.0.0.1"]
+
+
+def test_aiortc_still_has_the_audio_buffer_that_gets_replaced():
+    # low_latency_audio sets a private, name-mangled attribute. If aiortc
+    # renamed it, the assignment would silently create an unused attribute and
+    # the existing test (which reads back what was written) would still pass.
+    async def main():
+        peer = local_peer()
+        audio = peer.addTransceiver("audio").receiver
+        video = peer.addTransceiver("video").receiver
+        default = vars(audio)["_RTCRtpReceiver__jitter_buffer"]
+        assert default._prefetch == 4 and default.capacity == 16
+        assert "_RTCRtpReceiver__jitter_buffer" in vars(video)
+        await peer.close()
+
+    asyncio.run(main())
+
+
+def rtp(sequence: int) -> RtpPacket:
+    packet = RtpPacket(payload_type=111, sequence_number=sequence, timestamp=960 * sequence)
+    packet._data = b"opus"  # what the receiver sets after depayloading
+    return packet
+
+
+def frames_released(buffer: JitterBuffer, packets: int) -> list[int]:
+    """For each packet added in turn, whether a frame came out (1) or not (0)."""
+    return [int(buffer.add(rtp(n))[1] is not None) for n in range(packets)]
+
+
+def test_low_latency_buffer_releases_each_frame_one_packet_later():
+    # aiortc's default holds 4 frames (80 ms of audio) before the first comes
+    # out; the replacement lets each frame out as soon as the next packet shows
+    # it is complete (20 ms).
+    assert frames_released(JitterBuffer(capacity=16, prefetch=4), 6) == [0, 0, 0, 0, 1, 1]
+    assert frames_released(JitterBuffer(capacity=16, prefetch=1), 6) == [0, 1, 1, 1, 1, 1]
+
+
+class FakeReceiver:
+    def __init__(self, kind):
+        self.track = SimpleNamespace(kind=kind) if kind else None
+        self._RTCRtpReceiver__jitter_buffer = "original"
+
+
+def receivers(*kinds):
+    return [FakeReceiver(kind) for kind in kinds]
+
+
+def buffer_of(receiver):
+    return receiver._RTCRtpReceiver__jitter_buffer
+
+
+def test_low_latency_audio_swaps_only_audio_buffers():
+    audio, video, no_track = receivers("audio", "video", None)
+    pc = SimpleNamespace(getReceivers=lambda: [audio, video, no_track])
+    low_latency_audio(SimpleNamespace(pc=pc))
+    assert isinstance(buffer_of(audio), JitterBuffer)
+    assert (buffer_of(audio)._prefetch, buffer_of(audio).capacity) == (1, 16)
+    assert buffer_of(video) == "original"
+    assert buffer_of(no_track) == "original"
+
+
+def test_low_latency_audio_after_every_offer_and_renegotiation(fake_connections):
+    async def test(client):
+        response = await client.post("/api/offer", json=OFFER, headers=AUTH)
+        assert response.status == 200
+        connection = fake_connections[0]
+        # (FakeConnection has no receivers until this test gives it some.)
+
+        # A reconnect from the window (restart_pc) brings a new peer
+        # connection with new receivers; they must be fast too.
+        new_audio, new_video = receivers("audio", "video")
+        connection.pc = SimpleNamespace(getReceivers=lambda: [new_audio, new_video])
+        response = await client.post(
+            "/api/offer",
+            json={**OFFER, "pc_id": connection.pc_id, "restart_pc": True},
+            headers=AUTH,
+        )
+        assert response.status == 200
+        assert connection.calls[-1][0] == "renegotiate"
+        assert buffer_of(new_audio)._prefetch == 1
+        assert buffer_of(new_video) == "original"
+
+    run_with_client(test)
+
+
+def test_first_offer_gets_the_low_latency_buffer(monkeypatch, fake_connections):
+    audio, video = receivers("audio", "video")
+    seen_at_connection = []
+    real_init = FakeConnection.initialize
+
+    async def initialize(self, sdp, type):
+        await real_init(self, sdp, type)
+        self.pc = SimpleNamespace(getReceivers=lambda: [audio, video])
+
+    monkeypatch.setattr(FakeConnection, "initialize", initialize)
+
+    async def on_connection(_connection):
+        # The swap happens before the pipeline starts reading audio.
+        seen_at_connection.append(buffer_of(audio))
+
+    async def test(client):
+        response = await client.post("/api/offer", json=OFFER, headers=AUTH)
+        assert response.status == 200
+
+    run_with_client(test, on_connection)
+    assert isinstance(seen_at_connection[0], JitterBuffer)
+    assert seen_at_connection[0]._prefetch == 1
+    assert buffer_of(video) == "original"
+
+
+def test_cors_headers_on_every_error_status(fake_connections):
+    async def test(client):
+        headers = {**AUTH, "Origin": ORIGIN}
+        too_big = await client.post("/api/offer", data=b"x" * (300 * 1024), headers=headers)
+        unknown = await client.patch(
+            "/api/offer", json={"pc_id": "unknown", "candidates": []}, headers=headers
+        )
+        await client.post("/api/offer", json=OFFER, headers=AUTH)
+        bad_candidate = await client.patch(
+            "/api/offer",
+            json={"pc_id": fake_connections[0].pc_id, "candidates": [{"candidate": "1 1 udp"}]},
+            headers=headers,
+        )
+        no_secret = await client.post("/api/offer", json=OFFER, headers={"Origin": ORIGIN})
+        for response, status in (
+            (too_big, 413),
+            (unknown, 404),
+            (bad_candidate, 400),
+            (no_secret, 401),
+        ):
+            assert response.status == status
+            assert response.headers.get("Access-Control-Allow-Origin") == ORIGIN, status
+
+    run_with_client(test)
+
+
+def test_only_loopback_remote_candidates_reach_aioice(monkeypatch):
+    from aioice import Candidate
+
+    import server
+
+    added = []
+
+    async def record(_self, candidate):
+        added.append(candidate)
+
+    monkeypatch.setattr(server, "_add_remote_candidate", record)
+
+    def candidate(host):
+        return Candidate(
+            foundation="1", component=1, transport="udp", priority=1, host=host,
+            port=5000, type="host",
+        )
+
+    async def main():
+        for host in ("192.168.0.4", "abcd-1234.local", "2a02::1", "127.0.0.1"):
+            await server.add_loopback_candidate_only(None, candidate(host))
+        await server.add_loopback_candidate_only(None, None)
+
+    asyncio.run(main())
+    assert [c.host if c else None for c in added] == ["127.0.0.1", None]
+
+
+def test_offers_are_negotiated_one_at_a_time(fake_connections, monkeypatch):
+    active = []
+    overlaps = []
+
+    async def slow_initialize(self, sdp, type):
+        active.append(self)
+        if len(active) > 1:
+            overlaps.append(len(active))
+        await asyncio.sleep(0.05)
+        active.remove(self)
+
+    monkeypatch.setattr(FakeConnection, "initialize", slow_initialize)
+
+    async def test(client):
+        responses = await asyncio.gather(
+            *[client.post("/api/offer", json=OFFER, headers=AUTH) for _ in range(3)]
+        )
+        assert [r.status for r in responses] == [200, 200, 200]
+
+    run_with_client(test)
+    assert overlaps == []
+    assert len(fake_connections) == 3

@@ -7,12 +7,12 @@ import {
 } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import started from 'electron-squirrel-startup';
 import type { AppState, TranscriptEntry } from './shared/types';
 import { AgentManager, type QueryFn } from './main/agentManager';
 import { Orchestrator } from './main/orchestrator';
 import { loadSdk } from './main/sdk';
+import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, createToolHandlers } from './main/tools';
 import { VoiceProcess } from './main/voiceProcess';
 
@@ -110,38 +110,14 @@ ipcMain.on('send', async (_event, text: unknown) => {
   orchestrator?.send(text.trim());
 });
 
-// The renderer's origin: the Vite dev server, or file:// (origin "null").
-function appOrigin(): string {
-  return MAIN_WINDOW_VITE_DEV_SERVER_URL
-    ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
-    : 'null';
-}
-
-function indexFile(): string {
-  return path.join(
+// The app's own page: the Vite dev server, or the packaged index.html.
+const appPage: AppPage = {
+  devServerUrl: MAIN_WINDOW_VITE_DEV_SERVER_URL || undefined,
+  indexFile: path.join(
     __dirname,
     `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
-  );
-}
-
-// True for the app's own page (dev server or its index.html), nothing else.
-function isAppUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    if (MAIN_WINDOW_VITE_DEV_SERVER_URL) return parsed.origin === appOrigin();
-    parsed.hash = '';
-    parsed.search = '';
-    return parsed.href === pathToFileURL(indexFile()).href;
-  } catch {
-    return false;
-  }
-}
-
-function isAppOrigin(origin: string): boolean {
-  return MAIN_WINDOW_VITE_DEV_SERVER_URL
-    ? origin === appOrigin()
-    : origin.startsWith('file://');
-}
+  ),
+};
 
 // The only permission the app grants: the microphone, to its own page.
 function allowMicrophoneOnly(): void {
@@ -152,19 +128,19 @@ function allowMicrophoneOnly(): void {
         permission === 'media' &&
         types.length > 0 &&
         types.every((type) => type === 'audio');
-      callback(audioOnly && isAppUrl(details.requestingUrl));
+      callback(audioOnly && isAppUrl(appPage, details.requestingUrl));
     },
   );
   session.defaultSession.setPermissionCheckHandler(
     (_contents, permission, requestingOrigin) =>
-      permission === 'media' && isAppOrigin(requestingOrigin),
+      permission === 'media' && isAppOrigin(appPage, requestingOrigin),
   );
 }
 
 function startVoice(): void {
   voice = new VoiceProcess({
     voiceDir: path.join(app.getAppPath(), 'voice'),
-    allowedOrigin: appOrigin(),
+    allowedOrigin: appOrigin(appPage),
   });
   voice.on('state', broadcast);
   voice.start();
@@ -190,7 +166,7 @@ const createWindow = () => {
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(indexFile());
+    mainWindow.loadFile(appPage.indexFile);
   }
   mainWindow.on('closed', () => {
     mainWindow = undefined;

@@ -84,6 +84,97 @@ describe('voiceEnv', () => {
   });
 });
 
+describe('voiceEnv, other credentials', () => {
+  const everyday = {
+    PATH: '/usr/bin:/bin',
+    HOME: '/Users/me',
+    USER: 'me',
+    LOGNAME: 'me',
+    SHELL: '/bin/zsh',
+    LANG: 'en_US.UTF-8',
+    TMPDIR: '/var/folders/x/T/',
+    SSH_AUTH_SOCK: '/tmp/agent.sock',
+    // Contains TOKEN but does not end with it: a setting, not a credential.
+    TOKENIZERS_PARALLELISM: 'false',
+    UV_CACHE_DIR: '/Users/me/.cache/uv',
+  };
+
+  it('strips keys, tokens, secrets and passwords for other services', () => {
+    const env = voiceEnv('launch', 'null', undefined, {
+      ...everyday,
+      OPENAI_API_KEY: 'sk-x',
+      GH_TOKEN: 'ghp_x',
+      HF_TOKEN: 'hf_x',
+      NPM_TOKEN: 'npm_x',
+      AWS_SESSION_TOKEN: 'aws_x',
+      CLIENT_SECRET: 'cs_x',
+      DB_PASSWORD: 'pw_x',
+      github_token: 'lower_x', // the match ignores case
+      'npm_config_//registry.npmjs.org/:_authToken': 'npm_y',
+    });
+    for (const name of [
+      'OPENAI_API_KEY',
+      'GH_TOKEN',
+      'HF_TOKEN',
+      'NPM_TOKEN',
+      'AWS_SESSION_TOKEN',
+      'CLIENT_SECRET',
+      'DB_PASSWORD',
+      'github_token',
+      'npm_config_//registry.npmjs.org/:_authToken',
+    ])
+      expect(env).not.toHaveProperty([name]);
+    expect(Object.values(env).join(' ')).not.toMatch(/_x|_y/);
+  });
+
+  it('keeps everyday variables like PATH and HOME', () => {
+    const env = voiceEnv('launch', 'null', undefined, everyday);
+    expect(env).toMatchObject(everyday);
+  });
+
+  it('replaces an inherited VO_SECRET with the launch secret', () => {
+    const env = voiceEnv('launch-secret', 'http://localhost:5173', 'af_bella', {
+      ...everyday,
+      VO_SECRET: 'inherited',
+      VO_ALLOWED_ORIGIN: 'http://evil.example',
+      VO_PORT: '8080',
+    });
+    expect(env.VO_SECRET).toBe('launch-secret');
+    expect(env.VO_ALLOWED_ORIGIN).toBe('http://localhost:5173');
+    expect(env.VO_PORT).toBe('0');
+    expect(env.VO_KOKORO_VOICE).toBe('af_bella');
+  });
+
+  it('still drops Anthropic and Claude variables that are not credentials', () => {
+    const env = voiceEnv('s', 'null', undefined, {
+      ...everyday,
+      ANTHROPIC_BASE_URL: 'https://proxy.example',
+      CLAUDE_CONFIG_DIR: '/x',
+      CLAUDECODE: '1',
+    });
+    expect(Object.keys(env).some((k) => /^(ANTHROPIC_|CLAUDE)/.test(k))).toBe(
+      false,
+    );
+  });
+
+  it('does not modify the environment it reads', () => {
+    const source = { ...everyday, OPENAI_API_KEY: 'sk-x' };
+    voiceEnv('s', 'null', undefined, source);
+    expect(source.OPENAI_API_KEY).toBe('sk-x');
+  });
+
+  // Credential names that don't end in API_KEY, TOKEN, SECRET or PASSWORD.
+  it.each([
+    'AWS_SECRET_ACCESS_KEY',
+    'STRIPE_SECRET_KEY',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'SSH_PRIVATE_KEY',
+  ])('strips %s too', (name) => {
+    const env = voiceEnv('s', 'null', undefined, { ...everyday, [name]: 'x' });
+    expect(env).not.toHaveProperty([name]);
+  });
+});
+
 describe('findUv', () => {
   it('prefers the standard install locations, then PATH', () => {
     expect(findUv((p) => p === '/opt/homebrew/bin/uv', '')).toBe(

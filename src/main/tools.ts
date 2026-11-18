@@ -17,15 +17,19 @@ export const TOOL_NAMES = [
 
 export type ToolHandlers = ReturnType<typeof createToolHandlers>;
 
+// onlyProjects: automated tests limit the orchestrator to these folders, so
+// a misheard project name can never start an agent in a real project.
 export function createToolHandlers(
   manager: AgentManager,
   projectsRoot: string,
+  onlyProjects?: string[],
 ) {
   async function listProjects(): Promise<string[]> {
     const entries = await readdir(projectsRoot, { withFileTypes: true });
     return entries
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
       .map((entry) => entry.name)
+      .filter((name) => !onlyProjects || onlyProjects.includes(name))
       .sort();
   }
 

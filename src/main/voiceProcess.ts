@@ -42,16 +42,26 @@ export function findUv(
   return candidates.find(exists);
 }
 
+// Keys and tokens for other services: the voice process never needs them.
+// A credential word at the end of the name or before an underscore
+// (AWS_SECRET_ACCESS_KEY, npm's ..._authToken), not inside a word
+// (TOKENIZERS_PARALLELISM).
+const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
+
 // The environment for the voice process: the app's own, minus Anthropic and
-// Claude variables (it never needs them), plus the launch settings.
+// Claude variables and other credentials (it needs none), plus the launch
+// settings.
 export function voiceEnv(
   secret: string,
   allowedOrigin: string,
   kokoroVoice?: string,
   source: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
+  const env = cleanEnv(source);
+  for (const name of Object.keys(env))
+    if (SECRET_NAME.test(name)) delete env[name];
   return {
-    ...cleanEnv(source),
+    ...env,
     VO_SECRET: secret,
     VO_ALLOWED_ORIGIN: allowedOrigin,
     VO_PORT: '0',

@@ -39,8 +39,9 @@ function silentFrom(samples, from, until, isSilent) {
 }
 
 // limitMs: the most the app's speech may still be heard after the user's
-// first sound.
-export function analyse(trace, limitMs) {
+// first sound. speakingLevel: how loud the app must be just before the user
+// starts, for the run to count as talking over it (not over a pause).
+export function analyse(trace, limitMs, { speakingLevel = BOT_LEVEL } = {}) {
   const mic = trace.samples.map(([t, m]) => [t, m]);
   const bot = trace.samples.map(([t, , b]) => [t, b]);
   const micRuns = speechRuns(mic, MIC_LEVEL, 400).filter(
@@ -57,7 +58,7 @@ export function analyse(trace, limitMs) {
     mic.find(([t, v]) => t >= firstSound && v >= VOICED_LEVEL)?.[0] ??
     firstSound;
   const botBefore = bot.some(
-    ([t, v]) => t >= firstSound - 300 && t <= firstSound && v >= BOT_LEVEL,
+    ([t, v]) => t >= firstSound - 300 && t <= firstSound && v >= speakingLevel,
   );
   if (!botBefore)
     return {

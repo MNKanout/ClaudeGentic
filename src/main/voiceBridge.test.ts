@@ -1,0 +1,377 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_TEXT, VoiceBridge, parseIncoming } from './voiceBridge';
+
+class FakeSocket extends EventTarget {
+  static made: FakeSocket[] = [];
+  readyState = 0;
+  sent: string[] = [];
+  closed = false;
+  constructor(
+    public url: string,
+    public init: { headers?: Record<string, string> },
+  ) {
+    super();
+    FakeSocket.made.push(this);
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  close() {
+    this.closed = true;
+    this.readyState = 3;
+    this.dispatchEvent(new Event('close'));
+  }
+  open() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event('open'));
+  }
+  receive(message: unknown) {
+    this.receiveRaw(
+      typeof message === 'string' ? message : JSON.stringify(message),
+    );
+  }
+  receiveRaw(data: unknown) {
+    const event = new Event('message') as Event & { data: unknown };
+    event.data = data;
+    this.dispatchEvent(event);
+  }
+  drop() {
+    this.readyState = 3;
+    this.dispatchEvent(new Event('close'));
+  }
+}
+
+// Like a real WebSocket, close() only starts closing; the close event
+// arrives later (finishClose).
+class SlowClosingSocket extends FakeSocket {
+  close() {
+    this.closed = true;
+    this.readyState = 2; // CLOSING
+  }
+  finishClose() {
+    this.readyState = 3;
+    this.dispatchEvent(new Event('close'));
+  }
+}
+
+function makeBridge(Impl: typeof FakeSocket = FakeSocket) {
+  FakeSocket.made = [];
+  return new VoiceBridge(Impl as unknown as typeof WebSocket);
+}
+
+function watch(bridge: VoiceBridge) {
+  const events: string[] = [];
+  for (const name of [
+    'connected',
+    'disconnected',
+    'user-speaking',
+    'transcript',
+  ])
+    bridge.on(name, () => events.push(name));
+  return events;
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe('parseIncoming', () => {
+  it('accepts the three message kinds and nothing else', () => {
+    expect(parseIncoming('{"type":"hello","epoch":2}')).toEqual({
+      type: 'hello',
+      epoch: 2,
+    });
+    expect(parseIncoming('{"type":"user-speaking","epoch":3}')).toEqual({
+      type: 'user-speaking',
+      epoch: 3,
+      interrupted: false,
+    });
+    expect(
+      parseIncoming('{"type":"user-speaking","epoch":3,"interrupted":true}'),
+    ).toEqual({ type: 'user-speaking', epoch: 3, interrupted: true });
+    expect(
+      parseIncoming('{"type":"transcript","text":" hi ","epoch":3}'),
+    ).toEqual({
+      type: 'transcript',
+      text: 'hi',
+      epoch: 3,
+    });
+    for (const bad of [
+      'nope',
+      'null',
+      '[]',
+      '{"type":"transcript","text":"  ","epoch":3}',
+      '{"type":"transcript","text":"hi","epoch":"3"}',
+      '{"type":"transcript","text":"hi","epoch":1.5}',
+      '{"type":"say","text":"hi","epoch":1}',
+    ])
+      expect(parseIncoming(bad)).toBeUndefined();
+    expect(parseIncoming(new ArrayBuffer(2))).toBeUndefined();
+  });
+});
+
+describe('VoiceBridge', () => {
+  it('connects to /ws with the secret in a header, not the URL', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:4321', 'a'.repeat(64));
+    const [socket] = FakeSocket.made;
+    expect(socket.url).toBe('ws://127.0.0.1:4321/ws');
+    expect(socket.init.headers).toEqual({
+      Authorization: `Bearer ${'a'.repeat(64)}`,
+    });
+    bridge.connect('http://127.0.0.1:4321', 'a'.repeat(64));
+    expect(FakeSocket.made).toHaveLength(1); // same target: no reconnect
+  });
+
+  it('reports turns and tracks the latest epoch', () => {
+    const bridge = makeBridge();
+    const seen: unknown[] = [];
+    bridge.on('user-speaking', (epoch, interrupted) =>
+      seen.push(['speaking', epoch, interrupted]),
+    );
+    bridge.on('transcript', (text, epoch) => seen.push([text, epoch]));
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 4 });
+    expect(bridge.latestEpoch).toBe(4);
+    socket.receive({ type: 'user-speaking', epoch: 5, interrupted: true });
+    socket.receive({ type: 'transcript', text: 'status?', epoch: 5 });
+    socket.receive('garbage');
+    expect(seen).toEqual([
+      ['speaking', 5, true],
+      ['status?', 5],
+    ]);
+    expect(bridge.latestEpoch).toBe(5);
+  });
+
+  it('sends sentences only while connected', () => {
+    const bridge = makeBridge();
+    bridge.say('Lost.', 1);
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    bridge.say('Too early.', 1);
+    socket.open();
+    bridge.say('On it.', 2);
+    bridge.say('   ', 2);
+    expect(socket.sent.map((s) => JSON.parse(s))).toEqual([
+      { type: 'say', text: 'On it.', epoch: 2 },
+    ]);
+  });
+
+  it('reconnects after the connection drops, until disconnected', () => {
+    vi.useFakeTimers();
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].drop();
+    vi.advanceTimersByTime(500);
+    expect(FakeSocket.made).toHaveLength(2);
+    bridge.disconnect();
+    expect(FakeSocket.made[1].closed).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(FakeSocket.made).toHaveLength(2);
+  });
+
+  it('moves to a new address after a restart', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    bridge.connect('http://127.0.0.1:2', 't');
+    expect(FakeSocket.made).toHaveLength(2);
+    expect(FakeSocket.made[0].closed).toBe(true);
+    expect(FakeSocket.made[1].url).toBe('ws://127.0.0.1:2/ws');
+  });
+});
+
+describe('VoiceBridge, more cases', () => {
+  it('ignores malformed messages, leaving the epoch alone', () => {
+    const bridge = makeBridge();
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 2 });
+    for (const bad of [
+      'garbage',
+      '5',
+      'null',
+      '{"type":"user-speaking"}',
+      '{"type":"transcript","text":"hi","epoch":"9"}',
+      '{"type":"transcript","epoch":9}',
+      '{"type":"say","text":"hi","epoch":9}',
+      '{"type":"hello","epoch":9.5}',
+    ])
+      socket.receive(bad);
+    socket.receiveRaw(new ArrayBuffer(4));
+    socket.receiveRaw(new Blob(['{"type":"hello","epoch":9}']));
+    expect(bridge.latestEpoch).toBe(2);
+    expect(events).toEqual(['connected']);
+  });
+
+  it('takes the epoch from hello, also when a restarted process counts from 0', () => {
+    const bridge = makeBridge();
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 6 });
+    expect(bridge.latestEpoch).toBe(6);
+    bridge.connect('http://127.0.0.1:2', 't');
+    FakeSocket.made[1].open();
+    FakeSocket.made[1].receive({ type: 'hello', epoch: 0 });
+    expect(bridge.latestEpoch).toBe(0);
+    expect(events.filter((e) => e !== 'disconnected')).toEqual([
+      'connected',
+      'connected',
+    ]);
+  });
+
+  it('waits 500 ms to reconnect, and keeps trying while refused', () => {
+    vi.useFakeTimers();
+    const bridge = makeBridge();
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].drop();
+    expect(bridge.connected).toBe(false);
+    vi.advanceTimersByTime(499);
+    expect(FakeSocket.made).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(FakeSocket.made).toHaveLength(2);
+    FakeSocket.made[1].drop(); // refused: closes without opening
+    vi.advanceTimersByTime(500);
+    expect(FakeSocket.made).toHaveLength(3);
+    const last = FakeSocket.made[2];
+    expect(last.url).toBe('ws://127.0.0.1:1/ws');
+    expect(last.init.headers).toEqual({ Authorization: 'Bearer s' });
+    last.open();
+    expect(bridge.connected).toBe(true);
+    expect(events).toEqual([
+      'connected',
+      'disconnected',
+      'disconnected',
+      'connected',
+    ]);
+  });
+
+  it('makes one socket when a new address comes while a retry is pending', () => {
+    vi.useFakeTimers();
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].drop();
+    bridge.connect('http://127.0.0.1:2', 't');
+    vi.advanceTimersByTime(2000);
+    expect(FakeSocket.made.map((s) => s.url)).toEqual([
+      'ws://127.0.0.1:1/ws',
+      'ws://127.0.0.1:2/ws',
+    ]);
+  });
+
+  it('ignores the late close of a socket replaced while still connecting', () => {
+    vi.useFakeTimers();
+    const bridge = makeBridge(SlowClosingSocket);
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    bridge.connect('http://127.0.0.1:2', 't');
+    const [old, current] = FakeSocket.made as SlowClosingSocket[];
+    expect(old.closed).toBe(true);
+    old.finishClose();
+    vi.advanceTimersByTime(2000);
+    expect(FakeSocket.made).toHaveLength(2);
+    expect(events).toEqual([]);
+    current.open();
+    bridge.say('On it.', 1);
+    expect(current.sent).toHaveLength(1);
+    expect(old.sent).toHaveLength(0);
+  });
+
+  it('stops for good when disconnected while connecting', () => {
+    vi.useFakeTimers();
+    const bridge = makeBridge(SlowClosingSocket);
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    bridge.disconnect();
+    (FakeSocket.made[0] as SlowClosingSocket).finishClose();
+    vi.advanceTimersByTime(2000);
+    expect(FakeSocket.made).toHaveLength(1);
+    expect(events).toEqual([]);
+    expect(bridge.connected).toBe(false);
+    bridge.say('Lost.', 0);
+    expect(FakeSocket.made[0].sent).toEqual([]);
+  });
+
+  it('opens again after a disconnect, even to the same address', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    bridge.disconnect();
+    bridge.connect('http://127.0.0.1:1', 's');
+    expect(FakeSocket.made).toHaveLength(2);
+    expect(FakeSocket.made[1].closed).toBe(false);
+  });
+
+  it('reconnects when the same port comes back with a new secret', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    bridge.connect('http://127.0.0.1:1', 'new-secret');
+    expect(FakeSocket.made).toHaveLength(2);
+    expect(FakeSocket.made[1].init.headers).toEqual({
+      Authorization: 'Bearer new-secret',
+    });
+  });
+});
+
+describe('VoiceBridge text caps', () => {
+  it('cuts a long transcript to MAX_TEXT after trimming it', () => {
+    const long = '  ' + 'a'.repeat(MAX_TEXT + 500) + '  ';
+    const message = parseIncoming(
+      JSON.stringify({ type: 'transcript', text: long, epoch: 1 }),
+    );
+    expect(message).toEqual({
+      type: 'transcript',
+      text: 'a'.repeat(MAX_TEXT),
+      epoch: 1,
+    });
+  });
+
+  it('keeps a transcript of exactly MAX_TEXT whole', () => {
+    const text = 'b'.repeat(MAX_TEXT);
+    expect(
+      parseIncoming(JSON.stringify({ type: 'transcript', text, epoch: 2 })),
+    ).toMatchObject({ text });
+  });
+
+  it('cuts a long sentence to MAX_TEXT before sending it', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    bridge.say('c'.repeat(MAX_TEXT * 3), 5);
+    bridge.say('d'.repeat(MAX_TEXT), 5);
+    const sent = socket.sent.map((s) => JSON.parse(s));
+    expect(sent[0]).toEqual({
+      type: 'say',
+      text: 'c'.repeat(MAX_TEXT),
+      epoch: 5,
+    });
+    expect(sent[1].text).toHaveLength(MAX_TEXT);
+  });
+
+  it('matches the voice process limit on spoken text', () => {
+    // voice/electron_bridge.py: MAX_SAY_CHARS = 2000
+    expect(MAX_TEXT).toBe(2000);
+  });
+
+  it('accepts the clock-based epochs a voice process starts from', () => {
+    const epoch = Date.now();
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch });
+    expect(bridge.latestEpoch).toBe(epoch);
+    socket.receive({
+      type: 'user-speaking',
+      epoch: epoch + 1,
+      interrupted: true,
+    });
+    expect(bridge.latestEpoch).toBe(epoch + 1);
+    bridge.say('Okay.', epoch + 1);
+    expect(JSON.parse(socket.sent[0]).epoch).toBe(epoch + 1);
+  });
+});

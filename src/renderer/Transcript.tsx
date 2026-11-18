@@ -28,7 +28,11 @@ export function Transcript(props: {
       <div className="messages">
         {props.entries.map((entry, i) => (
           <p key={`${entry.time}-${i}`} className={`message ${entry.speaker}`}>
-            <strong>{LABEL[entry.speaker]}</strong> {entry.text}
+            <strong>
+              {LABEL[entry.speaker]}
+              {entry.via === 'voice' && <span className="via"> (spoken)</span>}
+            </strong>{' '}
+            {entry.text}
           </p>
         ))}
         {props.busy && <p className="muted">Orchestrator is thinking…</p>}

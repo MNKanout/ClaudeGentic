@@ -17,6 +17,8 @@ export type TranscriptEntry = {
   time: number;
   speaker: 'you' | 'orchestrator' | 'system';
   text: string;
+  // Set when the user said it rather than typed it.
+  via?: 'voice';
 };
 
 // The local Python voice process (speech in and out).

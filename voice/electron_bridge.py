@@ -1,0 +1,172 @@
+"""ElectronBridge: the one custom Pipecat processor.
+
+It sits where an LLM would normally be. It decides when the user's turn has
+ended (it is the pipeline's user-turn processor), sends the finished
+transcript to Electron main over the control WebSocket, and speaks the reply
+text Electron sends back, one sentence at a time.
+
+Every time the user starts speaking, the bridge starts a new "epoch" and tells
+Electron, which interrupts the orchestrator's reply. Reply text is tagged with
+the epoch it answers; text from an older epoch is dropped, so nothing the app
+was about to say before the user spoke can still be spoken afterwards.
+
+Control messages (JSON over the WebSocket at /ws):
+  to Electron:   {"type": "hello", "epoch": n}             when it connects
+                 {"type": "user-speaking", "epoch": n, "interrupted": bool}
+                     the user started talking (interrupted: over the app's speech)
+                 {"type": "transcript", "text": ..., "epoch": n}  their turn ended
+  from Electron: {"type": "say", "text": ..., "epoch": n}  one sentence to speak
+"""
+
+import json
+from collections.abc import Awaitable, Callable
+
+from aiohttp import WSMsgType, web
+from loguru import logger
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    Frame,
+    TranscriptionFrame,
+    TTSSpeakFrame,
+    VADUserStartedSpeakingFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection
+from pipecat.turns.user_turn_processor import UserTurnProcessor
+
+MAX_SAY_CHARS = 2000
+
+
+class Control:
+    """The control WebSocket to Electron main. One connection at a time.
+
+    It also keeps the epoch (the count of the user's turns) for the whole
+    process, so it survives WebRTC reconnects.
+    """
+
+    def __init__(self, start_epoch: int = 0):
+        self._ws: web.WebSocketResponse | None = None
+        # bot.py starts it from the clock, so a restarted voice process never
+        # reuses an epoch that a reply still in flight might carry.
+        self.epoch = start_epoch
+        self.on_say: Callable[[str, int], Awaitable[None]] | None = None
+
+    async def send(self, message: dict) -> bool:
+        ws = self._ws
+        if ws is None or ws.closed:
+            logger.warning(f"Control channel closed; dropped {message.get('type')}")
+            return False
+        await ws.send_str(json.dumps(message))
+        return True
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        # Only Electron main connects here, and Node sends no Origin header.
+        # Browsers always do, so this refuses every web page (the renderer
+        # included) even if it had the secret; the server checked the secret.
+        if "Origin" in request.headers:
+            return web.Response(status=403)
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024)
+        await ws.prepare(request)
+        if self._ws is not None and not self._ws.closed:
+            await self._ws.close()
+        self._ws = ws
+        logger.info("Control channel connected")
+        await self.send({"type": "hello", "epoch": self.epoch})
+        async for msg in ws:
+            if msg.type != WSMsgType.TEXT:
+                continue
+            await self._dispatch(msg.data)
+        if self._ws is ws:
+            self._ws = None
+        logger.info("Control channel closed")
+        return ws
+
+    async def _dispatch(self, data: str) -> None:
+        try:
+            message = json.loads(data)
+        except ValueError:
+            return
+        if not isinstance(message, dict):
+            return
+        if message.get("type") == "say":
+            text, epoch = message.get("text"), message.get("epoch")
+            if (
+                isinstance(text, str)
+                and text.strip()
+                and isinstance(epoch, int)
+                and not isinstance(epoch, bool)
+                and self.on_say is not None
+            ):
+                await self.on_say(text.strip()[:MAX_SAY_CHARS], epoch)
+
+
+class ElectronBridge(UserTurnProcessor):
+    def __init__(self, control: Control, **kwargs):
+        super().__init__(**kwargs)
+        self._control = control
+        self._parts: list[str] = []
+        self._bot_speaking = False
+        # Reply speech handed to Kokoro that hasn't finished playing yet.
+        self._speech_queued = False
+        self._speaking_at_turn_start = False
+        control.on_say = self.say
+        self.add_event_handler("on_user_turn_started", self._on_turn_started)
+        self.add_event_handler("on_user_turn_stopped", self._on_turn_stopped)
+
+    async def cleanup(self):
+        await super().cleanup()
+        if self._control.on_say == self.say:
+            self._control.on_say = None
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        # Capture the transcript before the turn controller sees it, so the
+        # turn can never end before its text is here.
+        if isinstance(frame, TranscriptionFrame) and frame.text.strip():
+            self._parts.append(frame.text.strip())
+        # The output transport reports speech upstream. Note whether the app
+        # was speaking when the user's speech began, before the turn starts
+        # (and the interruption it causes stops the speech).
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            self._bot_speaking = True
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._bot_speaking = False
+            self._speech_queued = False
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            # Talking over the app also counts when its reply is queued but
+            # not audible yet: the interruption drops it all the same.
+            self._speaking_at_turn_start = self._bot_speaking or self._speech_queued
+        await super().process_frame(frame, direction)
+
+    async def say(self, text: str, epoch: int) -> None:
+        if epoch != self._control.epoch:
+            logger.debug(f"Dropped stale reply text (epoch {epoch}, now {self._control.epoch})")
+            return
+        self._speech_queued = True
+        await self.push_frame(TTSSpeakFrame(text))
+
+    async def _on_user_turn_started(self, controller, strategy, params) -> None:
+        # Count the new turn before the interruption goes out. The
+        # on_user_turn_started event runs later, as its own task, and a reply
+        # sentence handled in between would otherwise still pass as current
+        # and be queued behind the interruption, spoken over the user.
+        self._control.epoch += 1
+        self._speech_queued = False  # the interruption drops it
+        await super()._on_user_turn_started(controller, strategy, params)
+
+    async def _on_turn_started(self, _processor, _strategy) -> None:
+        self._parts = []
+        await self._control.send(
+            {
+                "type": "user-speaking",
+                "epoch": self._control.epoch,
+                "interrupted": self._speaking_at_turn_start,
+            }
+        )
+
+    async def _on_turn_stopped(self, _processor, _strategy) -> None:
+        text = " ".join(self._parts).strip()
+        self._parts = []
+        if text:
+            await self._control.send(
+                {"type": "transcript", "text": text, "epoch": self._control.epoch}
+            )

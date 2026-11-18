@@ -14,10 +14,13 @@ It prints one JSON event per line on stdout, prefixed with "VO ":
   {"event": "error", "text": ...}     when it cannot start
 It exits when stdin closes, so it never outlives the app that started it.
 
-Phase 2 pipeline (repeats what you say):
-  WebRTC in -> Silero VAD -> Whisper (MLX) -> user turns -> Echo -> Kokoro -> WebRTC out
-When you start speaking, the user-turn processor broadcasts an interruption,
-which makes Kokoro and the output transport drop whatever is still queued.
+Pipeline:
+  WebRTC in -> Silero VAD -> Whisper (MLX) -> ElectronBridge -> Kokoro -> WebRTC out
+ElectronBridge (electron_bridge.py) decides when the user's turn ends, sends
+the transcript to Electron main over the control WebSocket, and speaks the
+reply sentences Electron sends back. When you start speaking it broadcasts an
+interruption, which makes Kokoro and the output transport drop whatever is
+still queued, and tells Electron to interrupt the orchestrator.
 """
 
 import os
@@ -34,21 +37,18 @@ import json
 import signal
 import sys
 import threading
+import time
 
 import numpy as np
+import pipecat.services.kokoro.tts as pipecat_kokoro
 from aiohttp import web
+from kokoro_onnx import Kokoro
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import (
-    Frame,
-    TranscriptionFrame,
-    TTSSpeakFrame,
-)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.audio.vad_processor import VADProcessor
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.kokoro.tts import KokoroTTSService
 from pipecat.services.whisper.stt import WhisperSTTServiceMLX
 from pipecat.transcriptions.language import Language
@@ -57,10 +57,10 @@ from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_start import VADUserTurnStartStrategy
 from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
-from pipecat.turns.user_turn_processor import UserTurnProcessor
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
+from electron_bridge import Control, ElectronBridge
 from models import ModelError, ModelPaths, ensure_models
 from server import create_app
 
@@ -80,25 +80,9 @@ def emit(event: str, **data) -> None:
     print("VO " + json.dumps({"event": event, **data}), flush=True)
 
 
-class Echo(FrameProcessor):
-    """Phase 2 stand-in for the bridge: speaks back each transcript.
-
-    Each transcript is spoken as it arrives rather than at the end of the
-    user's turn: turn-end frames are system frames, which can overtake the
-    data frame carrying the transcript.
-    """
-
-    async def process_frame(self, frame: Frame, direction: FrameDirection):
-        await super().process_frame(frame, direction)
-        if isinstance(frame, TranscriptionFrame):
-            # Consumed: the TTS service must not see the transcript itself.
-            if frame.text.strip():
-                await self.push_frame(TTSSpeakFrame(frame.text.strip()))
-            return
-        await self.push_frame(frame, direction)
-
-
-def build_worker(connection: SmallWebRTCConnection, paths: ModelPaths, voice: str) -> PipelineWorker:
+def build_worker(
+    connection: SmallWebRTCConnection, paths: ModelPaths, voice: str, control: Control
+) -> PipelineWorker:
     transport = SmallWebRTCTransport(
         webrtc_connection=connection,
         params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
@@ -113,7 +97,8 @@ def build_worker(connection: SmallWebRTCConnection, paths: ModelPaths, voice: st
             model=str(paths.whisper_dir), language=Language.EN, temperature=0.0
         )
     )
-    turns = UserTurnProcessor(
+    bridge = ElectronBridge(
+        control,
         user_turn_strategies=UserTurnStrategies(
             start=[VADUserTurnStartStrategy()],
             stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=TURN_END_SECS)],
@@ -124,7 +109,7 @@ def build_worker(connection: SmallWebRTCConnection, paths: ModelPaths, voice: st
         voices_path=str(paths.kokoro_voices),
         settings=KokoroTTSService.Settings(voice=voice, language=Language.EN),
     )
-    pipeline = Pipeline([transport.input(), vad, stt, turns, Echo(), tts, transport.output()])
+    pipeline = Pipeline([transport.input(), vad, stt, bridge, tts, transport.output()])
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(audio_in_sample_rate=16000, audio_out_sample_rate=24000),
@@ -144,13 +129,36 @@ def build_worker(connection: SmallWebRTCConnection, paths: ModelPaths, voice: st
     return worker
 
 
+_kokoro_models: dict[tuple[str, str], Kokoro] = {}
+
+
+def shared_kokoro(model_path: str, voices_path: str) -> Kokoro:
+    """One Kokoro model for the whole process.
+
+    Pipecat's Kokoro service loads its own model for every WebRTC session, and
+    a fresh model speaks its first sentence about twice as slowly. Sharing one
+    that warm_up() has already used keeps the first reply quick and saves the
+    memory of a second copy during reconnects.
+    """
+    key = (model_path, voices_path)
+    if key not in _kokoro_models:
+        _kokoro_models[key] = Kokoro(model_path, voices_path)
+    return _kokoro_models[key]
+
+
+pipecat_kokoro.Kokoro = shared_kokoro
+
+
 def warm_up(paths: ModelPaths) -> None:
-    """Load Whisper once so the first real utterance doesn't wait for it."""
+    """Load Whisper and Kokoro once, so the first turn doesn't wait for them."""
     import mlx_whisper
 
     mlx_whisper.transcribe(
         np.zeros(16000, dtype=np.float32), path_or_hf_repo=str(paths.whisper_dir), language="en"
     )
+    kokoro = shared_kokoro(str(paths.kokoro_model), str(paths.kokoro_voices))
+    voice = "af_heart" if "af_heart" in kokoro.voices else kokoro.voices.files[0]
+    kokoro.create("Ready.", voice=voice, lang="en-us")
 
 
 def watch_for_exit() -> asyncio.Event:
@@ -230,11 +238,12 @@ async def main() -> int:
     await asyncio.to_thread(warm_up, paths)
 
     sessions: set[asyncio.Task] = set()
+    control = Control(start_epoch=int(time.time() * 1000))
 
     async def run_session(connection: SmallWebRTCConnection) -> None:
         try:
             runner = WorkerRunner(handle_sigint=False)
-            await runner.add_workers(build_worker(connection, paths, voice))
+            await runner.add_workers(build_worker(connection, paths, voice, control))
             await runner.run()
         finally:
             # However the session ended (or failed to start), drop its
@@ -246,7 +255,7 @@ async def main() -> int:
         sessions.add(session)
         session.add_done_callback(sessions.discard)
 
-    app = create_app(secret, allowed_origin, on_connection)
+    app = create_app(secret, allowed_origin, on_connection, control.handle)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port)

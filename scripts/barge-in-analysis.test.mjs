@@ -147,4 +147,66 @@ describe('analyse', () => {
     );
     expect(result.verdict).toBe('fail');
   });
+
+  it('can require the app to be clearly speaking at the barge-in', () => {
+    // The app's level is 0.05 here: enough for the default, not for 0.1.
+    const run = trace({
+      mic: USER,
+      bot: [[4000, 6100]],
+    });
+    expect(analyse(run, 300).verdict).toBe('pass');
+    expect(analyse(run, 300, { speakingLevel: 0.1 }).verdict).toBe(
+      'inconclusive',
+    );
+  });
+});
+
+describe('analyse, speakingLevel', () => {
+  // The app speaks at 0.05 (see trace()).
+  const run = trace({ mic: USER, bot: [[4000, 6100]] });
+
+  it('counts a level equal to speakingLevel as speaking', () => {
+    expect(analyse(run, 300, { speakingLevel: 0.05 }).verdict).toBe('pass');
+  });
+
+  it('only looks at the 300 ms before the user starts', () => {
+    // Loud speech ended 400 ms before the user's first sound: a pause.
+    const paused = trace({ mic: USER, bot: [[4000, 5600]] });
+    const result = analyse(paused, 300, { speakingLevel: 0.02 });
+    expect(result.verdict).toBe('inconclusive');
+    expect(result.why).toContain('not speaking');
+    // Speech that reaches into that window counts.
+    const speaking = trace({ mic: USER, bot: [[4000, 5750]] });
+    expect(analyse(speaking, 300, { speakingLevel: 0.02 }).verdict).not.toBe(
+      'inconclusive',
+    );
+  });
+
+  it('leaves the stop threshold alone: quiet speech still has to stop', () => {
+    // The app is clearly speaking at the barge-in (0.05 >= 0.02), and keeps
+    // speaking after it at a level below speakingLevel but above BOT_LEVEL.
+    const samples = run.samples.map(([t, m, b]) => [
+      t,
+      m,
+      t >= 6000 && t < 9000 ? 0.01 : b,
+    ]);
+    const result = analyse({ samples, events: [] }, 300, {
+      speakingLevel: 0.02,
+    });
+    expect(result.verdict).toBe('fail');
+    expect(result.why).toBe('the app kept speaking');
+  });
+
+  it('defaults to the same level that counts as audible', () => {
+    const quiet = trace({ mic: USER, bot: [] });
+    const samples = quiet.samples.map(([t, m]) => [
+      t,
+      m,
+      t >= 5800 && t < 6050 ? 0.005 : 0,
+    ]);
+    expect(analyse({ samples, events: [] }, 300).verdict).toBe('pass');
+    expect(
+      analyse({ samples, events: [] }, 300, { speakingLevel: 0.0051 }).verdict,
+    ).toBe('inconclusive');
+  });
 });

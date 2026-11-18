@@ -214,3 +214,107 @@ describe('AgentManager', () => {
     expect(manager.get('billing')!.status).toBe('stopped');
   });
 });
+
+describe('AgentManager, permission mode', () => {
+  it('asks for Manual (default) mode explicitly, never Bypass', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+
+    expect(sessions[0].options.permissionMode).toBe('default');
+    expect(sessions[0].options.allowDangerouslySkipPermissions).toBeUndefined();
+    expect(sessions[0].options.canUseTool).toBeTypeOf('function');
+  });
+
+  it('stops an agent whose session still starts in Bypass mode', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    let changes = 0;
+    manager.on('change', () => changes++);
+    manager.start('billing', '/dev/billing', 'task');
+    await tick();
+    expect(sessions[0].prompt).toHaveLength(1);
+
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      permissionMode: 'bypassPermissions',
+    });
+    await tick();
+    await tick();
+
+    const view = manager.get('billing')!;
+    expect(sessions[0].closed).toBe(true);
+    expect(view.status).toBe('error'); // not overwritten by 'stopped'
+    expect(view.error).toContain('Bypass');
+    expect(view.activity.at(-1)!.text).toContain(
+      'Stopped: the agent started in Bypass mode',
+    );
+    expect(changes).toBeGreaterThan(0);
+    expect(manager.isRunning('billing')).toBe(false);
+    // Its prompt queue is closed too: nothing more reaches that session.
+    expect(() => manager.send('billing', 'carry on')).toThrow(
+      'No agent is running',
+    );
+    await tick();
+    expect(sessions[0].prompt).toHaveLength(1);
+  });
+
+  it('names the API key, not Bypass, when a session would do both', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'user',
+      permissionMode: 'bypassPermissions',
+    });
+    await tick();
+
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('billing')!.error).toContain('API key');
+    expect(manager.get('billing')!.error).not.toContain('Bypass');
+  });
+
+  it.each(['default', 'plan', 'dontAsk'])(
+    'lets a session that reports %s mode carry on',
+    async (mode) => {
+      const { queryFn, sessions } = fakeQuery();
+      const manager = new AgentManager(queryFn);
+      manager.start('billing', '/dev/billing', 'task');
+      sessions[0].emit({
+        type: 'system',
+        subtype: 'init',
+        apiKeySource: 'none',
+        permissionMode: mode,
+      });
+      await tick();
+
+      expect(sessions[0].closed).toBe(false);
+      expect(manager.get('billing')!.status).toBe('working');
+    },
+  );
+
+  it('starts a stopped Bypass agent again in Manual mode, in a new session', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      permissionMode: 'bypassPermissions',
+    });
+    await tick();
+
+    expect(manager.start('billing', '/dev/billing', 'try again')).toBe(
+      'started',
+    );
+    expect(sessions).toHaveLength(2);
+    expect(sessions[1].options.permissionMode).toBe('default');
+    expect(manager.get('billing')!.status).toBe('starting');
+    expect(manager.get('billing')!.error).toBeUndefined();
+  });
+});

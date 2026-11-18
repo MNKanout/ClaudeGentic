@@ -2,7 +2,7 @@
 
 It listens on 127.0.0.1 only and serves WebRTC signalling for Pipecat's JS
 client: POST /api/offer (SDP offer in, answer out) and PATCH /api/offer (ICE
-candidates). Every request needs the per-launch secret that Electron main
+candidates), plus the control WebSocket for Electron main at /ws. Every request needs the per-launch secret that Electron main
 generated, as `Authorization: Bearer <secret>`. Electron passes it in the
 environment, never on the command line.
 
@@ -29,6 +29,7 @@ from loguru import logger
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 
 OnConnection = Callable[[SmallWebRTCConnection], Awaitable[None]]
+WebSocketHandler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 MAX_BODY_BYTES = 256 * 1024
 
@@ -204,7 +205,12 @@ async def read_json(request: web.Request) -> dict:
     return body
 
 
-def create_app(secret: str, allowed_origin: str, on_connection: OnConnection) -> web.Application:
+def create_app(
+    secret: str,
+    allowed_origin: str,
+    on_connection: OnConnection,
+    control: WebSocketHandler | None = None,
+) -> web.Application:
     if len(secret) < 32:
         raise ValueError("The secret is too short")
     signalling = Signalling(on_connection)
@@ -212,7 +218,6 @@ def create_app(secret: str, allowed_origin: str, on_connection: OnConnection) ->
         middlewares=[make_guard(secret, allowed_origin)],
         client_max_size=MAX_BODY_BYTES,
     )
-    app["signalling"] = signalling
     app.router.add_post("/api/offer", signalling.offer)
     app.router.add_patch("/api/offer", signalling.ice_candidates)
 
@@ -221,6 +226,9 @@ def create_app(secret: str, allowed_origin: str, on_connection: OnConnection) ->
         return web.Response(status=204)
 
     app.router.add_route("OPTIONS", "/api/offer", preflight)
+    if control is not None:
+        # The control channel to Electron main (see electron_bridge.py).
+        app.router.add_get("/ws", control)
 
     async def on_shutdown(_app: web.Application) -> None:
         await signalling.close()

@@ -1,0 +1,18 @@
+[project]
+name = "voice-orchestrator-voice"
+version = "0.1.0"
+description = "Local voice process for Voice Orchestrator: Pipecat pipeline with Whisper (MLX) and Kokoro"
+requires-python = ">=3.12,<3.13"
+# Pipecat's Whisper module imports faster-whisper even for the MLX service,
+# so the `whisper` extra is needed too; its own models are never downloaded.
+dependencies = ["pipecat-ai[webrtc,mlx-whisper,whisper,kokoro]==1.16.0"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

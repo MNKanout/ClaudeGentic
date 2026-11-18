@@ -1,4 +1,10 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  session,
+  systemPreferences,
+} from 'electron';
 import os from 'node:os';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
@@ -7,10 +13,25 @@ import { AgentManager, type QueryFn } from './main/agentManager';
 import { Orchestrator } from './main/orchestrator';
 import { loadSdk } from './main/sdk';
 import { buildToolServer, createToolHandlers } from './main/tools';
+import { VoiceProcess } from './main/voiceProcess';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
   app.quit();
+}
+
+// Automated tests only: feed a WAV file in as the microphone, so no real mic
+// (and no macOS permission prompt) is involved. Never set in normal use.
+const TEST_AUDIO = process.env.VO_TEST_FAKE_AUDIO;
+const TEST_MODE = Boolean(TEST_AUDIO);
+if (TEST_AUDIO) {
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+  app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+  app.commandLine.appendSwitch('use-file-for-fake-audio-capture', TEST_AUDIO);
+  // The sandboxed audio service cannot read the WAV file otherwise.
+  app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox');
+  if (process.env.VO_TEST_MUTE_OUTPUT)
+    app.commandLine.appendSwitch('mute-audio');
 }
 
 // Phase 4 moves these into a config file.
@@ -21,6 +42,7 @@ const MAX_TRANSCRIPT = 200;
 let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
+let voice: VoiceProcess | undefined;
 const transcript: TranscriptEntry[] = [];
 
 function state(): AppState {
@@ -28,6 +50,7 @@ function state(): AppState {
     agents: manager?.list() ?? [],
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
+    voice: voice?.state ?? { status: 'stopped' },
   };
 }
 
@@ -71,12 +94,60 @@ const coreReady = startCore().catch((err: unknown) => {
 });
 
 ipcMain.handle('get-state', () => state());
+ipcMain.handle('voice-connect-info', () => voice?.connectInfo());
+ipcMain.on('test-mode', (event) => {
+  event.returnValue = TEST_MODE;
+});
 ipcMain.on('send', async (_event, text: unknown) => {
   if (typeof text !== 'string' || !text.trim()) return;
   addTranscript('you', text.trim());
   await coreReady;
   orchestrator?.send(text.trim());
 });
+
+// The renderer's origin: the Vite dev server, or file:// (origin "null").
+function appOrigin(): string {
+  return MAIN_WINDOW_VITE_DEV_SERVER_URL
+    ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
+    : 'null';
+}
+
+function isAppUrl(url: string): boolean {
+  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
+    try {
+      return new URL(url).origin === appOrigin();
+    } catch {
+      return false;
+    }
+  }
+  return url.startsWith('file://');
+}
+
+// The only permission the app grants: the microphone, to its own page.
+function allowMicrophoneOnly(): void {
+  session.defaultSession.setPermissionRequestHandler(
+    (_contents, permission, callback, details) => {
+      const audioOnly =
+        permission === 'media' &&
+        'mediaTypes' in details &&
+        (details.mediaTypes ?? []).every((type) => type === 'audio');
+      callback(audioOnly && isAppUrl(details.requestingUrl));
+    },
+  );
+  session.defaultSession.setPermissionCheckHandler(
+    (_contents, permission, requestingOrigin) =>
+      permission === 'media' && isAppUrl(requestingOrigin),
+  );
+}
+
+function startVoice(): void {
+  voice = new VoiceProcess({
+    voiceDir: path.join(app.getAppPath(), 'voice'),
+    allowedOrigin: appOrigin(),
+  });
+  voice.on('state', broadcast);
+  voice.start();
+}
 
 const createWindow = () => {
   mainWindow = new BrowserWindow({
@@ -85,6 +156,8 @@ const createWindow = () => {
     title: 'Voice Orchestrator',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      // Tests sample audio levels on a 10 ms timer, even in the background.
+      backgroundThrottling: !TEST_MODE,
     },
   });
 
@@ -101,6 +174,12 @@ const createWindow = () => {
 };
 
 app.whenReady().then(() => {
+  allowMicrophoneOnly();
+  // Shows the macOS microphone prompt on first use. Tests use a fake mic.
+  if (!TEST_MODE && process.platform === 'darwin') {
+    void systemPreferences.askForMediaAccess('microphone');
+  }
+  startVoice();
   createWindow();
 
   // On OS X it's common to re-create a window in the app when the
@@ -112,10 +191,17 @@ app.whenReady().then(() => {
   });
 });
 
-// Stop every Claude session on quit, so no agent keeps working on its own.
-app.on('before-quit', () => {
+// Stop every Claude session on quit, so no agent keeps working on its own,
+// and wait for the voice process to exit so no Python process is left behind.
+let voiceStopped = false;
+app.on('before-quit', (event) => {
   orchestrator?.close();
   manager?.closeAll();
+  if (voice?.running && !voiceStopped) {
+    event.preventDefault();
+    voiceStopped = true;
+    void voice.stop().finally(() => app.quit());
+  }
 });
 
 // Quit when all windows are closed, except on macOS. There, it's common

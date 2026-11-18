@@ -1,0 +1,182 @@
+// Connects the window to the local voice process with Pipecat's official JS
+// client over WebRTC: the microphone goes out, the app's speech comes back and
+// plays through an <audio> element (the path Chromium's echo canceller uses
+// as its reference).
+import { PipecatClient } from '@pipecat-ai/client-js';
+import { SmallWebRTCTransport } from '@pipecat-ai/small-webrtc-transport';
+import type { VoiceConnectInfo } from '../shared/types';
+import { LocalMediaManager } from './localMedia';
+
+type TransportOptions = NonNullable<
+  ConstructorParameters<typeof SmallWebRTCTransport>[0]
+>;
+
+export type MicStatus =
+  | 'off'
+  | 'connecting'
+  | 'listening'
+  | 'hearing-you'
+  | 'speaking'
+  | 'error';
+
+export type VoiceClientEvents = {
+  onStatus(status: MicStatus, detail?: string): void;
+};
+
+export class VoiceClient {
+  private client?: PipecatClient;
+  private player = new Audio();
+  private muted = false;
+  private trace?: VoiceTrace;
+
+  constructor(
+    private events: VoiceClientEvents,
+    testMode = false,
+  ) {
+    this.player.autoplay = true;
+    if (testMode) this.trace = new VoiceTrace();
+  }
+
+  async connect(info: VoiceConnectInfo): Promise<void> {
+    await this.disconnect();
+    const media = new LocalMediaManager();
+    const transport = new SmallWebRTCTransport({
+      iceServers: [], // local only: no STUN or TURN servers
+      // The transport is typed against a media manager class it does not
+      // export; ours implements the same calls.
+      mediaManager: media as unknown as TransportOptions['mediaManager'],
+    });
+    const client = new PipecatClient({
+      transport,
+      enableMic: !this.muted,
+      enableCam: false,
+      callbacks: {
+        onTrackStarted: (track) => {
+          if (track.kind !== 'audio' || track === media.tracks().local.audio)
+            return;
+          this.player.srcObject = new MediaStream([track]);
+          this.trace?.watchBot(track);
+        },
+        // The voice process interrupts its speech whenever it hears the
+        // user, but audio already on its way here (jitter buffer, network)
+        // would keep playing for a few hundred ms. Silence it at once; the
+        // next reply unmutes.
+        onUserStartedSpeaking: () => {
+          this.player.muted = true;
+          this.trace?.event('player-muted');
+          this.trace?.event('user-started');
+          this.events.onStatus('hearing-you');
+        },
+        onUserStoppedSpeaking: () => this.events.onStatus('listening'),
+        onBotStartedSpeaking: () => {
+          this.player.muted = false;
+          this.trace?.event('bot-started');
+          this.events.onStatus('speaking');
+        },
+        onBotStoppedSpeaking: () => {
+          this.trace?.event('bot-stopped');
+          this.events.onStatus('listening');
+        },
+        onDisconnected: () => {
+          if (this.client === client) this.events.onStatus('off');
+        },
+        onError: (message) =>
+          this.events.onStatus('error', JSON.stringify(message.data)),
+      },
+    });
+    this.client = client;
+    this.trace?.watchTransport(transport);
+    this.events.onStatus('connecting');
+    try {
+      await client.connect({
+        webrtcRequestParams: {
+          endpoint: `${info.url}/api/offer`,
+          headers: new Headers({ Authorization: `Bearer ${info.secret}` }),
+        },
+      });
+    } catch (err) {
+      if (this.client === client) {
+        this.events.onStatus(
+          'error',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      return;
+    }
+    const mic = media.tracks().local.audio;
+    if (mic) this.trace?.watchMic(mic);
+    this.events.onStatus('listening');
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.client?.enableMic(!muted);
+  }
+
+  async disconnect(): Promise<void> {
+    const client = this.client;
+    this.client = undefined;
+    this.player.srcObject = null;
+    if (client) await client.disconnect().catch(() => {});
+  }
+}
+
+// Test mode only: samples the microphone and the app's speech every 10 ms on
+// one clock, so an automated test can measure how fast speech stops when the
+// user talks over it. Read over CDP as window.voiceTrace.
+class VoiceTrace {
+  private context = new AudioContext();
+  private mic?: AnalyserNode;
+  private bot?: AnalyserNode;
+  private data = {
+    samples: [] as [number, number, number][],
+    events: [] as [number, string][],
+  };
+
+  constructor() {
+    (window as unknown as { voiceTrace: unknown }).voiceTrace = this.data;
+    setInterval(() => this.sample(), 10);
+  }
+
+  watchMic(track: MediaStreamTrack): void {
+    this.mic = this.analyser(track);
+  }
+
+  watchBot(track: MediaStreamTrack): void {
+    this.bot = this.analyser(track);
+  }
+
+  // Lets a test read WebRTC stats (for example the jitter buffer delay).
+  watchTransport(transport: unknown): void {
+    (window as unknown as { voiceTransport: unknown }).voiceTransport =
+      transport;
+  }
+
+  event(name: string): void {
+    this.data.events.push([performance.now(), name]);
+  }
+
+  private analyser(track: MediaStreamTrack): AnalyserNode {
+    void this.context.resume();
+    const node = this.context.createAnalyser();
+    node.fftSize = 512;
+    this.context
+      .createMediaStreamSource(new MediaStream([track]))
+      .connect(node);
+    return node;
+  }
+
+  private sample(): void {
+    if (!this.mic && !this.bot) return;
+    this.data.samples.push([performance.now(), rms(this.mic), rms(this.bot)]);
+  }
+}
+
+function rms(node?: AnalyserNode): number {
+  if (!node) return 0;
+  const buffer = new Float32Array(node.fftSize);
+  node.getFloatTimeDomainData(buffer);
+  let sum = 0;
+  for (const value of buffer) sum += value * value;
+  return Math.round(Math.sqrt(sum / buffer.length) * 10000) / 10000;
+}

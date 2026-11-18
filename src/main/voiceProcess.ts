@@ -1,0 +1,176 @@
+// Starts the Python voice process (voice/bot.py) with `uv run` and follows
+// the one-line JSON events it prints on stdout ("VO {...}"). The process
+// listens on 127.0.0.1 only and checks a per-launch secret, which is passed in
+// its environment (never on the command line) and handed to the renderer.
+import { type ChildProcess, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import type { VoiceState } from '../shared/types';
+import { cleanEnv } from './sdk';
+
+export type SpawnFn = typeof spawn;
+
+export type VoiceProcessOptions = {
+  voiceDir: string;
+  // The renderer's origin, the only one allowed to call the voice process.
+  allowedOrigin: string;
+  kokoroVoice?: string;
+  spawnFn?: SpawnFn;
+  locateUv?: () => string | undefined;
+};
+
+const STOP_GRACE_MS = 3000;
+
+// Apps started from Finder get a minimal PATH, so look in the usual places.
+export function findUv(
+  exists: (p: string) => boolean = existsSync,
+  envPath = process.env.PATH ?? '',
+): string | undefined {
+  const candidates = [
+    path.join(os.homedir(), '.local', 'bin', 'uv'),
+    '/opt/homebrew/bin/uv',
+    '/usr/local/bin/uv',
+    ...envPath
+      .split(path.delimiter)
+      .filter(Boolean)
+      .map((dir) => path.join(dir, 'uv')),
+  ];
+  return candidates.find(exists);
+}
+
+// The environment for the voice process: the app's own, minus Anthropic and
+// Claude variables (it never needs them), plus the launch settings.
+export function voiceEnv(
+  secret: string,
+  allowedOrigin: string,
+  kokoroVoice?: string,
+  source: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  return {
+    ...cleanEnv(source),
+    VO_SECRET: secret,
+    VO_ALLOWED_ORIGIN: allowedOrigin,
+    VO_PORT: '0',
+    ...(kokoroVoice ? { VO_KOKORO_VOICE: kokoroVoice } : {}),
+  };
+}
+
+export class VoiceProcess extends EventEmitter {
+  readonly secret = randomBytes(32).toString('hex');
+  private child?: ChildProcess;
+  private stopping = false;
+  private _state: VoiceState = { status: 'stopped' };
+
+  constructor(private opts: VoiceProcessOptions) {
+    super();
+  }
+
+  get state(): VoiceState {
+    return this._state;
+  }
+
+  get running(): boolean {
+    return this.child !== undefined;
+  }
+
+  // Where the renderer connects, once the process is ready.
+  connectInfo(): { url: string; secret: string } | undefined {
+    if (this._state.status !== 'ready' || !this._state.port) return undefined;
+    return { url: `http://127.0.0.1:${this._state.port}`, secret: this.secret };
+  }
+
+  start(): void {
+    if (this.child) return;
+    this.stopping = false;
+    const uv = (this.opts.locateUv ?? findUv)();
+    if (!uv) {
+      this.setState({
+        status: 'error',
+        text: 'uv was not found. Install it (see the README), then restart the app.',
+      });
+      return;
+    }
+    this.setState({ status: 'starting', text: 'Starting the voice process…' });
+    const spawnFn = this.opts.spawnFn ?? spawn;
+    const child = spawnFn(uv, ['run', '--frozen', 'python', 'bot.py'], {
+      cwd: this.opts.voiceDir,
+      env: voiceEnv(
+        this.secret,
+        this.opts.allowedOrigin,
+        this.opts.kokoroVoice,
+      ),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.child = child;
+
+    createInterface({ input: child.stdout! }).on('line', (line) =>
+      this.handleLine(line),
+    );
+    createInterface({ input: child.stderr! }).on('line', (line) =>
+      console.log(`[voice] ${line}`),
+    );
+    child.on('error', (err) => {
+      this.setState({
+        status: 'error',
+        text: `The voice process could not start: ${err.message}`,
+      });
+    });
+    child.on('exit', (code, signal) => {
+      if (this.child === child) this.child = undefined;
+      if (this.stopping) {
+        this.setState({ status: 'stopped' });
+      } else if (this._state.status !== 'error') {
+        this.setState({
+          status: 'error',
+          text: `The voice process stopped unexpectedly (${signal ?? `exit code ${code}`}).`,
+        });
+      }
+    });
+  }
+
+  // Ask the process to exit (stdin closes and SIGTERM), then force it.
+  stop(): Promise<void> {
+    const child = this.child;
+    if (!child) return Promise.resolve();
+    this.stopping = true;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => child.kill('SIGKILL'), STOP_GRACE_MS);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.stdin?.end();
+      child.kill('SIGTERM');
+    });
+  }
+
+  private handleLine(line: string): void {
+    if (!line.startsWith('VO ')) {
+      console.log(`[voice] ${line}`);
+      return;
+    }
+    let message: { event?: unknown; text?: unknown; port?: unknown };
+    try {
+      message = JSON.parse(line.slice(3));
+    } catch {
+      return;
+    }
+    const text = typeof message.text === 'string' ? message.text : undefined;
+    if (message.event === 'status') {
+      this.setState({ status: 'starting', text });
+    } else if (message.event === 'ready' && typeof message.port === 'number') {
+      this.setState({ status: 'ready', port: message.port });
+    } else if (message.event === 'error') {
+      this.setState({ status: 'error', text });
+    }
+  }
+
+  private setState(state: VoiceState): void {
+    this._state = state;
+    this.emit('state', state);
+  }
+}

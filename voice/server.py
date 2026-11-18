@@ -49,8 +49,10 @@ async def add_loopback_candidate_only(self, remote_candidate):
     The window also offers LAN addresses and mDNS names; mDNS names would make
     aioice open a UDP socket on every interface to resolve them. The window
     still reaches us on loopback, directly or as a peer-reflexive candidate.
+    End-of-candidates is ignored too: arriving before any loopback candidate,
+    it would end ICE before it started and leave a dead session behind.
     """
-    if remote_candidate is not None and remote_candidate.host != "127.0.0.1":
+    if remote_candidate is None or remote_candidate.host != "127.0.0.1":
         return
     await _add_remote_candidate(self, remote_candidate)
 

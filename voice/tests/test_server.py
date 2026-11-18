@@ -588,7 +588,7 @@ def test_only_loopback_remote_candidates_reach_aioice(monkeypatch):
         await server.add_loopback_candidate_only(None, None)
 
     asyncio.run(main())
-    assert [c.host if c else None for c in added] == ["127.0.0.1", None]
+    assert [c.host if c else None for c in added] == ["127.0.0.1"]  # end marker dropped too
 
 
 def test_offers_are_negotiated_one_at_a_time(fake_connections, monkeypatch):

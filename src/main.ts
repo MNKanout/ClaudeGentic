@@ -22,8 +22,11 @@ if (started) {
 }
 
 // WebRTC media to the voice process stays on 127.0.0.1 (it offers only a
-// loopback candidate), so let the window use loopback candidates too.
+// loopback candidate), so let the window use loopback candidates too. Hiding
+// local addresses behind mDNS names is pointless here and would make Chromium
+// listen on UDP 5353 on every network interface.
 app.commandLine.appendSwitch('allow-loopback-in-peer-connection');
+const disabledFeatures = ['WebRtcHideLocalIpsWithMdns'];
 
 // Automated tests only: feed a WAV file in as the microphone, so no real mic
 // (and no macOS permission prompt) is involved. Never set in normal use.
@@ -34,10 +37,12 @@ if (TEST_AUDIO) {
   app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
   app.commandLine.appendSwitch('use-file-for-fake-audio-capture', TEST_AUDIO);
   // The sandboxed audio service cannot read the WAV file otherwise.
-  app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox');
+  disabledFeatures.push('AudioServiceSandbox');
   if (process.env.VO_TEST_MUTE_OUTPUT)
     app.commandLine.appendSwitch('mute-audio');
 }
+// One switch: a second disable-features would replace the first.
+app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 
 // Phase 4 moves these into a config file.
 const PROJECTS_ROOT = path.join(os.homedir(), 'dev');

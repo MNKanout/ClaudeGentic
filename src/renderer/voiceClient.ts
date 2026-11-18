@@ -124,6 +124,7 @@ export class VoiceClient {
       }
       return;
     }
+    if (this.client !== client) return; // replaced while connecting
     const mic = media.tracks().local.audio;
     if (mic) this.trace?.watchMic(mic);
     this.events.onStatus('listening');

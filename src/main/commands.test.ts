@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentView, Mode } from '../shared/types';
 import { AgentManager } from './agentManager';
-import { BIND_MS, Commands } from './commands';
+import { BIND_MS, Commands, ECHO_MS } from './commands';
 import { LINES } from './permissions';
 import { fakeQuery, tick } from './testing';
 
@@ -711,5 +711,193 @@ describe('Commands, round 3: prompts cut off or never played', () => {
     } as never);
     commands.handle('deny billing', { overlap: false });
     expect(calls.map(([, prompt]) => prompt)).toEqual([true, false]);
+  });
+});
+
+// --- Test engineer, round 3 ---------------------------------------------------
+
+describe('Commands, round 3: prompts the user may not have heard', () => {
+  // These check outcomes (what is allowed), not which line the app says
+  // when it can't take a spoken answer: the card, or asking again in full.
+
+  it('after voiceLost, a new prompt answers by voice; the old one not, but typed it does', async () => {
+    const { commands, speech, manager, ask } = setup();
+    const old = ask('billing', 'npm install'); // may not have played
+    commands.voiceLost();
+    const fresh = ask('billing', 'git push'); // played after the reconnect
+    speech.epoch = 11;
+    // A bare yes binds to the new prompt.
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect((await fresh)?.behavior).toBe('allow');
+    // A spoken "allow billing" does not take the old one.
+    speech.epoch = 12;
+    commands.handle('allow billing', { epoch: 12, overlap: false });
+    expect(manager.get('billing')!.approvals.map((a) => a.full)).toEqual([
+      'npm install',
+    ]);
+    // Typed, the user sees the card: it goes through.
+    commands.handle('allow billing', { overlap: false });
+    expect((await old)?.behavior).toBe('allow');
+  });
+
+  it('after voiceLost, a bare yes in the next turn answers nothing', () => {
+    const { commands, manager, ask } = setup();
+    void ask('billing');
+    commands.voiceLost();
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('voiceLost with nothing waiting changes nothing else', () => {
+    const { commands, manager, speech } = setup();
+    manager.start('billing', '/dev/billing', 'task');
+    commands.voiceLost();
+    commands.voiceLost();
+    expect(
+      commands.handle('switch billing to auto', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect(manager.get('billing')!.mode).toBe('auto');
+    expect(speech.said.at(-1)).toBe(LINES.modeSet('billing', 'auto'));
+  });
+
+  it('a request announced while the voice was offline is not allowed by the next spoken "allow"', () => {
+    const { commands, speech, manager, ask } = setup();
+    speech.connected = false;
+    void ask('billing', 'rm -rf build');
+    speech.connected = true;
+    speech.epoch = 50;
+    commands.handle('allow billing', { epoch: 50, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a typed "allow billing" takes the request announced last, even mid-turn (the card shows it)', async () => {
+    const { commands, speech, ask } = setup();
+    void ask('billing', 'npm install');
+    speech.epoch = 11;
+    const latest = ask('billing', 'git push');
+    commands.handle('allow billing', { overlap: false });
+    expect((await latest)?.behavior).toBe('allow');
+  });
+
+  it('asking again moves the turn a request counts as heard from', async () => {
+    const { commands, speech, manager, ask } = setup();
+    speech.epoch = 11;
+    const decision = ask('billing'); // announced during turn 11
+    speech.epoch = 12;
+    commands.handle('allow billing', { epoch: 12, overlap: true });
+    // Refused and asked again during turn 12.
+    expect(speech.said.slice(-2)).toEqual([
+      LINES.overlap,
+      'billing wants to run npm. Answer yes or no for billing.',
+    ]);
+    // It now counts as heard from turn 12: only a later turn can allow it
+    // by name (a turn-12 transcript can't)...
+    commands.handle('allow billing', { epoch: 12, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+    // ...and turn 13 can.
+    speech.epoch = 13;
+    commands.handle('allow billing', { epoch: 13, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+});
+
+describe("Commands, round 3: the app's own words coming back", () => {
+  it('counts only how a line ended, word for word', async () => {
+    const { commands, speech, ask } = setup();
+    const decision = ask('billing');
+    // "allow billing" is in the middle, not at the end: not echo.
+    commands.spokeOther('Allow billing, or deny it: your call.');
+    // A longer word that ends the same is not the same words.
+    commands.spokeOther('I would disallow billing.');
+    speech.epoch = 11;
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('a different project than the one the app named is not echo', async () => {
+    const { commands, speech, ask } = setup();
+    void ask('billing');
+    const sandbox = ask('vo-sandbox', 'git push');
+    commands.spokeOther('Say allow billing.');
+    speech.epoch = 11;
+    commands.handle('Allow VO sandbox.', { epoch: 11, overlap: false });
+    expect((await sandbox)?.behavior).toBe('allow');
+  });
+
+  it('matches across case, punctuation and "please"', () => {
+    const { commands, speech, manager, ask } = setup();
+    void ask('vo-sandbox');
+    commands.spokeOther('Just say: "Allow vo-sandbox, please!"');
+    speech.epoch = 11;
+    commands.handle('allow VO sandbox', { epoch: 11, overlap: false });
+    expect(speech.said).toContain(LINES.overlap);
+    expect(waiting(manager.get('vo-sandbox'))).toBe(1);
+  });
+
+  it('the window is ECHO_MS from when the line was sent', async () => {
+    const { commands, speech, manager, ask, later } = setup();
+    const decision = ask('billing');
+    commands.spokeOther('Say allow billing.');
+    later(ECHO_MS - 1);
+    speech.epoch = 11;
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1); // still echo
+    // Asking again said new words; let them all age past the window.
+    later(ECHO_MS);
+    speech.epoch = 12;
+    commands.handle('allow billing', { epoch: 12, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it("the app's own lines count too, and a later line doesn't hide an earlier one", () => {
+    const { commands, speech, manager, ask } = setup();
+    void ask('billing');
+    commands.spokeOther('To approve, say allow billing.');
+    // Something else said after it, within the window.
+    commands.spokeOther('Anything else?');
+    speech.epoch = 11;
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a loosening mode command that echoes is refused even for everything', () => {
+    const { commands, manager } = setup();
+    manager.start('billing', '/dev/billing', 'task');
+    commands.spokeOther('You can set everything to accept edits.');
+    commands.handle('set everything to accept edits', {
+      epoch: 11,
+      overlap: false,
+    });
+    expect(manager.getGlobalMode()).toBe('manual');
+  });
+
+  it('a named deny that echoes still denies (saying no is always safe)', async () => {
+    const { commands, speech, ask } = setup();
+    const decision = ask('billing');
+    commands.spokeOther('If not, just say deny billing.');
+    speech.epoch = 11;
+    commands.handle('deny billing', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('deny');
+  });
+
+  it('an empty or punctuation-only turn is never echo, and is left to the orchestrator', () => {
+    const { commands } = setup();
+    commands.spokeOther('...');
+    expect(commands.handle('...', { epoch: 11, overlap: false })).toBe(false);
+  });
+
+  // A project named like an answer plus another agent's name: the prompt's
+  // risky-ending check reads its tail with no agents, so "for allow billing"
+  // passes. Only the echo check stands between the app's own words and an
+  // allow for billing (see the permissions test for the prompt itself).
+  it('the prompt for a project "allow-billing" does not allow billing when it comes back', () => {
+    const { commands, speech, manager, ask } = setup();
+    void ask('billing', 'git push');
+    void ask('allow-billing', 'npm install');
+    // "...Answer yes or no for allow billing." comes back as its last words.
+    commands.spokeOther('Answer yes or no for allow billing.');
+    speech.epoch = 11;
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
   });
 });

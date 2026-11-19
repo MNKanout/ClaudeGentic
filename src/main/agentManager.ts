@@ -618,7 +618,12 @@ export function fullInput(
     toolName === 'Bash' && typeof input.command === 'string'
       ? input.command
       : JSON.stringify(input, null, 2);
-  return headAndTail(visible(text));
+  // Blank lines can't push the end of a command out of the box.
+  const squeezed = text.replace(
+    /\n(\s*\n){2,}/g,
+    (gap) => `\n⟨${gap.split('\n').length - 2} blank lines⟩\n`,
+  );
+  return headAndTail(visible(squeezed));
 }
 
 export function inputExtras(

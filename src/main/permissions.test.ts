@@ -643,3 +643,338 @@ describe('round 3: settings files and paths', () => {
     expect(visible(`a${String.fromCodePoint(0xe0041)}b`)).toBe('a⟨U+E0041⟩b');
   });
 });
+
+// --- Test engineer, round 3 ---------------------------------------------------
+
+describe('project names, round 3: ambiguity', () => {
+  const agents = ['web', 'web-project'];
+
+  it('a name said plainly still matches, with and without the extra words', () => {
+    expect(parseAnswer('allow web project', ['web-project'])?.project).toBe(
+      'web-project',
+    );
+    expect(parseAnswer('deny the web agent', agents)?.project).toBe('web');
+    expect(parseAnswer('allow web', agents)?.project).toBe('web');
+    // Typed with its hyphen, it reads the same as "web project": ambiguous
+    // too, so the card is the way (never a guess).
+    expect(parseAnswer('allow web-project', agents)).toBeUndefined();
+  });
+
+  it('two agents with the same spoken name are never guessed between', () => {
+    expect(parseAnswer('allow vo sandbox', ['vo-sandbox', 'vo_sandbox'])).toBe(
+      undefined,
+    );
+    expect(
+      parseModeCommand('switch vo sandbox to auto', ['vo-sandbox', 'VoSandbox'])
+        ?.target,
+    ).toBe(undefined);
+  });
+
+  it('"the" before a name that itself starts with "the" is ambiguous, not a guess', () => {
+    expect(
+      parseAnswer('allow the billing', ['the-billing', 'billing'])?.project,
+    ).toBe(undefined);
+  });
+
+  // BUG (round 3, important): matchProject compares only the name as said
+  // and the name with every extra word stripped, never the forms in
+  // between. With agents "web" and "web-project", "the web project" strips
+  // to "web" (the full form "the web project" names nobody), so it means
+  // "web", although "web project" names the other agent. Round 2 fixed
+  // only the form without "the". Fix: try each way of stripping ("the",
+  // "back", "agent"/"project", alone and together) and treat it as
+  // ambiguous unless every form that names an agent names the same one.
+  it('"allow the web project" never answers for the agent "web"', () => {
+    expect(parseAnswer('allow the web project', agents)?.project).not.toBe(
+      'web',
+    );
+  });
+
+  it('"switch web project back to auto" never loosens the agent "web"', () => {
+    expect(
+      parseModeCommand('switch web project back to auto', agents)?.target,
+    ).not.toBe('web');
+  });
+
+  // The same gap, the harmless way round (low): with only "web-project"
+  // running, "allow the web project" names nobody, since "web project" (the
+  // name with only "the" taken off) is never tried. It goes to the
+  // orchestrator instead.
+  it('"allow the web project" finds the agent "web-project"', () => {
+    expect(parseAnswer('allow the web project', ['web-project'])?.project).toBe(
+      'web-project',
+    );
+  });
+
+  it('"switch the web project to auto" never loosens the agent "web"', () => {
+    expect(
+      parseModeCommand('switch the web project to auto', agents)?.target,
+    ).not.toBe('web');
+  });
+});
+
+describe('approval prompts, round 3', () => {
+  // Every way the user could catch only the end of the prompt.
+  const tails = (text: string) => {
+    const words = normalise(text).split(' ');
+    return words.map((_, i) => words.slice(i).join(' '));
+  };
+
+  it('no tail of a prompt is an answer, for ordinary and answer-like names', () => {
+    for (const project of ['billing', 'vo-sandbox', 'allow', 'no', 'yes-no'])
+      for (const tail of tails(approvalPrompt(project, 'run npm')))
+        expect(parseAnswer(tail, [project])).toBeUndefined();
+  });
+
+  // BUG (round 3, low): the risky-ending check reads the prompt's tails
+  // with no agents, so a named answer ending is missed: a project called
+  // "deny-billing" ends its prompt in "deny billing", which denies the
+  // agent "billing" (a deny goes through even from an overlapping turn, so
+  // the app's own voice coming back can do it; "allow-billing" likewise
+  // ends in "allow billing", caught only by the echo check). The "the X
+  // project" form does not help ("deny billing project" also names
+  // billing). Fix: end every prompt in words no answer can end with (for
+  // example "...for deny billing, yes or no?" is no good either, since
+  // "no" is an answer): check the tails against the live agent list and
+  // move the name forward when one parses.
+  it('a prompt never ends in a named answer for another agent', () => {
+    const agents = ['deny-billing', 'billing'];
+    for (const tail of tails(approvalPrompt('deny-billing', 'run npm')))
+      expect(parseAnswer(tail, agents)).toBeUndefined();
+  });
+
+  it('every other line ends in no answer, whatever the project is called', () => {
+    const agents = ['billing', 'allow', 'deny-billing'];
+    for (const project of agents) {
+      const lines = [
+        LINES.allowed(project, 'run npm'),
+        LINES.denied(project, 'run npm'),
+        LINES.nothingWaiting(project),
+        LINES.modeSet(project, 'auto'),
+        LINES.globalSet('auto'),
+        LINES.whichAgent,
+        LINES.overlap,
+        LINES.noBypass,
+        LINES.unknownAgent,
+      ];
+      for (const line of lines)
+        for (const tail of tails(line)) {
+          expect(parseAnswer(tail, agents)).toBeUndefined();
+          expect(parseModeCommand(tail, agents)).toBeUndefined();
+        }
+    }
+  });
+});
+
+describe('visible and headAndTail, round 3', () => {
+  it('keeps tabs and newlines, and shows every other control character', () => {
+    expect(visible('a\tb\nc')).toBe('a\tb\nc');
+    expect(visible('a\rb')).toBe('a⟨U+000D⟩b');
+    expect(visible('\u001b[2Jx')).toBe('⟨U+001B⟩[2Jx');
+    expect(visible('\u0000')).toBe('⟨U+0000⟩');
+    expect(visible('\u0085')).toBe('⟨U+0085⟩');
+    expect(visible('  ')).toBe('⟨U+2028⟩⟨U+2029⟩');
+    expect(visible('⁦x⁩')).toBe('⟨U+2066⟩x⟨U+2069⟩');
+    expect(visible('﻿­‍')).toBe('⟨U+FEFF⟩⟨U+00AD⟩⟨U+200D⟩');
+  });
+
+  it('leaves ordinary text alone, including accents, emoji and other scripts', () => {
+    const text = 'café 😀 مرحبا 日本 ~/.zshrc "$HOME" é';
+    expect(visible(text)).toBe(text);
+  });
+
+  // BUG (round 3, low): the pattern has no `u` flag, so characters outside
+  // the Basic Multilingual Plane are never matched. Unicode tag characters
+  // (U+E0000-U+E007F, invisible, used to smuggle hidden text) and the
+  // variation selectors U+E0100-U+E01EF pass to the card unseen. They
+  // hide only themselves (the shell sees them as part of a word), so this
+  // is cosmetic. Fix: add the `u` flag and those two ranges.
+  it('shows Unicode tag characters too', () => {
+    const tag = String.fromCodePoint(0xe0041);
+    expect(visible(`ls${tag}`)).not.toContain(tag);
+  });
+
+  it('cuts only text longer than the limit, keeping both ends', async () => {
+    const { headAndTail } = await import('./permissions');
+    const at = 'a'.repeat(5000);
+    expect(headAndTail(at)).toBe(at);
+    const over = `${'h'.repeat(3000)}x${'t'.repeat(2000)}`;
+    expect(headAndTail(over)).toBe(
+      `${'h'.repeat(3000)}\n… 1 characters not shown …\n${'t'.repeat(2000)}`,
+    );
+    const small = headAndTail(`${'a'.repeat(300)}${'b'.repeat(300)}`, 500);
+    expect(small.startsWith('a'.repeat(300) + '\n… 100 characters')).toBe(true);
+    expect(small.endsWith('\n' + 'b'.repeat(200))).toBe(true);
+  });
+});
+
+describe('the protected folder guard, round 3: the way the OS resolves paths', () => {
+  async function tree() {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { osRealPath } = await import('./permissions');
+    const home = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'vo-r3-guard-')),
+    );
+    const dir = path.join(home, '.voice-orchestrator');
+    const project = path.join(home, 'dev', 'billing');
+    fs.mkdirSync(dir);
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config.json'), '{}');
+    fs.mkdirSync(path.join(home, 'elsewhere'));
+    fs.symlinkSync(path.join(home, 'elsewhere'), path.join(project, 'link'));
+    const writes = (file: string) =>
+      touchesDir({ file_path: file }, dir, project, home);
+    return { fs, path, home, dir, project, writes, osRealPath };
+  }
+
+  it('".." after a symlink, with a trailing slash or doubled slashes', async () => {
+    const { writes } = await tree();
+    expect(writes('link/../.voice-orchestrator/')).toBe(true);
+    expect(writes('link//..//.voice-orchestrator//config.json')).toBe(true);
+    expect(writes('./link/./../.voice-orchestrator/config.json')).toBe(true);
+  });
+
+  it('".." after a symlink, for a file that does not exist yet', async () => {
+    const { writes } = await tree();
+    expect(writes('link/../.voice-orchestrator/new.json')).toBe(true);
+    expect(writes('link/../.voice-orchestrator/new/deeper/x.json')).toBe(true);
+  });
+
+  // A tool that makes the missing folders first (mkdir -p) would create
+  // "nonexist" inside the symlink's target, and "../.." then climbs from
+  // there: the guard must land where the OS would.
+  it('a folder that does not exist yet between the symlink and ".."', async () => {
+    const { writes } = await tree();
+    expect(writes('link/nonexist/../../.voice-orchestrator/config.json')).toBe(
+      true,
+    );
+  });
+
+  it('".." through a symlink chain and a symlink given with ~', async () => {
+    const { fs, path, home, project, writes } = await tree();
+    fs.mkdirSync(path.join(home, 'a', 'b'), { recursive: true });
+    fs.symlinkSync(path.join(home, 'a', 'b'), path.join(home, 'hop'));
+    fs.symlinkSync(path.join(home, 'hop'), path.join(project, 'deep'));
+    // deep -> hop -> a/b; "../.." from a/b is home.
+    expect(writes('deep/../../.voice-orchestrator/config.json')).toBe(true);
+  });
+
+  // Fixed here (round 3, one line): osRealPath expanded "~" with path.join,
+  // which resolves ".." by text before the OS walk, so a path given with ~
+  // got the very check the function exists to avoid. A tool that expands ~
+  // without normalising would reach the config file.
+  it('a path given with ~ is not normalised before the OS walk either', async () => {
+    const { home, project, osRealPath, writes } = await tree();
+    const file = '~/dev/billing/link/../.voice-orchestrator/config.json';
+    expect(osRealPath(file, project, home)).toBe(
+      `${home}/.voice-orchestrator/config.json`.toLowerCase(),
+    );
+    expect(writes(file)).toBe(true);
+    expect(osRealPath('~', project, home)).toBe(home.toLowerCase());
+  });
+
+  it('".." after a symlink that lands elsewhere is not the folder', async () => {
+    const { writes } = await tree();
+    expect(writes('link/../dev/billing/notes.md')).toBe(false);
+    expect(writes('link/../elsewhere/.voice-orchestrator/config.json')).toBe(
+      false,
+    );
+  });
+
+  it('a symlink to a file, then "..": the OS refuses it, and the guard answers', async () => {
+    const { fs, path, project, osRealPath, writes } = await tree();
+    fs.writeFileSync(path.join(project, 'file.txt'), 'x');
+    fs.symlinkSync(path.join(project, 'file.txt'), path.join(project, 'flink'));
+    expect(writes('flink/../.voice-orchestrator/config.json')).toBe(false);
+    expect(typeof osRealPath('flink/../x', project)).toBe('string');
+  });
+
+  it('gives an answer for paths that end at the root or are empty', async () => {
+    const { project, osRealPath, writes } = await tree();
+    expect(osRealPath('/no-such-root-folder-vo/../x', project)).toBe('/x');
+    expect(osRealPath('/', project)).toBe('/');
+    expect(writes('')).toBe(false);
+  });
+
+  it('a symlink into the folder is the folder', async () => {
+    const { fs, path, dir, project, writes } = await tree();
+    fs.symlinkSync(path.join(dir, 'config.json'), path.join(project, 'cfg'));
+    expect(writes('cfg')).toBe(true);
+    fs.symlinkSync(
+      '../../.voice-orchestrator',
+      path.join(project, 'relative-link'),
+    );
+    expect(writes('relative-link/config.json')).toBe(true);
+  });
+
+  // BUG (round 3, low): a symlink whose target does not exist yet is not
+  // followed: realpath fails on it, and both resolvers fall back to the
+  // link's own name. Writing to it creates the target, inside the folder.
+  // It needs the link to be there already (a cloned repo, or a shell
+  // command the user allowed) and a target that is missing (the app
+  // recreates config.json at start). Fix: on a failed realpath, lstat the
+  // last part and, if it is a symlink, resolve its target (readlink) and
+  // check that too.
+  it('a dangling symlink into the folder is the folder', async () => {
+    const { fs, path, dir, project, writes } = await tree();
+    fs.symlinkSync(path.join(dir, 'new.json'), path.join(project, 'dangling'));
+    expect(writes('dangling')).toBe(true);
+  });
+});
+
+describe('settingsRules, round 3', () => {
+  async function tree() {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const home = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'vo-r3-rules-')),
+    );
+    const cwd = path.join(home, 'dev', 'billing');
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+    return { fs, path, home, cwd };
+  }
+
+  // BUG (round 3, low): Claude Code reads an empty settings file as one
+  // with no settings (checked with the SDK's resolveSettings), but
+  // JSON.parse('') throws, so an empty .claude/settings.local.json (say,
+  // made with touch) stops every agent in the project from starting. Fix:
+  // skip a file that is blank once a byte-order mark is taken off.
+  it('an empty or blank file has no rules, and the other files still count', async () => {
+    const { fs, path, home, cwd } = await tree();
+    fs.writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), '');
+    fs.writeFileSync(path.join(cwd, '.claude', 'settings.json'), ' \n\t\n');
+    fs.writeFileSync(
+      path.join(home, '.claude', 'settings.json'),
+      JSON.stringify({ permissions: { deny: ['Bash(rm:*)'] } }),
+    );
+    expect(settingsRules(cwd, home)).toEqual({ deny: ['Bash(rm:*)'], ask: [] });
+    fs.writeFileSync(path.join(cwd, '.claude', 'settings.json'), '﻿');
+    expect(settingsRules(cwd, home).deny).toEqual(['Bash(rm:*)']);
+  });
+
+  it('still refuses a file that is not JSON, comments and trailing commas too', async () => {
+    const { fs, path, home, cwd } = await tree();
+    const file = path.join(cwd, '.claude', 'settings.json');
+    for (const text of [
+      '{"permissions": {"deny": ["Bash(rm:*)"],},}',
+      '{\n// c\n"permissions": {}}',
+      'permissions',
+    ]) {
+      fs.writeFileSync(file, text);
+      expect(() => settingsRules(cwd, home)).toThrow(file);
+    }
+  });
+
+  it('a JSON null, number or string has no rules', async () => {
+    const { fs, path, home, cwd } = await tree();
+    const file = path.join(cwd, '.claude', 'settings.json');
+    for (const text of ['null', '7', '"x"', '{"permissions": "deny"}']) {
+      fs.writeFileSync(file, text);
+      expect(settingsRules(cwd, home)).toEqual({ deny: [], ask: [] });
+    }
+  });
+});

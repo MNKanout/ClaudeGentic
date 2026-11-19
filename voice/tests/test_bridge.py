@@ -29,9 +29,14 @@ class RecordingControl(Control):
     def __init__(self):
         super().__init__()
         self.sent: list[dict] = []
+        # Session up/down reports, kept apart from the turn messages.
+        self.sessions: list[bool] = []
 
     async def send(self, message: dict) -> bool:
-        self.sent.append(message)
+        if message.get("type") == "session":
+            self.sessions.append(message["up"])
+        else:
+            self.sent.append(message)
         return True
 
 
@@ -149,7 +154,7 @@ def test_control_channel_says_hello_and_relays_say():
 
     async def test(client):
         ws = await client.ws_connect("/ws", headers=AUTH)
-        assert json.loads((await ws.receive()).data) == {"type": "hello", "epoch": 5}
+        assert json.loads((await ws.receive()).data) == {"type": "hello", "epoch": 5, "session": False}
         for message in (
             "not json",
             json.dumps(["say"]),
@@ -406,13 +411,13 @@ def test_hello_carries_the_turns_counted_while_disconnected():
 
     async def test(client):
         first = await client.ws_connect("/ws", headers=AUTH)
-        assert json.loads((await first.receive()).data) == {"type": "hello", "epoch": 0}
+        assert json.loads((await first.receive()).data) == {"type": "hello", "epoch": 0, "session": False}
         await first.close()
         await asyncio.sleep(0.05)
         control.epoch = 3  # the user spoke while Electron was away
         assert await control.send({"type": "user-speaking", "epoch": 3}) is False
         second = await client.ws_connect("/ws", headers=AUTH)
-        assert json.loads((await second.receive()).data) == {"type": "hello", "epoch": 3}
+        assert json.loads((await second.receive()).data) == {"type": "hello", "epoch": 3, "session": False}
         await second.close()
 
     run_ws(test, control)
@@ -460,9 +465,16 @@ def test_end_to_end_a_spoken_turn_and_its_reply():
             ws = await client.ws_connect("/ws", headers=AUTH)
             hello = json.loads((await ws.receive()).data)
 
+            async def receive():
+                # Session up/down reports aren't part of this exchange.
+                while True:
+                    message = json.loads((await ws.receive()).data)
+                    if message["type"] != "session":
+                        return message
+
             async def electron():
-                speaking = json.loads((await ws.receive()).data)
-                said = json.loads((await ws.receive()).data)
+                speaking = await receive()
+                said = await receive()
                 await ws.send_str(json.dumps({"type": "say", "text": "Old.", "epoch": 0}))
                 await ws.send_str(
                     json.dumps({"type": "say", "text": "On it.", "epoch": said["epoch"]})
@@ -482,7 +494,7 @@ def test_end_to_end_a_spoken_turn_and_its_reply():
             return hello, received, down
 
     hello, received, down = asyncio.run(main())
-    assert hello == {"type": "hello", "epoch": 0}
+    assert hello == {"type": "hello", "epoch": 0, "session": False}
     assert received == [
         {"type": "user-speaking", "epoch": 1, "interrupted": False},
         {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1, "overlap": False},
@@ -1048,3 +1060,121 @@ def test_control_passes_the_prompt_flag():
 
     asyncio.run(main())
     assert got == [("a", 1, True), ("b", 1, False), ("c", 1, False)]
+
+
+# --- Test engineer, round 3 ---------------------------------------------------
+
+
+def test_a_stale_prompt_flags_only_the_turn_it_was_dropped_in():
+    # Turn 1 began just as Electron sent a prompt for epoch 0: turn 1 can't
+    # answer it. Turn 2 began after; nothing stale arrived during it.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    run_with_says(
+        control,
+        processor,
+        [(0.15, "billing wants to run npm. Answer yes or no for billing.", 0, True)],
+        [
+            SleepFrame(sleep=0.1),
+            VADUserStartedSpeakingFrame(),
+            transcript("what"),
+            SleepFrame(sleep=0.1),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    sent = [(m["text"], m["epoch"], m["overlap"]) for m in control.sent if m["type"] == "transcript"]
+    assert sent == [("what", 1, True), ("yes", 2, False)]
+
+
+def test_a_stale_prompt_after_the_user_paused_still_flags_the_turn():
+    # The user stopped talking but the turn hasn't ended yet (the stop
+    # timeout is still running): still the same turn.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    run_with_says(
+        control,
+        processor,
+        [(0.08, "billing wants to run npm. Answer yes or no for billing.", 0, True)],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    sent = [m for m in control.sent if m["type"] == "transcript"]
+    assert sent == [{"type": "transcript", "text": "yes", "epoch": 1, "overlap": True}]
+
+
+def test_a_stale_prompt_in_a_wordless_start_stays_with_that_turn_only():
+    # A cough starts a turn that has no words yet; it stays open, and the
+    # user's next words belong to it (still epoch 1, still flagged: the
+    # prompt was dropped inside it). The turn after that is clean.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    run_with_says(
+        control,
+        processor,
+        [(0.05, "billing wants to run npm. Answer yes or no for billing.", 0, True)],
+        [
+            VADUserStartedSpeakingFrame(),  # a cough: no words
+            SleepFrame(sleep=0.1),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    sent = [(m["text"], m["epoch"], m["overlap"]) for m in control.sent if m["type"] == "transcript"]
+    assert sent == [("yes", 1, True), ("yes", 2, False)]
+
+
+def test_a_current_line_during_a_turn_is_spoken_and_flags_nothing_by_itself():
+    # Electron already knew of the turn (epoch 1): the line is current, so
+    # it is queued, not dropped. Main counts it as spoken in turn 1, so
+    # turn 1 itself can't answer it; that is main's job, not this flag's.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    down = run_with_says(
+        control,
+        processor,
+        [(0.1, "billing wants to run npm. Answer yes or no for billing.", 1)],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("status"),
+            SleepFrame(sleep=0.15),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert [f.text for f in down if isinstance(f, TTSSpeakFrame)] == [
+        "billing wants to run npm. Answer yes or no for billing."
+    ]
+    sent = [m for m in control.sent if m["type"] == "transcript"]
+    assert sent == [{"type": "transcript", "text": "status", "epoch": 1, "overlap": False}]
+
+
+def test_electron_hears_when_a_voice_session_starts_and_ends():
+    # Without a session nothing Electron sends is spoken, so Electron must
+    # know: a prompt sent then would otherwise count as heard.
+    control = RecordingControl()
+    processor = bridge(control)
+    asyncio.run(run_test(processor, frames_to_send=[]))  # start, then end
+    assert control.sessions == [True, False]
+    assert control.on_say is None
+    assert control.session_up is False

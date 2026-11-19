@@ -5,7 +5,7 @@
 // by voice), then its project's mode from the config file, then the global
 // mode. Bypass can only come from the config file or a confirmed click on a
 // card: never by voice, never from the orchestrator, never globally.
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk';
@@ -129,13 +129,33 @@ export function isInside(file: string, dir: string): boolean {
 // Where a path really points, lower-cased for comparing (macOS disks ignore
 // case): ~ expanded, relative to the agent's folder, and symlinks resolved as
 // far as the path exists.
-export function realPath(p: string, cwd: string, home = os.homedir()): string {
+export function realPath(
+  p: string,
+  cwd: string,
+  home = os.homedir(),
+  depth = 0,
+): string {
   let current = path.resolve(cwd, expandHome(p, home));
   let rest = '';
   for (;;) {
     try {
       return path.join(realpathSync(current), rest).toLowerCase();
     } catch {
+      // A symlink whose target doesn't exist yet: writing through it
+      // creates the target, so it is where the link points.
+      if (depth < 20) {
+        try {
+          const target = readlinkSync(current);
+          return realPath(
+            path.join(path.resolve(path.dirname(current), target), rest),
+            '/',
+            home,
+            depth + 1,
+          );
+        } catch {
+          // not a symlink
+        }
+      }
       const parent = path.dirname(current);
       if (parent === current) return path.join(current, rest).toLowerCase();
       rest = path.join(path.basename(current), rest);
@@ -144,9 +164,6 @@ export function realPath(p: string, cwd: string, home = os.homedir()): string {
   }
 }
 
-// True if a tool call would reach into `dir`. File tools are checked by
-// path; shell commands only by name (best effort: a determined command can
-// spell a path many ways).
 // The same, the way the operating system resolves it: ".." after a
 // symlink leaves the symlink's target, not the folder that holds it. The
 // path is not normalised before the OS sees it.
@@ -155,7 +172,7 @@ export function osRealPath(
   cwd: string,
   home = os.homedir(),
 ): string {
-  const expanded = expandHome(p, home);
+  const expanded = p === '~' || p.startsWith('~/') ? home + p.slice(1) : p;
   let current = path.isAbsolute(expanded) ? expanded : `${cwd}/${expanded}`;
   let rest = '';
   for (;;) {
@@ -204,6 +221,8 @@ export function touchesDir(
 // card shows is what runs. Newlines and tabs stay.
 export function visible(text: string): string {
   return text.replace(
+    // These characters are exactly what it looks for.
+    // oxlint-disable-next-line no-control-regex, no-misleading-character-class
     /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu,
     (c) =>
       `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`,
@@ -328,18 +347,25 @@ export function projectKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
-// "the billing agent" and "billing" are the same; "back" in "switch billing
-// back to manual" is not part of the name.
-function stripName(spoken: string): string {
-  return spoken
-    .replace(/^the /, '')
-    .replace(/ back$/, '')
-    .replace(/ (agent|agents|project)$/, '');
+// The ways a spoken name may be meant: "the billing agent back" may be
+// "billing", "the billing agent", "billing agent back"… ("back" in "switch
+// billing back to manual" is not part of the name).
+function nameForms(spoken: string): string[] {
+  const forms = new Set<string>();
+  for (const the of [false, true])
+    for (const back of [false, true])
+      for (const agent of [false, true]) {
+        let name = spoken;
+        if (the) name = name.replace(/^the /, '');
+        if (back) name = name.replace(/ back$/, '');
+        if (agent) name = name.replace(/ (agent|agents|project)$/, '');
+        forms.add(name);
+      }
+  return [...forms];
 }
 
-// The project a spoken name means: as said, or without the extra words.
-// If the two name different projects ("web project" with agents "web" and
-// "web-project"), it is ambiguous: no match.
+// The project a spoken name means. Every reading of it must agree: with
+// agents "web" and "web-project", "the web project" names no one.
 function matchProject(spoken: string, projects: string[]): string | undefined {
   const exact = (name: string) => {
     const key = projectKey(name);
@@ -347,7 +373,9 @@ function matchProject(spoken: string, projects: string[]): string | undefined {
     return found.length === 1 ? found[0] : undefined;
   };
   const found = new Set(
-    [exact(spoken), exact(stripName(spoken))].filter((p) => p !== undefined),
+    nameForms(spoken)
+      .map(exact)
+      .filter((p) => p !== undefined),
   );
   return found.size === 1 ? [...found][0] : undefined;
 }
@@ -404,8 +432,8 @@ export function parseModeCommand(
   // "switch everything back to manual"
   const who = match[2];
   if (
-    /^(everything|all|all agents|every agent|everyone|everybody)$/.test(
-      stripName(who),
+    nameForms(who).some((name) =>
+      /^(everything|all|all agents|every agent|everyone|everybody)$/.test(name),
     )
   )
     return { target: ALL, mode };

@@ -33,6 +33,7 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     Frame,
+    StartFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
@@ -64,6 +65,12 @@ class Control:
         # reuses an epoch that a reply still in flight might carry.
         self.epoch = start_epoch
         self.on_say: Callable[[str, int, bool], Awaitable[None]] | None = None
+        # A voice session is attached, so what Electron sends can be spoken.
+        self.session_up = False
+
+    async def set_session(self, up: bool) -> None:
+        self.session_up = up
+        await self.send({"type": "session", "up": up, "epoch": self.epoch})
 
     async def send(self, message: dict) -> bool:
         ws = self._ws
@@ -85,7 +92,7 @@ class Control:
             await self._ws.close()
         self._ws = ws
         logger.info("Control channel connected")
-        await self.send({"type": "hello", "epoch": self.epoch})
+        await self.send({"type": "hello", "epoch": self.epoch, "session": self.session_up})
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue
@@ -139,8 +146,10 @@ class ElectronBridge(UserTurnProcessor):
 
     async def cleanup(self):
         await super().cleanup()
+        # Not if a newer session has taken over already.
         if self._control.on_say == self.say:
             self._control.on_say = None
+            await self._control.set_session(False)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         # Capture the transcript before the turn controller sees it, so the
@@ -175,6 +184,8 @@ class ElectronBridge(UserTurnProcessor):
             if self._speaking_at_turn_start or just_stopped:
                 self._turn_overlap = True
         await super().process_frame(frame, direction)
+        if isinstance(frame, StartFrame) and self._control.on_say == self.say:
+            await self._control.set_session(True)
 
     async def say(self, text: str, epoch: int, prompt: bool = False) -> None:
         if epoch != self._control.epoch:

@@ -41,6 +41,18 @@ export class FakeSession implements AsyncIterable<SDKMessage> {
     this.interrupts++;
   }
 
+  modes: string[] = [];
+  // Set to make setPermissionMode calls fail.
+  modeFailure?: Error;
+  // Set to hold setPermissionMode calls until it resolves.
+  modeGate?: Promise<void>;
+
+  async setPermissionMode(mode: string): Promise<void> {
+    this.modes.push(mode);
+    await this.modeGate;
+    if (this.modeFailure) throw this.modeFailure;
+  }
+
   close(): void {
     this.closed = true;
     this.waiting?.({ value: undefined, done: true });

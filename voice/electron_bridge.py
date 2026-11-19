@@ -14,11 +14,16 @@ Control messages (JSON over the WebSocket at /ws):
   to Electron:   {"type": "hello", "epoch": n}             when it connects
                  {"type": "user-speaking", "epoch": n, "interrupted": bool}
                      the user started talking (interrupted: over the app's speech)
-                 {"type": "transcript", "text": ..., "epoch": n}  their turn ended
+                 {"type": "transcript", "text": ..., "epoch": n, "overlap": bool}
+                     their turn ended (overlap: some of it began while the app
+                     was speaking, or within OVERLAP_AFTER_SECS after; it may
+                     be the app's own voice, so Electron won't let it approve
+                     anything)
   from Electron: {"type": "say", "text": ..., "epoch": n}  one sentence to speak
 """
 
 import json
+import time
 from collections.abc import Awaitable, Callable
 
 from aiohttp import WSMsgType, web
@@ -35,6 +40,9 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.turns.user_turn_processor import UserTurnProcessor
 
 MAX_SAY_CHARS = 2000
+# Speech that starts this soon after the app stopped speaking may be the tail
+# of its own voice (echo), so the turn is flagged as overlapping.
+OVERLAP_AFTER_SECS = 1.0
 
 
 class Control:
@@ -109,6 +117,11 @@ class ElectronBridge(UserTurnProcessor):
         # Reply speech handed to Kokoro that hasn't finished playing yet.
         self._speech_queued = False
         self._speaking_at_turn_start = False
+        # When the app last stopped speaking (monotonic seconds).
+        self._bot_stopped_at: float | None = None
+        # Some speech in the current turn began over or just after the app.
+        self._turn_overlap = False
+        self.overlap_after_secs = OVERLAP_AFTER_SECS
         control.on_say = self.say
         self.add_event_handler("on_user_turn_started", self._on_turn_started)
         self.add_event_handler("on_user_turn_stopped", self._on_turn_stopped)
@@ -131,10 +144,18 @@ class ElectronBridge(UserTurnProcessor):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
             self._speech_queued = False
+            self._bot_stopped_at = time.monotonic()
         elif isinstance(frame, VADUserStartedSpeakingFrame):
             # Talking over the app also counts when its reply is queued but
             # not audible yet: the interruption drops it all the same.
             self._speaking_at_turn_start = self._bot_speaking or self._speech_queued
+            just_stopped = (
+                self._bot_stopped_at is not None
+                and time.monotonic() - self._bot_stopped_at < self.overlap_after_secs
+            )
+            # Every speech segment of a turn counts, not just the first.
+            if self._speaking_at_turn_start or just_stopped:
+                self._turn_overlap = True
         await super().process_frame(frame, direction)
 
     async def say(self, text: str, epoch: int) -> None:
@@ -165,8 +186,15 @@ class ElectronBridge(UserTurnProcessor):
 
     async def _on_turn_stopped(self, _processor, _strategy) -> None:
         text = " ".join(self._parts).strip()
+        overlap = self._turn_overlap
         self._parts = []
+        self._turn_overlap = False
         if text:
             await self._control.send(
-                {"type": "transcript", "text": text, "epoch": self._control.epoch}
+                {
+                    "type": "transcript",
+                    "text": text,
+                    "epoch": self._control.epoch,
+                    "overlap": overlap,
+                }
             )

@@ -61,7 +61,7 @@ def test_a_turn_reports_speaking_then_the_transcript():
     asyncio.run(run_test(bridge(control), frames_to_send=frames))
     assert control.sent == [
         {"type": "user-speaking", "epoch": 1, "interrupted": False},
-        {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1},
+        {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1, "overlap": False},
     ]
     assert control.epoch == 1
 
@@ -205,7 +205,7 @@ def test_a_resumed_turn_is_one_turn_with_all_its_words():
     asyncio.run(run_test(bridge(control), frames_to_send=frames))
     assert control.sent == [
         {"type": "user-speaking", "epoch": 1, "interrupted": False},
-        {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1},
+        {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1, "overlap": False},
     ]
 
 
@@ -222,7 +222,7 @@ def test_waits_for_a_transcript_that_arrives_after_the_speech_ended():
     asyncio.run(run_test(bridge(control), frames_to_send=frames))
     assert control.sent == [
         {"type": "user-speaking", "epoch": 1, "interrupted": False},
-        {"type": "transcript", "text": "status please", "epoch": 1},
+        {"type": "transcript", "text": "status please", "epoch": 1, "overlap": False},
     ]
 
 
@@ -242,7 +242,7 @@ def test_text_arriving_after_a_turn_ended_does_not_join_the_next_turn():
     ]
     asyncio.run(run_test(bridge(control), frames_to_send=frames))
     second = [m for m in control.sent if m["type"] == "transcript" and m["epoch"] == 2]
-    assert second == [{"type": "transcript", "text": "second", "epoch": 2}]
+    assert second == [{"type": "transcript", "text": "second", "epoch": 2, "overlap": False}]
 
 
 def test_each_turn_has_its_own_epoch_and_interrupted_flag():
@@ -262,9 +262,10 @@ def test_each_turn_has_its_own_epoch_and_interrupted_flag():
     asyncio.run(run_test(bridge(control), frames_to_send=frames))
     assert control.sent == [
         {"type": "user-speaking", "epoch": 1, "interrupted": True},
-        {"type": "transcript", "text": "stop", "epoch": 1},
+        {"type": "transcript", "text": "stop", "epoch": 1, "overlap": True},
         {"type": "user-speaking", "epoch": 2, "interrupted": False},
-        {"type": "transcript", "text": "status", "epoch": 2},
+        # Not talking over the app, but it began right after it stopped.
+        {"type": "transcript", "text": "status", "epoch": 2, "overlap": True},
     ]
     assert control.epoch == 2
 
@@ -484,7 +485,7 @@ def test_end_to_end_a_spoken_turn_and_its_reply():
     assert hello == {"type": "hello", "epoch": 0}
     assert received == [
         {"type": "user-speaking", "epoch": 1, "interrupted": False},
-        {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1},
+        {"type": "transcript", "text": "start an agent in vo sandbox", "epoch": 1, "overlap": False},
     ]
     assert [f.text for f in down if isinstance(f, TTSSpeakFrame)] == ["On it."]
 
@@ -650,3 +651,82 @@ def test_a_sentence_still_being_made_between_two_sentences_counts_as_talked_over
         ],
     )
     assert control.sent[0] == {"type": "user-speaking", "epoch": 1, "interrupted": True}
+
+
+# --- Overlap: turns that may be the app's own voice ---------------------------
+
+
+def overlap_of(frames, after_secs=None):
+    control = RecordingControl()
+    processor = bridge(control)
+    if after_secs is not None:
+        processor.overlap_after_secs = after_secs
+    asyncio.run(run_test(processor, frames_to_send=frames))
+    return [m["overlap"] for m in control.sent if m["type"] == "transcript"]
+
+
+def test_a_turn_well_after_the_app_stopped_does_not_overlap():
+    assert overlap_of(
+        [
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.15),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [False]
+
+
+def test_a_turn_just_after_the_app_stopped_overlaps():
+    assert overlap_of(
+        [
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.02),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.5,
+    ) == [True]
+
+
+def test_overlap_in_any_segment_flags_the_whole_turn():
+    # The turn starts in the clear, pauses briefly, and its second segment
+    # begins while the app is speaking: the whole turn is flagged.
+    assert overlap_of(
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("go"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.03),
+            BotStartedSpeakingFrame(),
+            VADUserStartedSpeakingFrame(),
+            transcript("ahead"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [True]
+
+
+def test_overlap_does_not_carry_into_the_next_turn():
+    assert overlap_of(
+        [
+            BotStartedSpeakingFrame(),
+            VADUserStartedSpeakingFrame(),
+            transcript("stop"),
+            VADUserStoppedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [True, False]

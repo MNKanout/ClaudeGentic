@@ -93,7 +93,19 @@ describe('parseIncoming', () => {
       type: 'transcript',
       text: 'hi',
       epoch: 3,
+      // No flag: counted as overlap, the safe side.
+      overlap: true,
     });
+    expect(
+      parseIncoming(
+        '{"type":"transcript","text":"yes","epoch":4,"overlap":false}',
+      ),
+    ).toEqual({ type: 'transcript', text: 'yes', epoch: 4, overlap: false });
+    expect(
+      parseIncoming(
+        '{"type":"transcript","text":"yes","epoch":4,"overlap":"false"}',
+      ),
+    ).toMatchObject({ overlap: true });
     for (const bad of [
       'nope',
       'null',
@@ -324,6 +336,7 @@ describe('VoiceBridge text caps', () => {
     );
     expect(message).toEqual({
       type: 'transcript',
+      overlap: true,
       text: 'a'.repeat(MAX_TEXT),
       epoch: 1,
     });

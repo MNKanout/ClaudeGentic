@@ -1,0 +1,239 @@
+// Permission modes, spoken approval prompts, and the spoken answers and mode
+// commands that main handles itself (never through the model).
+//
+// Modes come in three layers: an agent's own override (set on its card, or
+// by voice), then its project's mode from the config file, then the global
+// mode. Bypass can only come from the config file or a confirmed click on a
+// card: never by voice, never from the orchestrator, never globally.
+import path from 'node:path';
+import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk';
+import type { Mode } from '../shared/types';
+
+export const SDK_MODE: Record<Mode, PermissionMode> = {
+  manual: 'default',
+  acceptEdits: 'acceptEdits',
+  auto: 'auto',
+  bypass: 'bypassPermissions',
+};
+
+export const MODE_LABEL: Record<Mode, string> = {
+  manual: 'Manual',
+  acceptEdits: 'Accept edits',
+  auto: 'Auto',
+  bypass: 'Bypass',
+};
+
+// How much each SDK mode lets an agent do without asking. Plan and dontAsk
+// never run anything unasked, so they rank with Manual.
+const SDK_RANK: Record<PermissionMode, number> = {
+  plan: 0,
+  dontAsk: 0,
+  default: 0,
+  acceptEdits: 1,
+  auto: 2,
+  bypassPermissions: 3,
+};
+
+// The app's name for an SDK mode.
+export function sdkLabel(mode: PermissionMode): string {
+  const entry = Object.entries(SDK_MODE).find(([, sdk]) => sdk === mode);
+  return entry ? MODE_LABEL[entry[0] as Mode] : mode;
+}
+
+export function sdkRank(mode: PermissionMode): number {
+  return SDK_RANK[mode] ?? 3; // an unknown mode counts as the loosest
+}
+
+// True when `to` lets an agent do more without asking than `from`.
+export function isLooser(to: Mode, from: Mode): boolean {
+  return sdkRank(SDK_MODE[to]) > sdkRank(SDK_MODE[from]);
+}
+
+// --- What an approval prompt says -------------------------------------------
+// Built from fixed phrases only: agent-supplied text (commands, file names,
+// titles) is never read out, and no line ends in an answer phrase, so the
+// app's own voice coming back through the microphone can't answer it.
+
+const KNOWN_PROGRAMS = new Set([
+  'npm',
+  'npx',
+  'pnpm',
+  'yarn',
+  'node',
+  'git',
+  'python',
+  'python3',
+  'pip',
+  'uv',
+  'pytest',
+  'make',
+  'docker',
+  'cargo',
+  'go',
+  'ls',
+  'cat',
+  'mkdir',
+  'touch',
+  'cp',
+  'mv',
+  'rm',
+  'grep',
+  'find',
+  'curl',
+]);
+
+export function describeRequest(
+  toolName: string,
+  input: Record<string, unknown>,
+  cwd: string,
+): string {
+  const tool = toolName.toLowerCase();
+  if (tool === 'bash') {
+    const command = String(input.command ?? '').trim();
+    // Anything chained, redirected or substituted is just "a shell command":
+    // naming its first program would undersell it.
+    const compound = /[;&|`$<>()\n\\]/.test(command);
+    const program = command.split(/\s+/)[0] ?? '';
+    return !compound && KNOWN_PROGRAMS.has(program)
+      ? `run ${program}`
+      : 'run a shell command';
+  }
+  if (tool === 'edit' || tool === 'multiedit' || tool === 'notebookedit')
+    return `change a file${outside(input, cwd)}`;
+  if (tool === 'write') return `create a file${outside(input, cwd)}`;
+  if (tool === 'webfetch') return 'open a web page';
+  if (tool === 'websearch') return 'search the web';
+  if (tool.startsWith('mcp__')) return 'use an external tool';
+  return 'use a tool';
+}
+
+function outside(input: Record<string, unknown>, cwd: string): string {
+  const file = input.file_path ?? input.notebook_path;
+  if (typeof file !== 'string') return '';
+  return isInside(path.resolve(cwd, file), cwd) ? '' : ' outside the project';
+}
+
+export function isInside(file: string, dir: string): boolean {
+  const relative = path.relative(dir, file);
+  return (
+    relative === '' ||
+    (!relative.startsWith('..') && !path.isAbsolute(relative))
+  );
+}
+
+// "vo-sandbox" reads better as "vo sandbox".
+export function spokenName(project: string): string {
+  return project.replace(/[-_.]+/g, ' ').trim();
+}
+
+export function approvalPrompt(project: string, action: string): string {
+  const name = spokenName(project);
+  return `${name} wants to ${action}. Answer yes or no for ${name}.`;
+}
+
+// Everything else the app says about approvals and modes. None of these may
+// end in something that parses as an answer or a mode command (tested).
+export const LINES = {
+  allowed: (project: string) => `Done, ${spokenName(project)} may continue.`,
+  denied: (project: string) =>
+    `Okay, ${spokenName(project)} will do without it.`,
+  nothingWaiting: (project: string) =>
+    `Nothing from ${spokenName(project)} is waiting for an answer.`,
+  whichAgent: 'Which agent? Say allow or deny and its name.',
+  overlap: 'I heard that while I was talking. Say it again.',
+  noBypass: 'Bypass can only be set by clicking the card.',
+  unknownAgent: 'There is no agent by that name.',
+  modeSet: (project: string, mode: Mode) =>
+    `Done. ${spokenName(project)} is now in ${MODE_LABEL[mode]} mode.`,
+  globalSet: (mode: Mode) =>
+    `Done. Everything is now in ${MODE_LABEL[mode]} mode.`,
+};
+
+// --- Spoken answers and mode commands ---------------------------------------
+
+const ALLOW = new Set([
+  'yes',
+  'allow',
+  'allow it',
+  'approve',
+  'go ahead',
+  'yes go ahead',
+]);
+const DENY = new Set(['no', 'nope', 'deny', 'deny it', "don't allow it"]);
+
+export function normalise(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[^a-z0-9' ]+/g, ' ')
+    .replace(/\b(please|thanks|thank you)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Project names compare without case, hyphens and spaces ("vo sandbox",
+// "VO-Sandbox" and "vosandbox" are the same).
+export function projectKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function matchProject(spoken: string, projects: string[]): string | undefined {
+  const key = projectKey(spoken);
+  if (!key) return undefined;
+  const found = projects.filter((p) => projectKey(p) === key);
+  return found.length === 1 ? found[0] : undefined;
+}
+
+export type Answer = { allow: boolean; project?: string };
+
+// A bare "yes" / "no" (for the approval just announced), or a named
+// "allow <project>" / "deny <project>". Anything else: undefined.
+export function parseAnswer(
+  text: string,
+  projects: string[],
+): Answer | undefined {
+  const words = normalise(text);
+  if (ALLOW.has(words)) return { allow: true };
+  if (DENY.has(words)) return { allow: false };
+  const named = /^(allow|approve|deny|reject) (.+)$/.exec(words);
+  if (!named) return undefined;
+  const project = matchProject(named[2], projects);
+  if (!project) return undefined;
+  return { allow: named[1] === 'allow' || named[1] === 'approve', project };
+}
+
+export type ModeCommand =
+  | { target: string; mode: Mode }
+  | { target: undefined; mode: Mode };
+
+const MODE_WORDS: [RegExp, Mode][] = [
+  [/^manual( mode)?$/, 'manual'],
+  [/^(accept|except|expect)(ing)? (all )?edits?( mode)?$/, 'acceptEdits'],
+  [/^(auto|automatic|otto)( mode)?$/, 'auto'],
+  [/^by ?pass( mode)?$/, 'bypass'],
+];
+
+export const ALL = '*';
+
+// "switch <project> to <mode>", "set everything to <mode> mode". The whole
+// turn must be the command, and short. `target` is the project, ALL for
+// everything, or undefined when the name matches no agent. Returns undefined
+// for anything that isn't a mode command.
+export function parseModeCommand(
+  text: string,
+  projects: string[],
+): ModeCommand | undefined {
+  const words = normalise(text);
+  if (words.split(' ').length > 8) return undefined;
+  const match =
+    /^(switch|set|put|change|turn) (.+?) (to|into|in|on) (.+)$/.exec(words);
+  if (!match) return undefined;
+  const mode = MODE_WORDS.find(([pattern]) => pattern.test(match[4]))?.[1];
+  if (!mode) return undefined;
+  const who = match[2]
+    .replace(/^the /, '')
+    .replace(/ (agent|agents|project)$/, '');
+  if (/^(everything|all|all agents|every agent|everyone|everybody)$/.test(who))
+    return { target: ALL, mode };
+  return { target: matchProject(who, projects), mode };
+}

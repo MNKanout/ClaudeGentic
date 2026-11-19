@@ -225,3 +225,56 @@ button {
   font-weight: normal;
   color: var(--muted);
 }
+
+.mode-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.card .mode-control {
+  margin-bottom: 8px;
+}
+
+.badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bad);
+  color: var(--panel);
+}
+
+.confirm,
+.approval {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.approval {
+  border-color: var(--accent);
+}
+
+.confirm p,
+.approval p {
+  flex-basis: 100%;
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.approval code {
+  font-size: 12px;
+  word-break: break-all;
+}
+
+button.danger {
+  color: var(--bad);
+  border-color: var(--bad);
+}

@@ -12,6 +12,16 @@ const api: RendererApi = {
     return () => ipcRenderer.removeListener('state', listener);
   },
   getVoiceConnectInfo: () => ipcRenderer.invoke('voice-connect-info'),
+  setGlobalMode: (mode) => ipcRenderer.send('set-global-mode', mode),
+  setAgentMode: (project, mode, confirmed) =>
+    ipcRenderer.send(
+      'set-agent-mode',
+      project,
+      mode ?? null,
+      confirmed === true,
+    ),
+  answerApproval: (project, id, allow) =>
+    ipcRenderer.send('answer-approval', project, id, allow),
   testMode: ipcRenderer.sendSync('test-mode') === true,
 };
 

@@ -2,14 +2,37 @@
 // view of each (status, recent activity, last result) built from the messages
 // the SDK already streams. Status questions read this view, so they cost no
 // extra agent calls and nothing polls.
+//
+// It also owns the permission modes (see permissions.ts) and the approvals
+// agents wait on: canUseTool parks each request until the user answers it by
+// voice or click.
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import type {
   CanUseTool,
+  HookCallback,
   Options,
+  PermissionMode,
+  PermissionResult,
   SDKMessage,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentView } from '../shared/types';
+import type {
+  AgentView,
+  ApprovalView,
+  Mode,
+  ModeSource,
+} from '../shared/types';
+import {
+  MODE_LABEL,
+  SDK_MODE,
+  describeRequest,
+  isInside,
+  isLooser,
+  sdkLabel,
+  sdkRank,
+} from './permissions';
 import { MessageQueue, cleanEnv, userMessage } from './sdk';
 
 export type QueryFn = (params: {
@@ -18,29 +41,116 @@ export type QueryFn = (params: {
 }) => AsyncIterable<SDKMessage> & {
   close(): void;
   interrupt(): Promise<unknown>;
+  setPermissionMode(mode: PermissionMode): Promise<void>;
+};
+
+type Session = {
+  close(): void;
+  setPermissionMode(mode: PermissionMode): Promise<void>;
+};
+
+type Pending = {
+  view: ApprovalView;
+  toolName: string;
+  input: Record<string, unknown>;
+  resolve: (result: PermissionResult) => void;
 };
 
 type Agent = {
   view: AgentView;
   queue: MessageQueue;
-  session: { close(): void };
+  session: Session;
+  cwd: string;
   deniedTools: Set<string>;
+  pending: Map<string, Pending>;
+  // The loosest SDK mode the app has set for this session and not yet
+  // replaced. The session may report any mode up to this one (a mode change
+  // can still be in flight); anything looser was not the app's doing.
+  allowedRank: number;
 };
+
+export type ModeSettings = {
+  // The startup global mode (never Bypass).
+  globalMode: Mode;
+  // Per-project modes from the config file.
+  projectModes: Record<string, Mode>;
+  // Agents may never touch this folder (it holds the config file).
+  protectedDir?: string;
+};
+
+export type ModeChange = 'click' | 'voice';
 
 const MAX_ACTIVITY = 50;
 const MAX_TEXT = 300;
 
-// Until approvals arrive (Phase 4) every tool call that needs permission is
-// refused, and the agent is told so it can carry on without it.
-const DENY_MESSAGE =
-  'Approvals are not available yet, so this action was not allowed. ' +
-  'Continue without it, or explain what you would need.';
+const DENIED_MESSAGE =
+  'The user said no to this. Continue without it, or explain what you need.';
+const CANCELLED_MESSAGE = 'The request was cancelled.';
+const PROTECTED_MESSAGE =
+  "The voice orchestrator's own settings are off limits to agents.";
 
 export class AgentManager extends EventEmitter {
   private agents = new Map<string, Agent>();
+  private globalMode: Mode;
+  private projectModes: Record<string, Mode>;
+  // Per-agent overrides, by project. They outlast an agent's session, so a
+  // restarted agent keeps the mode its card shows.
+  private overrides = new Map<string, Mode>();
+  private protectedDir?: string;
 
-  constructor(private queryFn: QueryFn) {
+  constructor(
+    private queryFn: QueryFn,
+    settings: ModeSettings = { globalMode: 'manual', projectModes: {} },
+  ) {
     super();
+    if (settings.globalMode === 'bypass')
+      throw new Error('Bypass cannot be the global mode.');
+    this.globalMode = settings.globalMode;
+    this.projectModes = settings.projectModes;
+    this.protectedDir = settings.protectedDir;
+  }
+
+  getGlobalMode(): Mode {
+    return this.globalMode;
+  }
+
+  // The mode an agent in this project runs in, and which layer set it.
+  modeOf(project: string): { mode: Mode; source: ModeSource } {
+    const override = this.overrides.get(project);
+    if (override) return { mode: override, source: 'agent' };
+    return this.defaultModeOf(project);
+  }
+
+  // Its mode without an override of its own.
+  private defaultModeOf(project: string): { mode: Mode; source: ModeSource } {
+    const configured = this.projectModes[project];
+    if (configured) return { mode: configured, source: 'project' };
+    return { mode: this.globalMode, source: 'global' };
+  }
+
+  // Set (or with undefined, clear) one agent's own mode. Bypass only from a
+  // confirmed click on its card.
+  setAgentMode(project: string, mode: Mode | undefined, how: ModeChange): void {
+    if (mode === 'bypass' && how !== 'click')
+      throw new Error('Bypass can only be set by clicking the card.');
+    if (!this.agents.has(project)) throw new Error(`No agent for ${project}.`);
+    if (mode) this.overrides.set(project, mode);
+    else this.overrides.delete(project);
+    this.applyMode(project);
+  }
+
+  // Switch the global mode. Agents that follow it change with it; an agent
+  // in a looser mode (its own or its project's) is brought down to it, so
+  // "everything to Manual" really stops everything from acting unasked.
+  setGlobalMode(mode: Mode): void {
+    if (mode === 'bypass')
+      throw new Error('Bypass can never be the global mode.');
+    this.globalMode = mode;
+    for (const project of this.agents.keys()) {
+      if (isLooser(this.modeOf(project).mode, mode))
+        this.overrides.set(project, mode);
+      this.applyMode(project);
+    }
   }
 
   get(project: string): AgentView | undefined {
@@ -59,7 +169,9 @@ export class AgentManager extends EventEmitter {
       return 'sent';
     }
     this.agents.get(project)?.session.close();
+    this.denyAll(this.agents.get(project));
 
+    const { mode, source } = this.modeOf(project);
     const queue = new MessageQueue();
     const agent: Agent = {
       view: {
@@ -67,22 +179,23 @@ export class AgentManager extends EventEmitter {
         status: 'starting',
         startedAt: Date.now(),
         activity: [],
+        mode,
+        modeSource: source,
+        defaultMode: this.defaultModeOf(project).mode,
+        approvals: [],
       },
       queue,
-      session: { close: () => {} },
+      session: { close: () => {}, setPermissionMode: async () => {} },
+      cwd,
       deniedTools: new Set(),
+      pending: new Map(),
+      allowedRank: sdkRank(SDK_MODE[mode]),
     };
     this.agents.set(project, agent);
     this.log(agent, `Task: ${task}`);
 
-    const canUseTool: CanUseTool = async (toolName, input, options) => {
-      agent.deniedTools.add(toolName);
-      this.log(
-        agent,
-        `Not allowed (needs approval): ${options.title ?? describeTool(toolName, input)}`,
-      );
-      return { behavior: 'deny', message: DENY_MESSAGE };
-    };
+    const canUseTool: CanUseTool = (toolName, input, options) =>
+      this.ask(agent, toolName, input, options.signal);
 
     // No `model` or `settingSources`: agents behave like a normal Claude Code
     // session in that folder (the user's model, settings and CLAUDE.md).
@@ -90,13 +203,23 @@ export class AgentManager extends EventEmitter {
     try {
       session = this.queryFn({
         prompt: queue,
-        // An explicit mode: a project's own settings may not pick one (such
-        // as bypassPermissions) for an agent started by voice.
         options: {
           cwd,
           env: cleanEnv(),
           canUseTool,
-          permissionMode: 'default',
+          // An explicit mode: a project's own settings may not pick one for
+          // an agent started by voice.
+          permissionMode: SDK_MODE[mode],
+          // Only so a confirmed click can switch a running agent to Bypass
+          // (the SDK refuses otherwise). The app alone sets modes, and stops
+          // an agent that reports a looser mode than it set.
+          allowDangerouslySkipPermissions: true,
+          // Allow rules in the user's or the project's Claude settings must
+          // not answer for the user: in Manual every risky call comes here.
+          managedSettings: { allowManagedPermissionRulesOnly: true },
+          ...(this.protectedDir
+            ? { hooks: { PreToolUse: [{ hooks: [this.guard()] }] } }
+            : {}),
         },
       });
     } catch (err) {
@@ -130,7 +253,164 @@ export class AgentManager extends EventEmitter {
     for (const agent of this.agents.values()) {
       agent.queue.close();
       agent.session.close();
+      this.denyAll(agent);
     }
+  }
+
+  // Answer one waiting approval. Only the user's own click or words lead
+  // here. Returns false if it is no longer waiting.
+  answer(project: string, id: string, allow: boolean): boolean {
+    const agent = this.agents.get(project);
+    const pending = agent?.pending.get(id);
+    if (!agent || !pending) return false;
+    if (allow) {
+      this.settle(agent, id, {
+        behavior: 'allow',
+        updatedInput: pending.input,
+      });
+      this.log(agent, `Allowed: ${pending.view.detail}`);
+    } else {
+      agent.deniedTools.add(pending.toolName);
+      this.settle(agent, id, { behavior: 'deny', message: DENIED_MESSAGE });
+      this.log(agent, `Denied: ${pending.view.detail}`);
+    }
+    return true;
+  }
+
+  // Projects with an approval waiting, oldest request first.
+  waiting(project: string): ApprovalView[] {
+    return this.agents.get(project)?.view.approvals ?? [];
+  }
+
+  // A tool call that needs the user's yes or no. It waits on the card (and
+  // is announced) until answered, cancelled, or the session ends.
+  private ask(
+    agent: Agent,
+    toolName: string,
+    input: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<PermissionResult> {
+    if (this.touchesProtected(toolName, input)) {
+      agent.deniedTools.add(toolName);
+      this.log(
+        agent,
+        `Refused (app settings): ${describeTool(toolName, input)}`,
+      );
+      return Promise.resolve({ behavior: 'deny', message: PROTECTED_MESSAGE });
+    }
+    if (agent.view.status === 'error' || agent.view.status === 'stopped')
+      return Promise.resolve({ behavior: 'deny', message: CANCELLED_MESSAGE });
+    return new Promise((resolve) => {
+      const view: ApprovalView = {
+        id: randomUUID(),
+        action: describeRequest(toolName, input, agent.cwd),
+        detail: describeTool(toolName, input),
+        time: Date.now(),
+      };
+      agent.pending.set(view.id, { view, toolName, input, resolve });
+      agent.view.approvals.push(view);
+      signal.addEventListener(
+        'abort',
+        () =>
+          this.settle(agent, view.id, {
+            behavior: 'deny',
+            message: CANCELLED_MESSAGE,
+          }),
+        { once: true },
+      );
+      this.log(agent, `Waiting for approval: ${view.detail}`);
+      this.emit('approval', agent.view.project, view);
+    });
+  }
+
+  private settle(agent: Agent, id: string, result: PermissionResult): void {
+    const pending = agent.pending.get(id);
+    if (!pending) return;
+    agent.pending.delete(id);
+    agent.view.approvals = agent.view.approvals.filter((a) => a.id !== id);
+    pending.resolve(result);
+    this.changed();
+  }
+
+  private denyAll(agent: Agent | undefined): void {
+    if (!agent) return;
+    for (const id of agent.pending.keys())
+      this.settle(agent, id, { behavior: 'deny', message: CANCELLED_MESSAGE });
+  }
+
+  // Write, edit or shell access to the app's own folder (the config file)
+  // is refused in every mode, Bypass included.
+  private touchesProtected(
+    toolName: string,
+    input: Record<string, unknown>,
+  ): boolean {
+    const dir = this.protectedDir;
+    if (!dir) return false;
+    const file = input.file_path ?? input.notebook_path ?? input.path;
+    if (typeof file === 'string' && isInside(path.resolve(file), dir))
+      return true;
+    const command = input.command;
+    return typeof command === 'string' && command.includes(path.basename(dir));
+  }
+
+  private guard(): HookCallback {
+    return async (input) => {
+      if (input.hook_event_name !== 'PreToolUse') return {};
+      const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+      if (!this.touchesProtected(input.tool_name, toolInput)) return {};
+      return {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: PROTECTED_MESSAGE,
+        },
+      };
+    };
+  }
+
+  // Bring a running session in line with the mode the layers give it now.
+  private applyMode(project: string): void {
+    const agent = this.agents.get(project);
+    if (!agent) return;
+    const { mode, source } = this.modeOf(project);
+    const before = agent.view.mode;
+    agent.view.mode = mode;
+    agent.view.modeSource = source;
+    agent.view.defaultMode = this.defaultModeOf(project).mode;
+    this.changed();
+    if (mode === before || !this.isRunning(project)) {
+      agent.allowedRank = sdkRank(SDK_MODE[mode]);
+      return;
+    }
+    const target = SDK_MODE[mode];
+    // While the switch is in flight the session may still report the old
+    // mode, so allow the looser of the two until it is done.
+    agent.allowedRank = Math.max(agent.allowedRank, sdkRank(target));
+    this.log(agent, `Mode: ${MODE_LABEL[mode]}`);
+    agent.session.setPermissionMode(target).then(
+      () => {
+        if (agent.view.mode === mode) agent.allowedRank = sdkRank(target);
+      },
+      (err: unknown) => {
+        // Never leave an agent looser than the user asked: if it could not
+        // be tightened, stop it.
+        if (isLooser(before, mode)) {
+          this.stop(
+            agent,
+            `Stopped: could not switch to ${MODE_LABEL[mode]} (${err instanceof Error ? err.message : String(err)}).`,
+          );
+        } else {
+          this.log(agent, `Could not switch to ${MODE_LABEL[mode]}.`);
+        }
+      },
+    );
+  }
+
+  private stop(agent: Agent, reason: string): void {
+    agent.queue.close();
+    agent.session.close();
+    this.denyAll(agent);
+    this.fail(agent, new Error(reason));
   }
 
   private async consume(
@@ -146,7 +426,19 @@ export class AgentManager extends EventEmitter {
       // Keep an earlier, more specific error if there is one.
       if (agent.view.status !== 'error') this.fail(agent, err);
     }
+    this.denyAll(agent);
     this.changed();
+  }
+
+  // Only the app sets modes. If the session reports a looser one than the
+  // app set (a project's settings or hooks at work), stop it.
+  private tooLoose(agent: Agent, reported: PermissionMode): boolean {
+    if (sdkRank(reported) <= agent.allowedRank) return false;
+    this.stop(
+      agent,
+      `Stopped: the agent is in ${sdkLabel(reported)} mode, which the app did not set (it set ${MODE_LABEL[agent.view.mode]}).`,
+    );
+    return true;
   }
 
   private fail(agent: Agent, err: unknown): void {
@@ -174,19 +466,19 @@ export class AgentManager extends EventEmitter {
         );
         return;
       }
-      if (message.permissionMode === 'bypassPermissions') {
-        agent.queue.close();
-        agent.session.close();
-        this.fail(
-          agent,
-          new Error(
-            'Stopped: the agent started in Bypass mode, which only the config file or a click on its card may set.',
-          ),
-        );
+      if (
+        message.permissionMode &&
+        this.tooLoose(agent, message.permissionMode)
+      )
         return;
-      }
       view.status = 'working';
       this.changed();
+    } else if (
+      message.type === 'system' &&
+      message.subtype === 'status' &&
+      message.permissionMode
+    ) {
+      this.tooLoose(agent, message.permissionMode);
     } else if (
       message.type === 'assistant' &&
       message.parent_tool_use_id === null

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { AgentView } from '../shared/types';
 import type { AgentManager } from './agentManager';
+import { MODE_LABEL } from './permissions';
 import type { Sdk } from './sdk';
 
 export const TOOL_SERVER = 'orchestrator';
@@ -100,8 +101,12 @@ export function createToolHandlers(
 // Short status text for the model: kept small because it costs context and usage.
 export function summarize(view: AgentView): string {
   const lines = [
-    `${view.project}: ${view.status}, started ${clock(view.startedAt)}.`,
+    `${view.project}: ${view.status}, started ${clock(view.startedAt)}, mode ${MODE_LABEL[view.mode]}.`,
   ];
+  if (view.approvals.length)
+    lines.push(
+      `Waiting for the user to approve: ${view.approvals.map((a) => a.action).join('; ')}.`,
+    );
   if (view.error) lines.push(`Error: ${view.error}`);
   if (view.lastResult) lines.push(`Last result: ${view.lastResult}`);
   const recent = view.activity

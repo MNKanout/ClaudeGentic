@@ -227,3 +227,81 @@ describe('Conversation, failures said out loud', () => {
     ]);
   });
 });
+
+describe('Conversation with commands', () => {
+  function withCommands(consume: (text: string) => boolean) {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    const handled: [string, unknown][] = [];
+    let cleared = 0;
+    const commands = {
+      handle: (text: string, turn: unknown) => {
+        handled.push([text, turn]);
+        return consume(text);
+      },
+      spokeOther: () => cleared++,
+    };
+    const transcript: string[] = [];
+    new Conversation(
+      orchestrator,
+      bridge,
+      (_s, t) => transcript.push(t),
+      commands,
+    );
+    return {
+      orchestrator,
+      bridge,
+      handled,
+      transcript,
+      cleared: () => cleared,
+    };
+  }
+
+  it('lets commands take a spoken turn first, with its overlap flag', () => {
+    const { orchestrator, bridge, handled, transcript } = withCommands(
+      (text) => text === 'yes',
+    );
+    bridge.emit('transcript', 'yes', 5, false);
+    bridge.emit('transcript', 'what is billing doing', 6, false);
+    // An older voice process sends no flag: counted as overlap.
+    bridge.emit('transcript', 'yes', 7);
+    expect(handled).toEqual([
+      ['yes', { epoch: 5, overlap: false }],
+      ['what is billing doing', { epoch: 6, overlap: false }],
+      ['yes', { epoch: 7, overlap: true }],
+    ]);
+    expect(orchestrator.sent).toEqual(['what is billing doing']);
+    expect(transcript).toEqual(['yes', 'what is billing doing', 'yes']);
+  });
+
+  it('lets commands take typed text too, never as overlapping', () => {
+    const orchestrator = new FakeOrchestrator();
+    const handled: [string, unknown][] = [];
+    const conversation = new Conversation(
+      orchestrator,
+      new FakeBridge(),
+      () => {},
+      {
+        handle: (text, turn) => {
+          handled.push([text, turn]);
+          return text === 'allow billing';
+        },
+        spokeOther: () => {},
+      },
+    );
+    conversation.typed('allow billing');
+    conversation.typed('status');
+    expect(handled).toEqual([
+      ['allow billing', { overlap: false }],
+      ['status', { overlap: false }],
+    ]);
+    expect(orchestrator.sent).toEqual(['status']);
+  });
+
+  it('tells commands whenever the orchestrator speaks', () => {
+    const { orchestrator, cleared } = withCommands(() => false);
+    orchestrator.emit('sentence', 'Do you want me to start it?');
+    orchestrator.emit('failure', 'boom');
+    expect(cleared()).toBe(2);
+  });
+});

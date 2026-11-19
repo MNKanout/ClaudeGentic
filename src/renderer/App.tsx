@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppState } from '../shared/types';
-import { AgentCard } from './AgentCard';
+import type { AppState, Mode } from '../shared/types';
+import { AgentCard, MODE_NAME } from './AgentCard';
 import { Transcript } from './Transcript';
 import { type MicStatus, VoiceClient } from './voiceClient';
 
@@ -9,7 +9,11 @@ const EMPTY: AppState = {
   transcript: [],
   orchestratorBusy: false,
   voice: { status: 'stopped' },
+  globalMode: 'manual',
 };
+
+// Bypass is never global: it is set on one card at a time.
+const GLOBAL_MODES: Mode[] = ['manual', 'acceptEdits', 'auto'];
 
 const MIC_LABEL: Record<MicStatus, string> = {
   off: 'Voice off',
@@ -86,7 +90,28 @@ export function App() {
           >
             {muted ? 'Unmute' : 'Mute'}
           </button>
+          <label className="mode-control">
+            All agents
+            <select
+              value={state.globalMode}
+              onChange={(event) =>
+                window.api.setGlobalMode(event.target.value as Mode)
+              }
+              data-testid="global-mode"
+            >
+              {GLOBAL_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {MODE_NAME[mode]}
+                </option>
+              ))}
+            </select>
+          </label>
         </header>
+        {state.configError && (
+          <p className="error" data-testid="config-error">
+            Config: {state.configError}
+          </p>
+        )}
         {state.voice.status === 'error' && state.voice.text && (
           <p className="error">{state.voice.text}</p>
         )}

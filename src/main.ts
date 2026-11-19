@@ -1,15 +1,22 @@
 import {
   app,
   BrowserWindow,
+  type IpcMainEvent,
   ipcMain,
   session,
   systemPreferences,
 } from 'electron';
-import os from 'node:os';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
-import type { AppState, TranscriptEntry } from './shared/types';
+import {
+  type AppState,
+  MODES,
+  type Mode,
+  type TranscriptEntry,
+} from './shared/types';
 import { AgentManager, type QueryFn } from './main/agentManager';
+import { Commands } from './main/commands';
+import { configPath, expandHome, loadConfig } from './main/config';
 import { Orchestrator } from './main/orchestrator';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
@@ -46,9 +53,11 @@ if (TEST_AUDIO) {
 // One switch: a second disable-features would replace the first.
 app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 
-// Phase 4 moves these into a config file.
-const PROJECTS_ROOT = path.join(os.homedir(), 'dev');
-const ORCHESTRATOR_MODEL = 'haiku';
+// Read once, at startup: a change takes effect when the app restarts.
+// Automated tests may point at their own config file.
+const CONFIG_FILE = (TEST_MODE && process.env.VO_TEST_CONFIG) || configPath();
+const { config, error: configError } = loadConfig(CONFIG_FILE);
+const PROJECTS_ROOT = expandHome(config.projectsRoot);
 const MAX_TRANSCRIPT = 200;
 
 let mainWindow: BrowserWindow | undefined;
@@ -56,6 +65,7 @@ let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
 let voice: VoiceProcess | undefined;
 let conversation: Conversation | undefined;
+let commands: Commands | undefined;
 // The control channel to the voice process (transcripts in, speech out).
 const bridge = new VoiceBridge();
 // Barge-in test only: repeat each spoken turn instead of asking Claude, so the
@@ -73,6 +83,8 @@ function state(): AppState {
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
     voice: voice?.state ?? { status: 'stopped' },
+    globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
+    ...(configError ? { configError } : {}),
   };
 }
 
@@ -94,8 +106,29 @@ function addTranscript(
 async function startCore(): Promise<void> {
   const sdk = await loadSdk();
   const queryFn = sdk.query as unknown as QueryFn;
-  manager = new AgentManager(queryFn);
+  manager = new AgentManager(queryFn, {
+    globalMode: config.defaultPermissionMode,
+    projectModes: Object.fromEntries(
+      Object.entries(config.projects).map(([name, p]) => [
+        name,
+        p.permissionMode,
+      ]),
+    ),
+    // Agents may not touch the config file (it could give them Bypass).
+    protectedDir: path.dirname(CONFIG_FILE),
+  });
   manager.on('change', broadcast);
+  commands = new Commands(
+    manager,
+    {
+      say: (text) => bridge.say(text, bridge.latestEpoch),
+      epoch: () => bridge.latestEpoch,
+    },
+    (text) => addTranscript('system', text),
+  );
+  manager.on('approval', (project, approval) =>
+    commands?.announce(project, approval),
+  );
   // Automated tests may only touch the throwaway ~/dev/vo-sandbox.
   const handlers = createToolHandlers(
     manager,
@@ -105,7 +138,7 @@ async function startCore(): Promise<void> {
   orchestrator = new Orchestrator(
     queryFn,
     buildToolServer(sdk, handlers),
-    ORCHESTRATOR_MODEL,
+    config.orchestratorModel,
   );
   orchestrator.on('reply', (text: string) =>
     addTranscript('orchestrator', text),
@@ -113,7 +146,12 @@ async function startCore(): Promise<void> {
   orchestrator.on('failure', (text: string) => addTranscript('system', text));
   orchestrator.on('busy', broadcast);
   if (!TEST_ECHO) {
-    conversation = new Conversation(orchestrator, bridge, addTranscript);
+    conversation = new Conversation(
+      orchestrator,
+      bridge,
+      addTranscript,
+      commands,
+    );
     orchestrator.start();
   }
 }
@@ -130,7 +168,52 @@ ipcMain.handle('voice-connect-info', () => voice?.connectInfo());
 ipcMain.on('test-mode', (event) => {
   event.returnValue = TEST_MODE;
 });
-ipcMain.on('send', async (_event, text: unknown) => {
+// Only the app's own window may act for the user.
+function fromApp(event: IpcMainEvent): boolean {
+  return event.sender === mainWindow?.webContents;
+}
+
+function isMode(value: unknown): value is Mode {
+  return (
+    typeof value === 'string' && (MODES as readonly string[]).includes(value)
+  );
+}
+
+// The global switch on the dashboard. Bypass is never global.
+ipcMain.on('set-global-mode', (event, mode: unknown) => {
+  if (!fromApp(event) || !isMode(mode) || mode === 'bypass') return;
+  manager?.setGlobalMode(mode);
+});
+
+// A card's mode control: a mode, or null for the project's or global mode.
+// Bypass only when the user confirmed it on the card.
+ipcMain.on(
+  'set-agent-mode',
+  (event, project: unknown, mode: unknown, confirmed: unknown) => {
+    if (!fromApp(event) || typeof project !== 'string') return;
+    if (mode !== null && !isMode(mode)) return;
+    if (mode === 'bypass' && confirmed !== true) return;
+    try {
+      manager?.setAgentMode(project, mode ?? undefined, 'click');
+    } catch {
+      // The card is gone; nothing to change.
+    }
+  },
+);
+
+// Allow or Deny on a card.
+ipcMain.on(
+  'answer-approval',
+  (event, project: unknown, id: unknown, allow: unknown) => {
+    if (!fromApp(event)) return;
+    if (typeof project !== 'string' || typeof id !== 'string') return;
+    if (typeof allow !== 'boolean') return;
+    manager?.answer(project, id, allow);
+  },
+);
+
+ipcMain.on('send', async (event, text: unknown) => {
+  if (!fromApp(event)) return;
   if (typeof text !== 'string' || !text.trim()) return;
   await coreReady;
   if (conversation) {
@@ -172,6 +255,7 @@ function startVoice(): void {
   voice = new VoiceProcess({
     voiceDir: path.join(app.getAppPath(), 'voice'),
     allowedOrigin: appOrigin(appPage),
+    kokoroVoice: config.kokoroVoice,
   });
   voice.on('state', () => {
     // Follow the voice process: connect the control channel once it is

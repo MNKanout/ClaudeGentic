@@ -5,7 +5,9 @@
 //   from Python: {type: 'hello', epoch} when the channel opens
 //                {type: 'user-speaking', epoch, interrupted} when the user
 //                  starts talking (interrupted: over the app's speech)
-//                {type: 'transcript', text, epoch} when their turn ends
+//                {type: 'transcript', text, epoch, overlap} when their turn
+//                  ends (overlap: the turn began while the app was speaking
+//                  or just after, so it may be the app's own voice)
 //   to Python:   {type: 'say', text, epoch} one sentence of a reply to speak
 // The epoch counts the user's turns. A reply is tagged with the epoch of the
 // turn it answers, and Python only speaks text tagged with the current one,
@@ -21,7 +23,7 @@ export const MAX_TEXT = 2000;
 type Incoming =
   | { type: 'hello'; epoch: number }
   | { type: 'user-speaking'; epoch: number; interrupted: boolean }
-  | { type: 'transcript'; text: string; epoch: number };
+  | { type: 'transcript'; text: string; epoch: number; overlap: boolean };
 
 export function parseIncoming(data: unknown): Incoming | undefined {
   if (typeof data !== 'string') return undefined;
@@ -37,8 +39,14 @@ export function parseIncoming(data: unknown): Incoming | undefined {
   if (type === 'hello') return { type, epoch };
   if (type === 'user-speaking')
     return { type, epoch, interrupted: interrupted === true };
+  // A missing overlap flag counts as overlap: the safe side.
   if (type === 'transcript' && typeof text === 'string' && text.trim())
-    return { type, text: text.trim().slice(0, MAX_TEXT), epoch };
+    return {
+      type,
+      text: text.trim().slice(0, MAX_TEXT),
+      epoch,
+      overlap: message.overlap !== false,
+    };
   return undefined;
 }
 
@@ -72,12 +80,14 @@ export class VoiceBridge extends EventEmitter {
     return this.ws?.readyState === 1; // OPEN
   }
 
-  // Speak one sentence of the reply to the user's turn `epoch`.
-  say(text: string, epoch: number): void {
-    if (!this.connected || !text.trim()) return;
+  // Speak one sentence of the reply to the user's turn `epoch`. False if it
+  // could not be sent.
+  say(text: string, epoch: number): boolean {
+    if (!this.connected || !text.trim()) return false;
     this.ws!.send(
       JSON.stringify({ type: 'say', text: text.slice(0, MAX_TEXT), epoch }),
     );
+    return true;
   }
 
   private open(): void {
@@ -98,7 +108,7 @@ export class VoiceBridge extends EventEmitter {
       if (message.type === 'user-speaking')
         this.emit('user-speaking', message.epoch, message.interrupted);
       else if (message.type === 'transcript')
-        this.emit('transcript', message.text, message.epoch);
+        this.emit('transcript', message.text, message.epoch, message.overlap);
     });
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return;

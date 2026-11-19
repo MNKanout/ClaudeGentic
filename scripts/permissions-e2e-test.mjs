@@ -8,8 +8,9 @@
 //    so out loud.
 // 3. A typed task starts an agent in vo-sandbox that runs two shell
 //    commands. Each needs approval: it shows on the card and is announced
-//    from fixed phrases. The first is answered with a typed "yes", the
-//    second with a click on Allow.
+//    from fixed phrases. The microphone answers the first with "Allow vo
+//    sandbox." and the second with a bare "Yes." (a spare "Yes." follows in
+//    case the second request comes late).
 // 4. The card's mode control: Accept edits, then Bypass (only after the
 //    confirm step), then a typed "switch vo sandbox to manual". A typed
 //    request for Bypass is refused.
@@ -116,7 +117,13 @@ const wav = makeWav(work, [
   'Switch everything to bypass.',
   7,
   'Set everything to manual.',
-  6,
+  40,
+  'Allow vo sandbox.',
+  12,
+  'Yes.',
+  12,
+  'Yes.',
+  8,
 ]);
 const stopApp = startApp(work, wav.file, { VO_TEST_CONFIG: config });
 try {
@@ -125,10 +132,12 @@ try {
     () => evaluate('window.voiceTrace?.samples.length > 0'),
     240_000,
   );
-  // Watch the global mode while the microphone file plays.
+  // The microphone file starts with the connection.
+  const started = Date.now();
+  // Watch the global mode while the mode commands play.
   const seen = new Set();
-  const until = Date.now() + (wav.secs + 6) * 1000;
-  while (Date.now() < until) {
+  const modesDone = started + (wav.starts[2].atSecs + 10) * 1000;
+  while (Date.now() < modesDone) {
     seen.add((await state()).globalMode);
     await sleep(250);
   }
@@ -145,7 +154,7 @@ try {
     (e) => e.speaker === 'orchestrator',
   );
 
-  // 3. Approvals.
+  // 3. Approvals, answered by the microphone.
   await evaluate(`window.api.send(${JSON.stringify(TASK)})`);
   s = await waitFor(
     'the first approval',
@@ -153,45 +162,23 @@ try {
       const now = await state();
       return card(now)?.approvals.length ? now : undefined;
     },
-    180_000,
+    (wav.starts[3].atSecs - 2) * 1000 - (Date.now() - started),
   );
   checks.agentStartsInManual = card(s).mode === 'manual';
-  checks.approvalOnCard = await exists('[data-testid="approval"]');
+  checks.approvalOnCard =
+    (await exists('[data-testid="approval"]')) &&
+    (
+      await evaluate(
+        `document.querySelector('[data-testid="approval-full"]')?.textContent`,
+      )
+    )?.startsWith('touch phase4-a.txt');
   checks.approvalAnnounced = systemLines(s).some((t) =>
     /^vo sandbox wants to (run touch|run a shell command)\. Answer yes or no for vo sandbox\.$/.test(
       t,
     ),
   );
-  await evaluate("window.api.send('yes')");
-  s = await waitFor(
-    'the first approval to clear',
-    async () => {
-      const now = await state();
-      return card(now)?.approvals.length === 0 ? now : undefined;
-    },
-    20_000,
-  );
-  checks.typedYesAllowed = systemLines(s).includes(
-    'Done, vo sandbox may continue.',
-  );
-
-  // The second command: allow it with a click (if it asks separately).
-  const second = await waitFor(
-    'a second approval or the end of the task',
-    async () => {
-      const now = await state();
-      const agent = card(now);
-      if (agent?.approvals.length) return 'approval';
-      if (agent && agent.status !== 'working' && agent.status !== 'starting')
-        return 'done';
-      return undefined;
-    },
-    180_000,
-  );
-  report.secondRequest = second;
-  if (second === 'approval') {
-    checks.clickAllowed = await click('[data-testid="approval-allow"]');
-  }
+  // Let the rest of the microphone file play, and the agent finish.
+  await sleep(Math.max(0, started + (wav.secs + 4) * 1000 - Date.now()));
   s = await waitFor(
     'the agent to finish',
     async () => {
@@ -201,7 +188,22 @@ try {
         ? now
         : undefined;
     },
-    180_000,
+    120_000,
+  );
+  // Each spoken answer, and what the app said right after it.
+  const answers = s.transcript.flatMap((e, i) =>
+    e.speaker === 'you' && e.via === 'voice'
+      ? [[e.text, s.transcript[i + 1]?.text]]
+      : [],
+  );
+  report.spokenAnswers = answers;
+  const allowedTouch = (reply) =>
+    /^Done, vo sandbox may run (touch|a shell command)\.$/.test(reply ?? '');
+  checks.spokenNamedAllowed = answers.some(
+    ([said, reply]) => /^allow/i.test(said) && allowedTouch(reply),
+  );
+  checks.spokenYesAllowed = answers.some(
+    ([said, reply]) => /^yes\W*$/i.test(said) && allowedTouch(reply),
   );
   checks.commandsRan = FILES.every((file) => existsSync(file));
 

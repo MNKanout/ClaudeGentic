@@ -448,3 +448,29 @@ describe('VoiceBridge, review: the overlap flag', () => {
     expect(bridge.say('hello', 1)).toBe(true);
   });
 });
+
+describe('VoiceBridge, advisor: every lost channel is reported', () => {
+  it('reports disconnect() at once, even before the socket finishes closing', () => {
+    const bridge = makeBridge(SlowClosingSocket);
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made as SlowClosingSocket[];
+    socket.open();
+    bridge.disconnect();
+    expect(events).toEqual(['connected', 'disconnected']);
+    socket.finishClose(); // late: not reported twice
+    expect(events).toEqual(['connected', 'disconnected']);
+    bridge.disconnect(); // nothing left to drop
+    expect(events).toEqual(['connected', 'disconnected']);
+  });
+
+  it('reports the old channel when a new address replaces it', () => {
+    const bridge = makeBridge(SlowClosingSocket);
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    (FakeSocket.made[0] as SlowClosingSocket).open();
+    bridge.connect('http://127.0.0.1:2', 's2');
+    expect(events).toEqual(['connected', 'disconnected']);
+    expect(FakeSocket.made).toHaveLength(2);
+  });
+});

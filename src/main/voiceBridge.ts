@@ -72,8 +72,18 @@ export class VoiceBridge extends EventEmitter {
   disconnect(): void {
     this.target = undefined;
     clearTimeout(this.retry);
-    this.ws?.close();
+    this.drop();
+  }
+
+  // Close the current socket ourselves. Its own close event is ignored once
+  // it is no longer current, so say here that the channel went away.
+  private drop(): void {
+    const ws = this.ws;
+    if (!ws) return;
+    const wasOpen = ws.readyState === 1; // OPEN
     this.ws = undefined;
+    ws.close();
+    if (wasOpen) this.emit('disconnected');
   }
 
   get connected(): boolean {
@@ -92,7 +102,7 @@ export class VoiceBridge extends EventEmitter {
 
   private open(): void {
     clearTimeout(this.retry);
-    this.ws?.close();
+    this.drop();
     const target = this.target;
     if (!target) return;
     // Node's WebSocket (undici) accepts headers; browsers cannot set them.

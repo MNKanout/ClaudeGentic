@@ -600,13 +600,20 @@ export function describeTool(name: string, input: unknown): string {
 }
 
 // The whole call, for the card: the user must see exactly what they allow.
+// A shell command comes first, as typed; then any other fields (such as
+// run_in_background). The agent's own description of it is left out: it is
+// the agent's words, and could make a command look harmless.
 const MAX_FULL = 5000;
-function fullInput(input: Record<string, unknown>): string {
-  const keys = Object.keys(input);
-  const text =
-    keys.length === 1 && typeof input.command === 'string'
-      ? input.command
-      : JSON.stringify(input, null, 2);
+export function fullInput(input: Record<string, unknown>): string {
+  let text: string;
+  if (typeof input.command === 'string') {
+    const { command, description: _description, ...rest } = input;
+    text = Object.keys(rest).length
+      ? `${command}\n\n${JSON.stringify(rest, null, 2)}`
+      : command;
+  } else {
+    text = JSON.stringify(input, null, 2);
+  }
   return text.length > MAX_FULL ? `${text.slice(0, MAX_FULL - 1)}…` : text;
 }
 

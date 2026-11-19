@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AgentManager } from './agentManager';
+import { AgentManager, fullInput } from './agentManager';
 import { fakeQuery, tick } from './testing';
 
 const texts = (manager: AgentManager, project: string) =>
@@ -1053,5 +1053,22 @@ describe('AgentManager, QA round 1', () => {
     );
     expect(decision?.behavior).toBe('deny');
     expect(announced).toEqual([]);
+  });
+});
+
+describe('fullInput (the call shown on the card)', () => {
+  it('shows a shell command first, then its other fields, never the description', () => {
+    expect(
+      fullInput({
+        command: 'npm test',
+        description: 'Run the harmless tests',
+        run_in_background: true,
+      }),
+    ).toBe('npm test\n\n{\n  "run_in_background": true\n}');
+    expect(fullInput({ command: 'ls', description: 'List files' })).toBe('ls');
+    expect(fullInput({ file_path: '/a', content: 'x' })).toBe(
+      '{\n  "file_path": "/a",\n  "content": "x"\n}',
+    );
+    expect(fullInput({ command: 'x'.repeat(6000) })).toHaveLength(5000);
   });
 });

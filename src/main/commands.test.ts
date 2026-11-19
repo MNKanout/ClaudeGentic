@@ -254,3 +254,127 @@ describe('Commands: modes', () => {
     expect(speech.said.at(-1)).toBe(LINES.unknownAgent);
   });
 });
+
+// --- Test-engineer review (Phase 4) -----------------------------------------
+
+describe('Commands, review: what a bare yes binds to', () => {
+  // "Only in the very next turn": a typed message to the orchestrator is a
+  // turn too, but it did not move the spoken-turn count, so the binding used
+  // to survive it.
+  it('a typed message to the orchestrator uses up the next turn (typed yes after)', () => {
+    const { commands, manager, speech, ask } = setup();
+    void ask('billing');
+    expect(commands.handle('what does it want', { overlap: false })).toBe(
+      false,
+    );
+    expect(commands.handle('yes', { overlap: false })).toBe(true);
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a typed message to the orchestrator uses up the next turn (spoken yes after)', () => {
+    const { commands, manager, ask } = setup();
+    void ask('billing');
+    commands.handle('what does it want', { overlap: false });
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a turn that began before the prompt was spoken cannot answer it', () => {
+    const { commands, manager, speech, ask } = setup();
+    void ask('billing'); // spoken while the epoch is 10
+    // The user's turn 10 was already under way: its "yes" was for
+    // something else.
+    expect(commands.handle('yes', { epoch: 10, overlap: false })).toBe(true);
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('once the announced request is answered on the card, a bare yes answers nothing else', async () => {
+    const { commands, manager, speech, ask } = setup();
+    void ask('billing', 'rm -rf build'); // spoken first
+    const announced = ask('billing', 'npm install'); // spoken last: bound
+    const npm = manager
+      .get('billing')!
+      .approvals.find((a) => a.detail.includes('npm'))!;
+    manager.answer('billing', npm.id, true); // a click on the card
+    expect((await announced)?.behavior).toBe('allow');
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    expect(manager.get('billing')!.approvals[0].detail).toContain('rm -rf');
+  });
+
+  it('a request that could not be spoken clears the earlier binding (the safe side)', () => {
+    const { commands, manager, speech, ask } = setup();
+    void ask('billing', 'npm install');
+    speech.connected = false;
+    void ask('billing', 'git push'); // unspoken
+    speech.connected = true;
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    expect(waiting(manager.get('billing'))).toBe(2);
+  });
+});
+
+describe('Commands, review: named answers', () => {
+  it('a named deny goes through from an overlapping turn', async () => {
+    const { commands, ask } = setup();
+    const decision = ask('billing');
+    expect(commands.handle('deny billing', { epoch: 11, overlap: true })).toBe(
+      true,
+    );
+    expect((await decision)?.behavior).toBe('deny');
+  });
+
+  it('a named allow from an overlapping turn changes nothing', () => {
+    const { commands, manager, speech, ask } = setup();
+    void ask('billing');
+    commands.handle('allow billing', { epoch: 11, overlap: true });
+    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  // BUG (important): "allow <project>" answers the project's OLDEST waiting
+  // request, which may be one the user never heard (it came while the voice
+  // process was offline, or its prompt was cut off), while the user is
+  // answering the prompt they just heard. Expected: it answers the request
+  // whose prompt was spoken last for that project, if still waiting.
+  it.fails('"allow <project>" answers the request the user heard, not an older unspoken one', async () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.connected = false;
+    void ask('billing', 'rm -rf ~'); // never spoken
+    speech.connected = true;
+    const heard = ask('billing', 'npm install'); // "billing wants to run npm"
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    const [left] = manager.get('billing')!.approvals;
+    expect(left.detail).toContain('rm -rf');
+    expect((await heard)?.behavior).toBe('allow');
+  });
+});
+
+describe('Commands, review: modes', () => {
+  it('tightens a clicked-Bypass agent from an overlapping turn', () => {
+    const { commands, manager, sessions } = setup();
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'bypass', 'click');
+    commands.handle('switch billing to auto', { epoch: 11, overlap: true });
+    expect(manager.get('billing')!.mode).toBe('auto');
+    expect(sessions[0].modes).toEqual(['bypassPermissions', 'auto']);
+  });
+
+  it('never sets Bypass by voice, whatever the wording', () => {
+    const { commands, manager, sessions } = setup();
+    manager.start('billing', '/dev/billing', 'task');
+    for (const text of [
+      'Switch billing to Bypass.',
+      'set the billing agent to by pass mode',
+      'put billing on bypass',
+      'switch everything to bypass',
+      'set all agents to bypass mode',
+    ])
+      expect(commands.handle(text, { epoch: 11, overlap: false })).toBe(true);
+    expect(manager.get('billing')!.mode).toBe('manual');
+    expect(manager.getGlobalMode()).toBe('manual');
+    expect(sessions[0].modes).toEqual([]);
+  });
+});

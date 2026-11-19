@@ -89,6 +89,8 @@ export class Commands {
       this.onMode(command, turn);
       return true;
     }
+    // A turn for the orchestrator (typed ones too) uses up the next turn.
+    this.lastPrompt = undefined;
     return false;
   }
 

@@ -388,3 +388,63 @@ describe('VoiceBridge text caps', () => {
     expect(JSON.parse(socket.sent[0]).epoch).toBe(epoch + 1);
   });
 });
+
+// --- Test-engineer review (Phase 4) -----------------------------------------
+
+describe('VoiceBridge, review: the overlap flag', () => {
+  it('counts anything but a real false as overlap', () => {
+    const overlap = (value: unknown) =>
+      (
+        parseIncoming(
+          JSON.stringify({
+            type: 'transcript',
+            text: 'yes',
+            epoch: 1,
+            overlap: value,
+          }),
+        ) as { overlap: boolean }
+      ).overlap;
+    expect(overlap(false)).toBe(false);
+    for (const value of [true, 0, null, '', 'no', [], {}]) {
+      expect(overlap(value), JSON.stringify(value)).toBe(true);
+    }
+  });
+
+  it('passes the flag on with the transcript', () => {
+    const bridge = makeBridge();
+    const seen: unknown[] = [];
+    bridge.on('transcript', (...args) => seen.push(args));
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({
+      type: 'transcript',
+      text: 'yes',
+      epoch: 2,
+      overlap: false,
+    });
+    socket.receive({
+      type: 'transcript',
+      text: 'yes',
+      epoch: 3,
+      overlap: true,
+    });
+    socket.receive({ type: 'transcript', text: 'yes', epoch: 4 });
+    expect(seen).toEqual([
+      ['yes', 2, false],
+      ['yes', 3, true],
+      ['yes', 4, true],
+    ]);
+  });
+
+  it('says whether a sentence could be sent', () => {
+    const bridge = makeBridge();
+    expect(bridge.say('hello', 1)).toBe(false);
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    expect(bridge.say('hello', 1)).toBe(false); // still connecting
+    socket.open();
+    expect(bridge.say('  ', 1)).toBe(false);
+    expect(bridge.say('hello', 1)).toBe(true);
+  });
+});

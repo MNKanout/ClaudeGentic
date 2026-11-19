@@ -178,3 +178,66 @@ describe('fixed lines', () => {
     }
   });
 });
+
+// --- Test-engineer review (Phase 4) -----------------------------------------
+
+describe('describeRequest, review', () => {
+  it.each([
+    // A sibling folder that shares the project's name as a prefix is outside.
+    [
+      'Write',
+      { file_path: '/p/billing-old/x.ts' },
+      'create a file outside the project',
+    ],
+    ['Edit', { file_path: '/p/billing/../billing/a.ts' }, 'change a file'],
+    ['MultiEdit', { file_path: '/p' }, 'change a file outside the project'],
+    ['Bash', { command: 'npm install\nrm -rf ~' }, 'run a shell command'],
+    ['Bash', { command: 'git commit -m "a\\"b"' }, 'run a shell command'],
+    ['Bash', { command: '  npm   test  ' }, 'run npm'],
+    ['Bash', { command: 'NPM install' }, 'run a shell command'],
+    ['Bash', { command: 'FOO=1 npm install' }, 'run a shell command'],
+    ['Bash', { command: '/bin/rm -rf build' }, 'run a shell command'],
+    ['Bash', { command: 42 }, 'run a shell command'],
+    ['bash', { command: 'ls' }, 'run ls'],
+  ])('%s %j -> %s', (tool, input, expected) => {
+    expect(
+      describeRequest(tool, input as Record<string, unknown>, '/p/billing'),
+    ).toBe(expected);
+  });
+});
+
+describe('parseAnswer and parseModeCommand, review', () => {
+  it.each(['yes yes', 'yes no', 'no yes', 'allow deny'])(
+    '%s is not an answer',
+    (text) => {
+      expect(parseAnswer(text, AGENTS)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['allow', true],
+    ['approve', true],
+    ['allow it please', true],
+    ['deny', false],
+  ])('%s alone is a bare answer', (text, allow) => {
+    expect(parseAnswer(text, AGENTS)).toEqual({ allow });
+  });
+
+  it('never matches a project two agents could be', () => {
+    expect(
+      parseAnswer('allow vo sandbox', ['vo-sandbox', 'vo_sandbox']),
+    ).toBeUndefined();
+    expect(
+      parseModeCommand('switch vo sandbox to auto', [
+        'vo-sandbox',
+        'vosandbox',
+      ]),
+    ).toEqual({ target: undefined, mode: 'auto' });
+  });
+
+  it('a project called "everything" cannot be singled out by voice', () => {
+    expect(
+      parseModeCommand('switch everything to auto', ['everything']),
+    ).toEqual({ target: ALL, mode: 'auto' });
+  });
+});

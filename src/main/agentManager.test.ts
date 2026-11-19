@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, symlinkSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AgentManager } from './agentManager';
 import { fakeQuery, tick } from './testing';
@@ -592,5 +595,310 @@ describe('AgentManager, approvals', () => {
     ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
     expect(await run('Write', { file_path: '/dev/billing/x' })).toEqual({});
     expect(await run('Bash', { command: 'ls' })).toEqual({});
+  });
+});
+
+// --- Test-engineer review (Phase 4) -----------------------------------------
+
+describe('AgentManager, review: modes', () => {
+  const status = (permissionMode: string) => ({
+    type: 'system',
+    subtype: 'status',
+    status: null,
+    permissionMode,
+  });
+
+  // A folder named like an Object.prototype key must not read a "project
+  // mode" from the prototype: that gave the session no explicit mode (the
+  // project's own settings then pick it) and tolerated any reported mode.
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])(
+    'gives a project named %s an explicit mode and still stops a looser one',
+    async (project) => {
+      const { queryFn, sessions } = fakeQuery();
+      const manager = new AgentManager(queryFn, {
+        globalMode: 'manual',
+        projectModes: {},
+      });
+      manager.start(project, `/dev/${project}`, 'task');
+      expect(sessions[0].options.permissionMode).toBe('default');
+      expect(manager.get(project)).toMatchObject({
+        mode: 'manual',
+        modeSource: 'global',
+      });
+      sessions[0].emit(status('bypassPermissions'));
+      await tick();
+      expect(manager.isRunning(project)).toBe(false);
+      expect(sessions[0].closed).toBe(true);
+    },
+  );
+
+  it('stops an agent whose init reports Bypass when the app set Manual', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      permissionMode: 'bypassPermissions',
+    });
+    await tick();
+    expect(manager.isRunning('billing')).toBe(false);
+    expect(manager.get('billing')!.error).toContain('Bypass');
+  });
+
+  it('accepts the modes that never act unasked, and stops on an unknown one', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    for (const mode of ['default', 'plan', 'dontAsk']) {
+      sessions[0].emit(status(mode));
+      await tick();
+      expect(manager.isRunning('billing'), mode).toBe(true);
+    }
+    // A mode this app does not know counts as the loosest.
+    sessions[0].emit(status('somethingNew'));
+    await tick();
+    expect(manager.isRunning('billing')).toBe(false);
+  });
+
+  it('stops a clicked-Bypass agent that still reports Bypass after the global switch to Manual', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'bypass', 'click');
+    await tick();
+    manager.setGlobalMode('manual');
+    expect(sessions[0].modes).toEqual(['bypassPermissions', 'default']);
+    await tick();
+    sessions[0].emit(status('bypassPermissions'));
+    await tick();
+    expect(manager.isRunning('billing')).toBe(false);
+  });
+
+  it('keeps "everything to Manual" for a stopped agent when it restarts', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'bypass', 'click');
+    sessions[0].close();
+    await tick();
+    manager.setGlobalMode('manual');
+    manager.start('billing', '/dev/billing', 'again');
+    expect(sessions[1].options.permissionMode).toBe('default');
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+
+  it('never loosens a project the config keeps stricter than a looser global mode', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: { billing: 'manual' },
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setGlobalMode('auto');
+    expect(manager.get('billing')).toMatchObject({
+      mode: 'manual',
+      modeSource: 'project',
+    });
+    expect(sessions[0].modes).toEqual([]);
+  });
+
+  it('refuses a mode change for an agent that does not exist', () => {
+    const { queryFn } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    expect(() => manager.setAgentMode('ghost', 'auto', 'click')).toThrow(
+      'No agent',
+    );
+  });
+
+  // BUG (minor): when a loosening switch fails, the card keeps showing the
+  // looser mode (and the override stays) while the session is still in the
+  // stricter one. Expected: the view goes back to the mode the session is in.
+  it.fails('shows the real mode after a loosening switch fails', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].modeFailure = new Error('refused');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    await tick();
+    expect(manager.isRunning('billing')).toBe(true);
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+});
+
+describe('AgentManager, review: approvals', () => {
+  const askWith = (
+    session: { options: { canUseTool?: unknown } },
+    tool: string,
+    input: Record<string, unknown>,
+    signal: AbortSignal = new AbortController().signal,
+  ) =>
+    (
+      session.options.canUseTool as (
+        ...args: unknown[]
+      ) => Promise<{ behavior: string }>
+    )(tool, input, { signal, toolUseID: 't' });
+
+  // An already-aborted signal never fires 'abort', so the request used to
+  // wait on the card (announced, bindable to a bare yes) until the session
+  // ended.
+  it('denies at once a request whose signal is already aborted', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    const announced: unknown[] = [];
+    manager.on('approval', (...args) => announced.push(args));
+    manager.start('billing', '/dev/billing', 'task');
+    const decision = askWith(
+      sessions[0],
+      'Bash',
+      { command: 'make' },
+      AbortSignal.abort(),
+    );
+    expect((await decision).behavior).toBe('deny');
+    expect(manager.get('billing')!.approvals).toEqual([]);
+    expect(announced).toEqual([]);
+  });
+
+  it('refuses a request that comes in after the agent was stopped', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'status',
+      status: null,
+      permissionMode: 'bypassPermissions',
+    });
+    await tick();
+    expect(manager.isRunning('billing')).toBe(false);
+    const decision = askWith(sessions[0], 'Bash', { command: 'make' });
+    expect((await decision).behavior).toBe('deny');
+    expect(manager.get('billing')!.approvals).toEqual([]);
+  });
+
+  it('an old request cannot be answered after a restart, and the new one waits', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    const old = askWith(sessions[0], 'Bash', { command: 'make' });
+    const [oldView] = manager.get('billing')!.approvals;
+    sessions[0].close();
+    await tick();
+    expect((await old).behavior).toBe('deny');
+    manager.start('billing', '/dev/billing', 'again');
+    void askWith(sessions[1], 'Bash', { command: 'make' });
+    expect(manager.answer('billing', oldView.id, true)).toBe(false);
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+});
+
+describe('AgentManager, review: the protected folder', () => {
+  const dir = '/Users/me/.voice-orchestrator';
+  function guarded(cwd = '/Users/me/dev/billing') {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: dir,
+    });
+    manager.start('billing', cwd, 'task');
+    const options = sessions[0].options;
+    const ask = (tool: string, input: Record<string, unknown>) =>
+      (
+        options.canUseTool as (
+          ...args: unknown[]
+        ) => Promise<{ behavior: string }>
+      )(tool, input, { signal: new AbortController().signal, toolUseID: 't' });
+    const hook = options.hooks!.PreToolUse![0].hooks[0];
+    const hookDenies = async (tool_name: string, tool_input: unknown) =>
+      JSON.stringify(
+        await hook(
+          { hook_event_name: 'PreToolUse', tool_name, tool_input } as never,
+          't',
+          { signal: new AbortController().signal },
+        ),
+      ).includes('"deny"');
+    return { manager, ask, hookDenies };
+  }
+
+  it('also covers notebooks, multi-edits and searches of the folder', async () => {
+    const { hookDenies } = guarded();
+    expect(
+      await hookDenies('NotebookEdit', { notebook_path: `${dir}/x.ipynb` }),
+    ).toBe(true);
+    expect(
+      await hookDenies('MultiEdit', { file_path: `${dir}/config.json` }),
+    ).toBe(true);
+    expect(await hookDenies('Grep', { pattern: 'x', path: dir })).toBe(true);
+    expect(
+      await hookDenies('Write', {
+        file_path: '/Users/me/.voice-orchestrator2/x',
+      }),
+    ).toBe(false);
+  });
+
+  // BUG (important): macOS file systems are case-insensitive by default, so
+  // ~/.Voice-Orchestrator/config.json is the config file. The guard compares
+  // paths and the shell command case-sensitively, so in Auto or Bypass an
+  // agent can rewrite the config (e.g. give a project Bypass at next start).
+  it.fails('refuses a differently cased path to the folder', async () => {
+    const { ask, hookDenies } = guarded();
+    const file = '/Users/me/.Voice-Orchestrator/config.json';
+    expect(await hookDenies('Write', { file_path: file })).toBe(true);
+    expect(await hookDenies('Bash', { command: `echo {} > ${file}` })).toBe(
+      true,
+    );
+    expect((await ask('Write', { file_path: file })).behavior).toBe('deny');
+  });
+
+  // GAP (conditional): the guard resolves relative paths against Electron's
+  // working directory, not the agent's, and does not expand "~". If the CLI
+  // accepts such paths for its file tools, these reach the config file.
+  it.fails('refuses "~" and agent-relative paths to the folder', async () => {
+    const { hookDenies } = guarded();
+    expect(
+      await hookDenies('Write', {
+        file_path: '~/.voice-orchestrator/config.json',
+      }),
+    ).toBe(true);
+    expect(
+      await hookDenies('Edit', {
+        file_path: '../../.voice-orchestrator/config.json',
+      }),
+    ).toBe(true);
+  });
+
+  // GAP (limit of a path check): a symlink inside the project that points at
+  // the folder is not followed, so a write through it passes.
+  it.fails('refuses a write through a symlink to the folder', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'vo-guard-'));
+    const protectedDir = path.join(home, '.voice-orchestrator');
+    const project = path.join(home, 'dev', 'billing');
+    mkdirSync(protectedDir);
+    mkdirSync(project, { recursive: true });
+    symlinkSync(protectedDir, path.join(project, 'settings'));
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir,
+    });
+    manager.start('billing', project, 'task');
+    const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
+    expect(
+      await hook(
+        {
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Write',
+          tool_input: {
+            file_path: path.join(project, 'settings', 'config.json'),
+          },
+        } as never,
+        't',
+        { signal: new AbortController().signal },
+      ),
+    ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
   });
 });

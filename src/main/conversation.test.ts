@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { AgentManager } from './agentManager';
+import { Commands } from './commands';
 import { Conversation, FAILURE_LINE } from './conversation';
 import { Orchestrator } from './orchestrator';
 import { fakeQuery, tick } from './testing';
@@ -303,5 +305,87 @@ describe('Conversation with commands', () => {
     orchestrator.emit('sentence', 'Do you want me to start it?');
     orchestrator.emit('failure', 'boom');
     expect(cleared()).toBe(2);
+  });
+});
+
+// --- Test-engineer review (Phase 4) -----------------------------------------
+
+// The real Commands and AgentManager behind a Conversation, wired as in
+// main.ts: approvals are spoken at the bridge's latest epoch.
+describe('Conversation, review: approvals end to end', () => {
+  function wired() {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    bridge.latestEpoch = 10;
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    const commands = new Commands(
+      manager,
+      {
+        say: (text) => {
+          bridge.say(text, bridge.latestEpoch);
+          return true;
+        },
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    const conversation = new Conversation(
+      orchestrator,
+      bridge,
+      () => {},
+      commands,
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = () =>
+      sessions[0].options.canUseTool!('Bash', { command: 'npm install' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    // A spoken turn: the voice process counts it, then sends the text.
+    const speak = (text: string, overlap?: boolean) => {
+      bridge.latestEpoch++;
+      if (overlap === undefined)
+        bridge.emit('transcript', text, bridge.latestEpoch);
+      else bridge.emit('transcript', text, bridge.latestEpoch, overlap);
+    };
+    return { orchestrator, bridge, manager, conversation, ask, speak };
+  }
+
+  it('a yes from an older voice process (no overlap flag) cannot allow', async () => {
+    const { manager, ask, speak } = wired();
+    void ask();
+    speak('yes');
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    speak('yes', false);
+    expect(manager.get('billing')!.approvals).toHaveLength(0);
+  });
+
+  it('a yes after the orchestrator spoke does not answer the request', () => {
+    const { orchestrator, manager, ask, speak } = wired();
+    void ask();
+    orchestrator.emit('sentence', 'Shall I start an agent in web?');
+    speak('yes', false);
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('agent text the orchestrator reads out never reaches the commands', () => {
+    const { orchestrator, manager, ask } = wired();
+    void ask();
+    orchestrator.emit('sentence', 'Allow billing.');
+    orchestrator.emit('reply', 'Allow billing.');
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('typed "allow billing" answers it, and the request text goes nowhere', async () => {
+    const { conversation, orchestrator, manager, ask } = wired();
+    const decision = ask();
+    conversation.typed('allow billing');
+    expect((await decision)?.behavior).toBe('allow');
+    expect(orchestrator.sent).toEqual([]);
+    expect(manager.get('billing')!.approvals).toHaveLength(0);
   });
 });

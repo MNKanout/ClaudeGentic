@@ -123,7 +123,9 @@ export class AgentManager extends EventEmitter {
 
   // Its mode without an override of its own.
   private defaultModeOf(project: string): { mode: Mode; source: ModeSource } {
-    const configured = this.projectModes[project];
+    const configured = Object.hasOwn(this.projectModes, project)
+      ? this.projectModes[project]
+      : undefined;
     if (configured) return { mode: configured, source: 'project' };
     return { mode: this.globalMode, source: 'global' };
   }
@@ -298,7 +300,11 @@ export class AgentManager extends EventEmitter {
       );
       return Promise.resolve({ behavior: 'deny', message: PROTECTED_MESSAGE });
     }
-    if (agent.view.status === 'error' || agent.view.status === 'stopped')
+    if (
+      signal.aborted ||
+      agent.view.status === 'error' ||
+      agent.view.status === 'stopped'
+    )
       return Promise.resolve({ behavior: 'deny', message: CANCELLED_MESSAGE });
     return new Promise((resolve) => {
       const view: ApprovalView = {

@@ -730,3 +730,93 @@ def test_overlap_does_not_carry_into_the_next_turn():
         ],
         after_secs=0.1,
     ) == [True, False]
+
+
+# --- Test-engineer review (Phase 4) -------------------------------------------
+
+
+def test_a_turn_that_starts_while_a_prompt_is_queued_overlaps():
+    # The prompt was handed to Kokoro but isn't audible yet when the user
+    # starts: the turn may still hear part of it, so it is flagged.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.01
+    run_with_says(
+        control,
+        processor,
+        [(0.02, "billing wants to run npm. Answer yes or no for billing.", 0)],
+        [
+            SleepFrame(sleep=0.1),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+    )
+    transcripts = [m for m in control.sent if m["type"] == "transcript"]
+    assert transcripts == [{"type": "transcript", "text": "yes", "epoch": 1, "overlap": True}]
+
+
+def test_noise_over_the_app_flags_words_that_follow_in_the_same_turn():
+    # A turn with no words stays open (up to the stop timeout, 5 s by
+    # default), so words soon after noise over the app share its flag: the
+    # safe side.
+    assert overlap_of(
+        [
+            BotStartedSpeakingFrame(),
+            VADUserStartedSpeakingFrame(),  # noise over the app: no words
+            VADUserStoppedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [True]
+
+
+def test_a_wordless_overlapping_turn_that_timed_out_does_not_flag_the_next():
+    control = RecordingControl()
+    processor = ElectronBridge(
+        control,
+        user_turn_strategies=UserTurnStrategies(
+            start=[VADUserTurnStartStrategy()],
+            stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.1)],
+        ),
+        user_turn_stop_timeout=0.2,
+    )
+    processor.overlap_after_secs = 0.1
+    frames = [
+        BotStartedSpeakingFrame(),
+        VADUserStartedSpeakingFrame(),  # noise over the app: no words
+        VADUserStoppedSpeakingFrame(),
+        BotStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.6),  # the empty turn times out
+        VADUserStartedSpeakingFrame(),
+        transcript("yes"),
+        VADUserStoppedSpeakingFrame(),
+        SleepFrame(sleep=0.3),
+    ]
+    asyncio.run(run_test(processor, frames_to_send=frames))
+    transcripts = [m for m in control.sent if m["type"] == "transcript"]
+    assert transcripts == [{"type": "transcript", "text": "yes", "epoch": 2, "overlap": False}]
+
+
+def test_a_turn_in_the_gap_between_two_sentences_overlaps():
+    # Between two sentences the app may stop and start again; a turn that
+    # starts in the gap, within the window, is flagged.
+    assert overlap_of(
+        [
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            VADUserStartedSpeakingFrame(),
+            transcript("allow billing"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.5,
+    ) == [True]

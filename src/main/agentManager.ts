@@ -378,10 +378,12 @@ export class AgentManager extends EventEmitter {
     agent.view.modeSource = source;
     agent.view.defaultMode = this.defaultModeOf(project).mode;
     this.changed();
-    if (mode === before || !this.isRunning(project)) {
+    if (!this.isRunning(project)) {
       agent.allowedRank = sdkRank(SDK_MODE[mode]);
       return;
     }
+    // Nothing to switch (and a switch still in flight keeps its allowance).
+    if (mode === before) return;
     const target = SDK_MODE[mode];
     // While the switch is in flight the session may still report the old
     // mode, so allow the looser of the two until it is done.

@@ -23,7 +23,8 @@
     "test": "vitest run",
     "test:python": "cd voice && uv run pytest -q",
     "test:barge-in": "node scripts/barge-in-test.mjs",
-    "test:voice-e2e": "node scripts/voice-e2e-test.mjs"
+    "test:voice-e2e": "node scripts/voice-e2e-test.mjs",
+    "test:permissions-e2e": "node scripts/permissions-e2e-test.mjs"
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",

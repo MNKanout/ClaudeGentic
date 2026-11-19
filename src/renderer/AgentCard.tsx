@@ -81,9 +81,8 @@ export function AgentCard({ agent }: { agent: AgentView }) {
       )}
       {agent.approvals.map((approval) => (
         <div key={approval.id} className="approval" data-testid="approval">
-          <p>
-            Wants to {approval.action}: <code>{approval.detail}</code>
-          </p>
+          <p>Wants to {approval.action}:</p>
+          <pre data-testid="approval-full">{approval.full}</pre>
           <button
             type="button"
             onClick={() =>

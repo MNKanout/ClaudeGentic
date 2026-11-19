@@ -820,3 +820,37 @@ def test_a_turn_in_the_gap_between_two_sentences_overlaps():
         ],
         after_secs=0.5,
     ) == [True]
+
+
+def test_the_app_starting_to_speak_mid_segment_flags_the_turn():
+    # An announcement begins while the user is already talking: no new VAD
+    # start fires, but the turn still overlaps the app.
+    assert overlap_of(
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            BotStartedSpeakingFrame(),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [True]
+
+
+def test_the_app_speaking_between_turns_does_not_flag_the_next_one():
+    assert overlap_of(
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("status"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.2),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [False, False]

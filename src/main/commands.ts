@@ -55,6 +55,9 @@ type Prompt = { project: string; id: string; epoch: number; time: number };
 
 export class Commands {
   private lastPrompt?: Prompt;
+  // Per project, the request whose prompt was spoken last: what the user
+  // means by "allow <project>".
+  private heard = new Map<string, string>();
 
   constructor(
     private manager: ManagerLike,
@@ -69,7 +72,9 @@ export class Commands {
     const text = approvalPrompt(project, approval.action);
     this.note(text);
     this.lastPrompt = undefined;
-    this.bind(project, approval.id, this.speech.say(text));
+    const spoken = this.speech.say(text);
+    if (spoken) this.heard.set(project, approval.id);
+    this.bind(project, approval.id, spoken);
   }
 
   // The app said something else: a bare yes or no no longer answers the
@@ -96,15 +101,17 @@ export class Commands {
 
   private onAnswer(answer: Answer, turn: Turn): boolean {
     let project: string;
-    let id: string;
+    let approval: ApprovalView | undefined;
     if (answer.project) {
       project = answer.project;
-      const oldest = this.waiting(project)[0];
-      if (!oldest) {
+      // The one the user heard, if it still waits; else the oldest.
+      const waiting = this.waiting(project);
+      approval =
+        waiting.find((a) => a.id === this.heard.get(project)) ?? waiting[0];
+      if (!approval) {
         this.reply(LINES.nothingWaiting(project));
         return true;
       }
-      id = oldest.id;
     } else {
       const bound = this.boundPrompt(turn);
       if (!bound) {
@@ -113,16 +120,24 @@ export class Commands {
         this.reply(LINES.whichAgent);
         return true;
       }
-      ({ project, id } = bound);
+      project = bound.project;
+      approval = this.waiting(project).find((a) => a.id === bound.id)!;
     }
     if (answer.allow && turn.overlap) {
+      // Ask again in full, so the next answer is to a prompt the user heard
+      // (a bare yes in the next turn answers it).
       this.reply(LINES.overlap);
-      // "Say it again": a bare yes in the next turn still answers it.
-      this.bind(project, id, true);
+      this.announce(project, approval);
       return true;
     }
-    this.manager.answer(project, id, answer.allow);
-    this.reply(answer.allow ? LINES.allowed(project) : LINES.denied(project));
+    this.manager.answer(project, approval.id, answer.allow);
+    // Say what was answered: "allow billing" takes billing's oldest request,
+    // which may not be the one the user last heard.
+    this.reply(
+      answer.allow
+        ? LINES.allowed(project, approval.action)
+        : LINES.denied(project, approval.action),
+    );
     return true;
   }
 

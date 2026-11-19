@@ -11,6 +11,7 @@ import {
   parseModeCommand,
   sdkLabel,
   sdkRank,
+  settingsRules,
 } from './permissions';
 
 const AGENTS = ['billing', 'vo-sandbox'];
@@ -157,8 +158,9 @@ describe('fixed lines', () => {
     approvalPrompt('billing', 'run npm'),
     approvalPrompt('vo-sandbox', 'create a file outside the project'),
     ...AGENTS.flatMap((p) => [
-      LINES.allowed(p),
-      LINES.denied(p),
+      LINES.allowed(p, 'run npm'),
+      LINES.denied(p, 'change a file outside the project'),
+      LINES.allowed(p, 'use a tool'),
       LINES.nothingWaiting(p),
       ...MODES.map((m) => LINES.modeSet(p, m)),
     ]),
@@ -239,5 +241,35 @@ describe('parseAnswer and parseModeCommand, review', () => {
     expect(
       parseModeCommand('switch everything to auto', ['everything']),
     ).toEqual({ target: ALL, mode: 'auto' });
+  });
+});
+
+describe('settingsRules', () => {
+  it("collects deny and ask rules from the user's and the project's settings", async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'vo-rules-'));
+    const cwd = path.join(home, 'dev', 'billing');
+    mkdirSync(path.join(home, '.claude'), { recursive: true });
+    mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+    writeFileSync(
+      path.join(home, '.claude', 'settings.json'),
+      JSON.stringify({
+        permissions: { deny: ['Bash(rm:*)'], allow: ['Bash'] },
+      }),
+    );
+    writeFileSync(
+      path.join(cwd, '.claude', 'settings.json'),
+      JSON.stringify({ permissions: { ask: ['Bash(git push:*)'], deny: [7] } }),
+    );
+    writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), '{oops');
+    expect(settingsRules(cwd, home)).toEqual({
+      deny: ['Bash(rm:*)'],
+      ask: ['Bash(git push:*)'],
+    });
+    expect(
+      settingsRules(path.join(home, 'nowhere'), path.join(home, 'x')),
+    ).toEqual({ deny: [], ask: [] });
   });
 });

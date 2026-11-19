@@ -5,9 +5,12 @@
 // by voice), then its project's mode from the config file, then the global
 // mode. Bypass can only come from the config file or a confirmed click on a
 // card: never by voice, never from the orchestrator, never globally.
+import { readFileSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import type { Mode } from '../shared/types';
+import { expandHome } from './config';
 
 export const SDK_MODE: Record<Mode, PermissionMode> = {
   manual: 'default',
@@ -121,6 +124,87 @@ export function isInside(file: string, dir: string): boolean {
   );
 }
 
+// --- Keeping agents out of the app's own folder --------------------------------
+
+// Where a path really points, lower-cased for comparing (macOS disks ignore
+// case): ~ expanded, relative to the agent's folder, and symlinks resolved as
+// far as the path exists.
+export function realPath(p: string, cwd: string, home = os.homedir()): string {
+  let current = path.resolve(cwd, expandHome(p, home));
+  let rest = '';
+  for (;;) {
+    try {
+      return path.join(realpathSync(current), rest).toLowerCase();
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.join(current, rest).toLowerCase();
+      rest = path.join(path.basename(current), rest);
+      current = parent;
+    }
+  }
+}
+
+// True if a tool call would reach into `dir`. File tools are checked by
+// path; shell commands only by name (best effort: a determined command can
+// spell a path many ways).
+export function touchesDir(
+  input: Record<string, unknown>,
+  dir: string,
+  cwd: string,
+  home = os.homedir(),
+): boolean {
+  const target = realPath(dir, '/', home);
+  for (const key of ['file_path', 'notebook_path', 'path']) {
+    const value = input[key];
+    if (
+      typeof value === 'string' &&
+      isInside(realPath(value, cwd, home), target)
+    )
+      return true;
+  }
+  const command = input.command;
+  if (typeof command !== 'string') return false;
+  const lower = command.toLowerCase();
+  return (
+    lower.includes(path.basename(dir).toLowerCase()) ||
+    /\.voice-orch/.test(lower)
+  );
+}
+
+// --- Deny and ask rules from Claude's own settings ---------------------------
+
+export type Rules = { deny: string[]; ask: string[] };
+
+// The deny and ask rules in the user's and the project's Claude settings.
+// Agents run with managed settings that make Claude Code ignore those files'
+// rules (so their allow rules can't answer for the user); the deny and ask
+// rules are handed back to it this way, so they still apply.
+export function settingsRules(cwd: string, home = os.homedir()): Rules {
+  const rules: Rules = { deny: [], ask: [] };
+  const files = [
+    path.join(home, '.claude', 'settings.json'),
+    path.join(cwd, '.claude', 'settings.json'),
+    path.join(cwd, '.claude', 'settings.local.json'),
+  ];
+  for (const file of files) {
+    let permissions: unknown;
+    try {
+      permissions = JSON.parse(readFileSync(file, 'utf8'))?.permissions;
+    } catch {
+      continue; // missing or unreadable: Claude Code skips it too
+    }
+    if (!permissions || typeof permissions !== 'object') continue;
+    for (const kind of ['deny', 'ask'] as const) {
+      const list = (permissions as Record<string, unknown>)[kind];
+      if (Array.isArray(list))
+        rules[kind].push(
+          ...list.filter((rule): rule is string => typeof rule === 'string'),
+        );
+    }
+  }
+  return rules;
+}
+
 // "vo-sandbox" reads better as "vo sandbox".
 export function spokenName(project: string): string {
   return project.replace(/[-_.]+/g, ' ').trim();
@@ -134,9 +218,10 @@ export function approvalPrompt(project: string, action: string): string {
 // Everything else the app says about approvals and modes. None of these may
 // end in something that parses as an answer or a mode command (tested).
 export const LINES = {
-  allowed: (project: string) => `Done, ${spokenName(project)} may continue.`,
-  denied: (project: string) =>
-    `Okay, ${spokenName(project)} will do without it.`,
+  allowed: (project: string, action: string) =>
+    `Done, ${spokenName(project)} may ${action}.`,
+  denied: (project: string, action: string) =>
+    `Okay, ${spokenName(project)} won't ${action}.`,
   nothingWaiting: (project: string) =>
     `Nothing from ${spokenName(project)} is waiting for an answer.`,
   whichAgent: 'Which agent? Say allow or deny and its name.',

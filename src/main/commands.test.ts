@@ -76,7 +76,7 @@ describe('Commands: approvals', () => {
       behavior: 'allow',
       updatedInput: { command: 'npm install' },
     });
-    expect(speech.said.at(-1)).toBe(LINES.allowed('billing'));
+    expect(speech.said.at(-1)).toBe(LINES.allowed('billing', 'run npm'));
   });
 
   it('a bare no denies it', async () => {
@@ -143,16 +143,19 @@ describe('Commands: approvals', () => {
     expect(settled).toBe(false);
   });
 
-  it('"allow <project>" answers that project\'s oldest request, any time', async () => {
-    const { commands, later, ask } = setup();
+  it('"allow <project>" works any time: the request heard last, then the rest', async () => {
+    const { commands, later, ask, speech } = setup();
     const first = ask('billing', 'npm install');
-    void ask('billing', 'npm test');
+    const second = ask('billing', 'git push');
     void ask('vo-sandbox');
     later(10 * BIND_MS);
     expect(
       commands.handle('Allow billing.', { epoch: 40, overlap: false }),
     ).toBe(true);
-    expect(await first).toMatchObject({ behavior: 'allow' });
+    expect(await second).toMatchObject({ behavior: 'allow' });
+    expect(speech.said.at(-1)).toBe(LINES.allowed('billing', 'run git'));
+    commands.handle('deny billing', { epoch: 41, overlap: false });
+    expect(await first).toMatchObject({ behavior: 'deny' });
   });
 
   it('says when the named project has nothing waiting', () => {
@@ -167,7 +170,11 @@ describe('Commands: approvals', () => {
     const decision = ask('billing');
     speech.epoch = 11; // the user's turn began
     expect(commands.handle('yes', { epoch: 11, overlap: true })).toBe(true);
-    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    // Refused, and asked again in full.
+    expect(speech.said.slice(-2)).toEqual([
+      LINES.overlap,
+      'billing wants to run npm. Answer yes or no for billing.',
+    ]);
     expect(waiting(manager.get('billing'))).toBe(1);
     speech.epoch = 12;
     commands.handle('allow billing', { epoch: 12, overlap: true });
@@ -330,16 +337,13 @@ describe('Commands, review: named answers', () => {
     const { commands, manager, speech, ask } = setup();
     void ask('billing');
     commands.handle('allow billing', { epoch: 11, overlap: true });
-    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    expect(speech.said.at(-2)).toBe(LINES.overlap);
     expect(waiting(manager.get('billing'))).toBe(1);
   });
 
-  // BUG (important): "allow <project>" answers the project's OLDEST waiting
-  // request, which may be one the user never heard (it came while the voice
-  // process was offline, or its prompt was cut off), while the user is
-  // answering the prompt they just heard. Expected: it answers the request
-  // whose prompt was spoken last for that project, if still waiting.
-  it.fails('"allow <project>" answers the request the user heard, not an older unspoken one', async () => {
+  // "allow <project>" answers the request whose prompt the user heard last,
+  // not an older one they never heard (voice offline, say).
+  it('"allow <project>" answers the request the user heard, not an older unspoken one', async () => {
     const { commands, manager, speech, ask } = setup();
     speech.connected = false;
     void ask('billing', 'rm -rf ~'); // never spoken

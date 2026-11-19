@@ -47,7 +47,11 @@ export const KOKORO_VOICES = [
 
 export const ConfigSchema = z
   .object({
-    orchestratorModel: z.string().trim().min(1).default('haiku'),
+    // A model name or alias such as "haiku" or "claude-sonnet-4-5".
+    orchestratorModel: z
+      .string()
+      .regex(/^[A-Za-z0-9._\-[\]]+$/, 'must be a model name such as "haiku"')
+      .default('haiku'),
     // Bypass is never a global mode: it is set per project or on a card.
     defaultPermissionMode: z
       .enum(['manual', 'acceptEdits', 'auto'], {
@@ -98,8 +102,10 @@ export function loadConfig(file = configPath()): {
 } {
   if (!existsSync(file)) {
     try {
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`);
+      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`, {
+        mode: 0o600,
+      });
     } catch (err) {
       return {
         config: DEFAULT_CONFIG,

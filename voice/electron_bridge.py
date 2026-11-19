@@ -35,6 +35,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.turns.user_turn_processor import UserTurnProcessor
@@ -121,6 +122,7 @@ class ElectronBridge(UserTurnProcessor):
         self._bot_stopped_at: float | None = None
         # Some speech in the current turn began over or just after the app.
         self._turn_overlap = False
+        self._user_speaking = False
         self.overlap_after_secs = OVERLAP_AFTER_SECS
         control.on_say = self.say
         self.add_event_handler("on_user_turn_started", self._on_turn_started)
@@ -141,11 +143,18 @@ class ElectronBridge(UserTurnProcessor):
         # (and the interruption it causes stops the speech).
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
+            # The app began speaking while the user already was (an
+            # announcement on its own schedule, say): that counts too.
+            if self._user_speaking:
+                self._turn_overlap = True
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
             self._speech_queued = False
             self._bot_stopped_at = time.monotonic()
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._user_speaking = False
         elif isinstance(frame, VADUserStartedSpeakingFrame):
+            self._user_speaking = True
             # Talking over the app also counts when its reply is queued but
             # not audible yet: the interruption drops it all the same.
             self._speaking_at_turn_start = self._bot_speaking or self._speech_queued

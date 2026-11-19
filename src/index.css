@@ -269,8 +269,16 @@ button {
   font-size: 13px;
 }
 
-.approval code {
+.approval pre {
+  flex-basis: 100%;
+  margin: 0 0 4px;
+  max-height: 200px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg);
   font-size: 12px;
+  white-space: pre-wrap;
   word-break: break-all;
 }
 

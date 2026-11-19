@@ -18,8 +18,11 @@ export type ApprovalView = {
   // What it wants to do, from fixed phrases ("run npm"). This is what is
   // spoken.
   action: string;
-  // The call itself ("Bash: npm install"), shown on the card only.
+  // The call in one line ("Bash: npm install"), for the activity log.
   detail: string;
+  // The whole call (the full command, or every input field), shown on the
+  // card so the user sees exactly what they allow.
+  full: string;
   time: number;
 };
 

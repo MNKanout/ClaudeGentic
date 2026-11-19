@@ -8,7 +8,6 @@
 // voice or click.
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import path from 'node:path';
 import type {
   CanUseTool,
   HookCallback,
@@ -26,12 +25,15 @@ import type {
 } from '../shared/types';
 import {
   MODE_LABEL,
+  type Rules,
   SDK_MODE,
   describeRequest,
-  isInside,
   isLooser,
+  projectKey,
   sdkLabel,
   sdkRank,
+  settingsRules,
+  touchesDir,
 } from './permissions';
 import { MessageQueue, cleanEnv, userMessage } from './sdk';
 
@@ -76,6 +78,8 @@ export type ModeSettings = {
   projectModes: Record<string, Mode>;
   // Agents may never touch this folder (it holds the config file).
   protectedDir?: string;
+  // The deny and ask rules from Claude's settings for an agent in `cwd`.
+  rules?: (cwd: string) => Rules;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -92,11 +96,12 @@ const PROTECTED_MESSAGE =
 export class AgentManager extends EventEmitter {
   private agents = new Map<string, Agent>();
   private globalMode: Mode;
-  private projectModes: Record<string, Mode>;
+  private projectModes: Map<string, Mode>;
   // Per-agent overrides, by project. They outlast an agent's session, so a
   // restarted agent keeps the mode its card shows.
   private overrides = new Map<string, Mode>();
   private protectedDir?: string;
+  private rules: (cwd: string) => Rules;
 
   constructor(
     private queryFn: QueryFn,
@@ -106,8 +111,16 @@ export class AgentManager extends EventEmitter {
     if (settings.globalMode === 'bypass')
       throw new Error('Bypass cannot be the global mode.');
     this.globalMode = settings.globalMode;
-    this.projectModes = settings.projectModes;
+    // Config names match folders the way spoken names do ("Billing" is
+    // billing), so a stricter mode is never lost to a typo in case.
+    this.projectModes = new Map(
+      Object.entries(settings.projectModes).map(([name, mode]) => [
+        projectKey(name),
+        mode,
+      ]),
+    );
     this.protectedDir = settings.protectedDir;
+    this.rules = settings.rules ?? ((cwd) => settingsRules(cwd));
   }
 
   getGlobalMode(): Mode {
@@ -123,9 +136,9 @@ export class AgentManager extends EventEmitter {
 
   // Its mode without an override of its own.
   private defaultModeOf(project: string): { mode: Mode; source: ModeSource } {
-    const configured = Object.hasOwn(this.projectModes, project)
-      ? this.projectModes[project]
-      : undefined;
+    // A Map, so a folder named like an object key ("constructor") is just
+    // a name.
+    const configured = this.projectModes.get(projectKey(project));
     if (configured) return { mode: configured, source: 'project' };
     return { mode: this.globalMode, source: 'global' };
   }
@@ -198,6 +211,7 @@ export class AgentManager extends EventEmitter {
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
       this.ask(agent, toolName, input, options.signal);
+    const { deny, ask } = this.rules(cwd);
 
     // No `model` or `settingSources`: agents behave like a normal Claude Code
     // session in that folder (the user's model, settings and CLAUDE.md).
@@ -218,10 +232,15 @@ export class AgentManager extends EventEmitter {
           allowDangerouslySkipPermissions: true,
           // Allow rules in the user's or the project's Claude settings must
           // not answer for the user: in Manual every risky call comes here.
-          managedSettings: { allowManagedPermissionRulesOnly: true },
-          ...(this.protectedDir
-            ? { hooks: { PreToolUse: [{ hooks: [this.guard()] }] } }
-            : {}),
+          // That also drops those files' deny and ask rules, so they are
+          // handed back here (this tier keeps deny and ask rules).
+          managedSettings: {
+            allowManagedPermissionRulesOnly: true,
+            ...(deny.length || ask.length
+              ? { permissions: { deny, ask } }
+              : {}),
+          },
+          hooks: { PreToolUse: [{ hooks: [this.guard(agent)] }] },
         },
       });
     } catch (err) {
@@ -292,7 +311,7 @@ export class AgentManager extends EventEmitter {
     input: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<PermissionResult> {
-    if (this.touchesProtected(toolName, input)) {
+    if (this.touchesProtected(input, agent.cwd)) {
       agent.deniedTools.add(toolName);
       this.log(
         agent,
@@ -311,6 +330,7 @@ export class AgentManager extends EventEmitter {
         id: randomUUID(),
         action: describeRequest(toolName, input, agent.cwd),
         detail: describeTool(toolName, input),
+        full: fullInput(input),
         time: Date.now(),
       };
       agent.pending.set(view.id, { view, toolName, input, resolve });
@@ -344,33 +364,37 @@ export class AgentManager extends EventEmitter {
       this.settle(agent, id, { behavior: 'deny', message: CANCELLED_MESSAGE });
   }
 
-  // Write, edit or shell access to the app's own folder (the config file)
-  // is refused in every mode, Bypass included.
+  // File or shell access to the app's own folder (the config file) is
+  // refused in every mode, Bypass included.
   private touchesProtected(
-    toolName: string,
     input: Record<string, unknown>,
+    cwd: string,
   ): boolean {
-    const dir = this.protectedDir;
-    if (!dir) return false;
-    const file = input.file_path ?? input.notebook_path ?? input.path;
-    if (typeof file === 'string' && isInside(path.resolve(file), dir))
-      return true;
-    const command = input.command;
-    return typeof command === 'string' && command.includes(path.basename(dir));
+    return (
+      Boolean(this.protectedDir) && touchesDir(input, this.protectedDir!, cwd)
+    );
   }
 
-  private guard(): HookCallback {
+  // Runs before every tool call, in every mode. It refuses a call made in a
+  // looser mode than the app set (and stops the agent), and any call into
+  // the app's own folder.
+  private guard(agent: Agent): HookCallback {
+    const deny = (reason: string) => ({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse' as const,
+        permissionDecision: 'deny' as const,
+        permissionDecisionReason: reason,
+      },
+    });
     return async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return {};
+      const mode = input.permission_mode as PermissionMode | undefined;
+      if (mode && this.tooLoose(agent, mode))
+        return deny('The agent is in a mode the app did not set.');
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
-      if (!this.touchesProtected(input.tool_name, toolInput)) return {};
-      return {
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'deny',
-          permissionDecisionReason: PROTECTED_MESSAGE,
-        },
-      };
+      if (this.touchesProtected(toolInput, input.cwd || agent.cwd))
+        return deny(PROTECTED_MESSAGE);
+      return {};
     };
   }
 
@@ -407,7 +431,12 @@ export class AgentManager extends EventEmitter {
             agent,
             `Stopped: could not switch to ${MODE_LABEL[mode]} (${err instanceof Error ? err.message : String(err)}).`,
           );
-        } else {
+        } else if (agent.view.mode === mode) {
+          // It stayed in the stricter mode: show that, and keep it there.
+          this.overrides.set(agent.view.project, before);
+          agent.view.mode = before;
+          agent.view.modeSource = 'agent';
+          agent.allowedRank = sdkRank(SDK_MODE[before]);
           this.log(agent, `Could not switch to ${MODE_LABEL[mode]}.`);
         }
       },
@@ -553,6 +582,17 @@ export function describeTool(name: string, input: unknown): string {
       return `${name}: ${truncate(args[key] as string, 120)}`;
   }
   return name;
+}
+
+// The whole call, for the card: the user must see exactly what they allow.
+const MAX_FULL = 5000;
+function fullInput(input: Record<string, unknown>): string {
+  const keys = Object.keys(input);
+  const text =
+    keys.length === 1 && typeof input.command === 'string'
+      ? input.command
+      : JSON.stringify(input, null, 2);
+  return text.length > MAX_FULL ? `${text.slice(0, MAX_FULL - 1)}…` : text;
 }
 
 function truncate(text: string, max = MAX_TEXT): string {

@@ -390,7 +390,7 @@ describe('AgentManager, modes', () => {
     expect(sessions[0].modes).toEqual(['bypassPermissions']);
   });
 
-  it('a global switch moves the agents that follow it and brings looser ones down', () => {
+  it('a global switch moves the agents that follow it; a stricter one brings looser ones down', () => {
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(
       queryFn,
@@ -401,10 +401,16 @@ describe('AgentManager, modes', () => {
     manager.start('own', '/dev/own', 'task');
     manager.setAgentMode('own', 'bypass', 'click');
 
+    // Looser: only the follower moves.
     manager.setGlobalMode('acceptEdits');
     expect(manager.get('follower')!.mode).toBe('acceptEdits');
-    expect(manager.get('cfg')!.mode).toBe('acceptEdits'); // brought down
-    expect(manager.get('own')!.mode).toBe('acceptEdits'); // brought down
+    expect(manager.get('cfg')!.mode).toBe('auto');
+    expect(manager.get('own')!.mode).toBe('bypass');
+
+    // The same again counts as a ceiling: looser agents come down.
+    manager.setGlobalMode('acceptEdits');
+    expect(manager.get('cfg')!.mode).toBe('acceptEdits');
+    expect(manager.get('own')!.mode).toBe('acceptEdits');
 
     manager.setGlobalMode('auto');
     expect(manager.get('follower')!.mode).toBe('auto');
@@ -412,6 +418,10 @@ describe('AgentManager, modes', () => {
     expect(manager.get('own')!.mode).toBe('acceptEdits');
     expect(sessions[0].modes).toEqual(['acceptEdits', 'auto']);
     expect(sessions[2].modes).toEqual(['bypassPermissions', 'acceptEdits']);
+
+    manager.setGlobalMode('manual');
+    for (const project of ['follower', 'cfg', 'own'])
+      expect(manager.get(project)!.mode).toBe('manual');
   });
 
   it('stops an agent that reports a looser mode than the app set', async () => {
@@ -1003,5 +1013,45 @@ describe('AgentManager, round 1 fixes', () => {
     });
     manager.start('billing', '/dev/billing', 'task');
     expect(sessions[0].options.permissionMode).toBe('default');
+  });
+});
+
+describe('AgentManager, QA round 1', () => {
+  const plain = () => ({
+    globalMode: 'manual' as const,
+    projectModes: {},
+    rules: () => ({ deny: [], ask: [] }),
+  });
+
+  it('a clicked Bypass is for that agent: a new one in the project starts without it', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, plain());
+    manager.start('vo-sandbox', '/dev/vo-sandbox', 'task');
+    manager.setAgentMode('vo-sandbox', 'bypass', 'click');
+    sessions[0].close();
+    await tick();
+    manager.start('vo-sandbox', '/dev/vo-sandbox', 'again');
+    expect(sessions[1].options.permissionMode).toBe('default');
+    // Other overrides stay.
+    manager.setAgentMode('vo-sandbox', 'acceptEdits', 'click');
+    sessions[1].close();
+    await tick();
+    manager.start('vo-sandbox', '/dev/vo-sandbox', 'third');
+    expect(sessions[2].options.permissionMode).toBe('acceptEdits');
+  });
+
+  it("refuses an agent's question without asking the user (nobody can answer it)", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, plain());
+    const announced: unknown[] = [];
+    manager.on('approval', (...args) => announced.push(args));
+    manager.start('billing', '/dev/billing', 'task');
+    const decision = await sessions[0].options.canUseTool!(
+      'AskUserQuestion',
+      { questions: [] },
+      { signal: new AbortController().signal, toolUseID: 't' } as never,
+    );
+    expect(decision?.behavior).toBe('deny');
+    expect(announced).toEqual([]);
   });
 });

@@ -90,6 +90,8 @@ const MAX_TEXT = 300;
 const DENIED_MESSAGE =
   'The user said no to this. Continue without it, or explain what you need.';
 const CANCELLED_MESSAGE = 'The request was cancelled.';
+const NO_QUESTIONS_MESSAGE =
+  "The user can't answer questions here. Make a sensible choice and continue, or say in your reply what you need from them.";
 const PROTECTED_MESSAGE =
   "The voice orchestrator's own settings are off limits to agents.";
 
@@ -154,15 +156,18 @@ export class AgentManager extends EventEmitter {
     this.applyMode(project);
   }
 
-  // Switch the global mode. Agents that follow it change with it; an agent
-  // in a looser mode (its own or its project's) is brought down to it, so
-  // "everything to Manual" really stops everything from acting unasked.
+  // Switch the global mode. Agents that follow it change with it. Unless it
+  // gets looser, an agent in a looser mode (its own or its project's) is
+  // brought down to it too, so "everything to Manual" really stops every
+  // running agent from acting unasked.
   setGlobalMode(mode: Mode): void {
     if (mode === 'bypass')
       throw new Error('Bypass can never be the global mode.');
+    // Saying the same mode again counts too ("everything to Manual").
+    const loosening = isLooser(mode, this.globalMode);
     this.globalMode = mode;
     for (const project of this.agents.keys()) {
-      if (isLooser(this.modeOf(project).mode, mode))
+      if (!loosening && isLooser(this.modeOf(project).mode, mode))
         this.overrides.set(project, mode);
       this.applyMode(project);
     }
@@ -185,6 +190,10 @@ export class AgentManager extends EventEmitter {
     }
     this.agents.get(project)?.session.close();
     this.denyAll(this.agents.get(project));
+    // A click on Bypass was for that agent: a new one in the project starts
+    // without it (the config file can still give the project Bypass).
+    if (this.overrides.get(project) === 'bypass')
+      this.overrides.delete(project);
 
     const { mode, source } = this.modeOf(project);
     const queue = new MessageQueue();
@@ -325,6 +334,12 @@ export class AgentManager extends EventEmitter {
       agent.view.status === 'stopped'
     )
       return Promise.resolve({ behavior: 'deny', message: CANCELLED_MESSAGE });
+    // The app has no way to answer an agent's question.
+    if (toolName === 'AskUserQuestion')
+      return Promise.resolve({
+        behavior: 'deny',
+        message: NO_QUESTIONS_MESSAGE,
+      });
     return new Promise((resolve) => {
       const view: ApprovalView = {
         id: randomUUID(),

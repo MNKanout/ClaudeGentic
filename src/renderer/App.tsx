@@ -91,7 +91,7 @@ export function App() {
             {muted ? 'Unmute' : 'Mute'}
           </button>
           <label className="mode-control">
-            All agents
+            Global mode
             <select
               value={state.globalMode}
               onChange={(event) =>

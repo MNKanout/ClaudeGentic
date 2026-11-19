@@ -129,6 +129,9 @@ async function startCore(): Promise<void> {
   manager.on('approval', (project, approval) =>
     commands?.announce(project, approval),
   );
+  // If the voice process went away, a prompt may not have been heard: a
+  // bare yes must not answer it (named answers and clicks still work).
+  bridge.on('disconnected', () => commands?.spokeOther());
   // Automated tests may only touch the throwaway ~/dev/vo-sandbox.
   const handlers = createToolHandlers(
     manager,

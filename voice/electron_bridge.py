@@ -42,8 +42,12 @@ from pipecat.turns.user_turn_processor import UserTurnProcessor
 
 MAX_SAY_CHARS = 2000
 # Speech that starts this soon after the app stopped speaking may be the tail
-# of its own voice (echo), so the turn is flagged as overlapping.
-OVERLAP_AFTER_SECS = 1.0
+# of its own voice (echo), so the turn is flagged as overlapping. The stop is
+# reported when the last audio is sent; the window still hears it about 0.1 s
+# later, and the VAD reports speech 0.1 s after it starts, so echo shows up
+# well inside 0.4 s. Longer refuses natural answers: QA measured a prompt
+# "yes" starting 0.25-0.85 s after the stop.
+OVERLAP_AFTER_SECS = 0.4
 
 
 class Control:

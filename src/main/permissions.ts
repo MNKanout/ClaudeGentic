@@ -225,7 +225,8 @@ export const LINES = {
   nothingWaiting: (project: string) =>
     `Nothing from ${spokenName(project)} is waiting for an answer.`,
   whichAgent: 'Which agent? Say allow or deny and its name.',
-  overlap: 'I heard that while I was talking. Say it again.',
+  overlap:
+    'I heard that while I was talking. Wait a moment, then say it again.',
   noBypass: 'Bypass can only be set by clicking the card.',
   unknownAgent: 'There is no agent by that name.',
   modeSet: (project: string, mode: Mode) =>
@@ -236,15 +237,10 @@ export const LINES = {
 
 // --- Spoken answers and mode commands ---------------------------------------
 
-const ALLOW = new Set([
-  'yes',
-  'allow',
-  'allow it',
-  'approve',
-  'go ahead',
-  'yes go ahead',
-]);
-const DENY = new Set(['no', 'nope', 'deny', 'deny it', "don't allow it"]);
+// Whole turns only. Saying no is always safe, so a few more ways count.
+const ALLOW =
+  /^(yes|allow|allow it|approve|go ahead|yes (allow it|allow|approve|go ahead))$/;
+const DENY = /^(no )?(no|nope|deny|deny it|don't|don't allow it)$/;
 
 export function normalise(text: string): string {
   return text
@@ -263,7 +259,11 @@ export function projectKey(name: string): string {
 }
 
 function matchProject(spoken: string, projects: string[]): string | undefined {
-  const key = projectKey(spoken);
+  // "the billing agent" is billing.
+  const name = spoken
+    .replace(/^the /, '')
+    .replace(/ (agent|agents|project)$/, '');
+  const key = projectKey(name);
   if (!key) return undefined;
   const found = projects.filter((p) => projectKey(p) === key);
   return found.length === 1 ? found[0] : undefined;
@@ -278,8 +278,8 @@ export function parseAnswer(
   projects: string[],
 ): Answer | undefined {
   const words = normalise(text);
-  if (ALLOW.has(words)) return { allow: true };
-  if (DENY.has(words)) return { allow: false };
+  if (ALLOW.test(words)) return { allow: true };
+  if (DENY.test(words)) return { allow: false };
   const named = /^(allow|approve|deny|reject) (.+)$/.exec(words);
   if (!named) return undefined;
   const project = matchProject(named[2], projects);
@@ -309,16 +309,19 @@ export function parseModeCommand(
   projects: string[],
 ): ModeCommand | undefined {
   const words = normalise(text);
-  if (words.split(' ').length > 8) return undefined;
+  if (words.split(' ').length > 10) return undefined;
   const match =
     /^(switch|set|put|change|turn) (.+?) (to|into|in|on) (.+)$/.exec(words);
   if (!match) return undefined;
   const mode = MODE_WORDS.find(([pattern]) => pattern.test(match[4]))?.[1];
   if (!mode) return undefined;
-  const who = match[2]
-    .replace(/^the /, '')
-    .replace(/ (agent|agents|project)$/, '');
-  if (/^(everything|all|all agents|every agent|everyone|everybody)$/.test(who))
+  // "switch everything back to manual"
+  const who = match[2].replace(/ back$/, '');
+  if (
+    /^(the )?(everything|all|all agents|every agent|everyone|everybody)$/.test(
+      who,
+    )
+  )
     return { target: ALL, mode };
   return { target: matchProject(who, projects), mode };
 }

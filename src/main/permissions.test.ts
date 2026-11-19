@@ -273,3 +273,34 @@ describe('settingsRules', () => {
     ).toEqual({ deny: [], ask: [] });
   });
 });
+
+describe('parsing, QA round 1', () => {
+  it.each([
+    ['Switch everything back to manual.', { target: ALL, mode: 'manual' }],
+    ['switch billing back to auto', { target: 'billing', mode: 'auto' }],
+    [
+      'switch the vo sandbox agent to accept edits mode',
+      { target: 'vo-sandbox', mode: 'acceptEdits' },
+    ],
+  ])('%s', (text, expected) => {
+    expect(parseModeCommand(text, AGENTS)).toEqual(expected);
+  });
+
+  it.each([
+    ['No, deny it.', { allow: false }],
+    ["No, don't.", { allow: false }],
+    ["Don't.", { allow: false }],
+    ['Yes, allow it.', { allow: true }],
+    ['Allow the VO sandbox agent.', { allow: true, project: 'vo-sandbox' }],
+    ['deny the billing project', { allow: false, project: 'billing' }],
+  ])('%s', (text, expected) => {
+    expect(parseAnswer(text, AGENTS)).toEqual(expected);
+  });
+
+  it.each(['Yeah', 'yes yes', 'no yes', 'yes no'])(
+    '%s is not an answer',
+    (text) => {
+      expect(parseAnswer(text, AGENTS)).toBeUndefined();
+    },
+  );
+});

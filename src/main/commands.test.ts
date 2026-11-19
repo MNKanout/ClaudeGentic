@@ -382,3 +382,19 @@ describe('Commands, review: modes', () => {
     expect(sessions[0].modes).toEqual([]);
   });
 });
+
+describe('Commands, QA round 1', () => {
+  it('an overlapped yes asks the prompt spoken last again in full, so the next yes answers a prompt the user heard', async () => {
+    const { commands, speech, ask } = setup();
+    void ask('billing'); // prompt A
+    const second = ask('vo-sandbox', 'git push'); // prompt B, queued behind A
+    speech.epoch = 11; // the user talks over A's tail: B is dropped unheard
+    commands.handle('yes', { epoch: 11, overlap: true });
+    expect(speech.said.slice(-2)).toEqual([
+      LINES.overlap,
+      'vo sandbox wants to run git. Answer yes or no for vo sandbox.',
+    ]);
+    commands.handle('yes', { epoch: 12, overlap: false });
+    expect((await second)?.behavior).toBe('allow');
+  });
+});

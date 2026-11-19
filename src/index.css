@@ -279,7 +279,7 @@ button {
   background: var(--bg);
   font-size: 12px;
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 button.danger {

@@ -398,3 +398,153 @@ describe('Commands, QA round 1', () => {
     expect((await second)?.behavior).toBe('allow');
   });
 });
+
+// --- Test engineer, round 2 ---------------------------------------------------
+
+describe('Commands, round 2: asking again and the request heard last', () => {
+  it('an overlapped "allow billing" asks again about the request heard, not a newer unspoken one', async () => {
+    const { commands, speech, manager, ask } = setup();
+    const heard = ask('billing', 'npm install');
+    speech.connected = false;
+    const unspoken = ask('billing', 'rm -rf build');
+    speech.connected = true;
+    speech.epoch = 11;
+    commands.handle('allow billing', { epoch: 11, overlap: true });
+    expect(speech.said.slice(-2)).toEqual([
+      LINES.overlap,
+      'billing wants to run npm. Answer yes or no for billing.',
+    ]);
+    expect(waiting(manager.get('billing'))).toBe(2);
+    speech.epoch = 12;
+    commands.handle('yes', { epoch: 12, overlap: false });
+    expect((await heard)?.behavior).toBe('allow');
+    let settled = false;
+    void unspoken.then(() => (settled = true));
+    await tick();
+    expect(settled).toBe(false);
+  });
+
+  it('asking again while the voice is offline binds nothing', () => {
+    const { commands, speech, manager, ask } = setup();
+    void ask('billing');
+    speech.connected = false;
+    speech.epoch = 11;
+    commands.handle('yes', { epoch: 11, overlap: true });
+    speech.connected = true;
+    speech.epoch = 12;
+    commands.handle('yes', { epoch: 12, overlap: false });
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('talking over the request asked again refuses again, and answers nothing', () => {
+    const { commands, speech, manager, ask } = setup();
+    void ask('billing');
+    for (const epoch of [11, 12, 13]) {
+      speech.epoch = epoch;
+      commands.handle('yes', { epoch, overlap: true });
+      expect(speech.said.at(-2)).toBe(LINES.overlap);
+    }
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('once the heard request is answered on the card, "allow billing" takes the oldest left and names it', async () => {
+    const { commands, speech, manager, ask } = setup();
+    const first = ask('billing', 'npm install');
+    void ask('billing', 'git push'); // heard last
+    const [, second] = manager.get('billing')!.approvals;
+    manager.answer('billing', second.id, false); // a click
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect((await first)?.behavior).toBe('allow');
+    expect(speech.said.at(-1)).toBe(LINES.allowed('billing', 'run npm'));
+  });
+
+  it('a request from a restarted agent is the one "allow billing" answers', async () => {
+    const { commands, sessions, manager, ask } = setup();
+    const old = ask('billing', 'npm install');
+    sessions[0].close();
+    await tick();
+    expect((await old)?.behavior).toBe('deny');
+    manager.start('billing', '/dev/billing', 'again');
+    const fresh = ask('billing', 'git push');
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect((await fresh)?.behavior).toBe('allow');
+  });
+
+  // BUG (round 2): `heard` is set when a prompt is sent, not when it is
+  // played. main calls spokeOther() when the voice channel drops, which
+  // stops a bare yes, but "allow billing" still picks the request sent last,
+  // whose prompt the user may never have heard (the voice process died with
+  // it queued). Here the user heard only the first prompt, and "allow
+  // billing" allows the second. Fix: on a dropped channel, forget `heard`
+  // for prompts that may not have played (or, with several waiting, ask
+  // again instead of answering). The fix cannot go in spokeOther(): the
+  // orchestrator calls it too, and "allow billing" must keep answering the
+  // request heard last after it speaks (the test below). Give the drop its
+  // own method, have main call it, and call it here.
+  it.fails('after the voice channel drops, "allow billing" does not answer a prompt that may not have played', async () => {
+    const { commands, manager, ask } = setup();
+    void ask('billing', 'npm install'); // played
+    const maybeUnheard = ask('billing', 'git push'); // sent, then the channel dropped
+    commands.spokeOther(); // what main does on 'disconnected'
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    let allowed = false;
+    void maybeUnheard.then((r) => (allowed = r?.behavior === 'allow'));
+    await tick();
+    expect(allowed).toBe(false);
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  // Guard for the fix above: after the orchestrator speaks, a named allow
+  // still answers the request heard last, never an older unspoken one.
+  it('after the orchestrator speaks, "allow billing" still answers the request heard last', async () => {
+    const { commands, speech, manager, ask } = setup();
+    speech.connected = false;
+    void ask('billing', 'rm -rf build'); // never spoken
+    speech.connected = true;
+    const heard = ask('billing', 'npm install');
+    commands.spokeOther(); // the orchestrator said something
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect((await heard)?.behavior).toBe('allow');
+    const [left] = manager.get('billing')!.approvals;
+    expect(left.detail).toContain('rm -rf');
+  });
+});
+
+describe('Commands, round 2: everything at once', () => {
+  it('an overlapping "everything to Manual" still brings a looser agent down', () => {
+    const { commands, manager } = setup();
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'auto', 'click');
+    commands.handle('switch everything back to manual', {
+      epoch: 11,
+      overlap: true,
+    });
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+
+  it('an overlapping turn cannot loosen everything, and nothing moves', () => {
+    const { commands, manager, sessions, speech } = setup();
+    manager.start('billing', '/dev/billing', 'task');
+    commands.handle('set all agents to accept edits', {
+      epoch: 11,
+      overlap: true,
+    });
+    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    expect(manager.getGlobalMode()).toBe('manual');
+    expect(sessions[0].modes).toEqual([]);
+  });
+
+  it('a mode command never answers a waiting request', () => {
+    const { commands, manager, ask } = setup();
+    void ask('billing');
+    commands.handle('switch billing to accept edits', {
+      epoch: 11,
+      overlap: false,
+    });
+    expect(waiting(manager.get('billing'))).toBe(1);
+    // ...and it used up the turn after the prompt.
+    commands.handle('yes', { epoch: 12, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+});

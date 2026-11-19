@@ -189,7 +189,10 @@ export function settingsRules(cwd: string, home = os.homedir()): Rules {
   for (const file of files) {
     let permissions: unknown;
     try {
-      permissions = JSON.parse(readFileSync(file, 'utf8'))?.permissions;
+      // Claude Code also reads a file that starts with a byte-order mark.
+      permissions = JSON.parse(
+        readFileSync(file, 'utf8').replace(/^\uFEFF/, ''),
+      )?.permissions;
     } catch {
       continue; // missing or unreadable: Claude Code skips it too
     }

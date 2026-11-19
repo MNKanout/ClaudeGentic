@@ -474,3 +474,84 @@ describe('VoiceBridge, advisor: every lost channel is reported', () => {
     expect(FakeSocket.made).toHaveLength(2);
   });
 });
+
+// --- Test engineer, round 2 ---------------------------------------------------
+
+describe('VoiceBridge, round 2: a lost channel and a bare yes', () => {
+  // main.ts's wiring: Commands speak through the bridge, and a lost channel
+  // stops a bare yes from answering the prompt it may have cut off.
+  async function wired() {
+    const { AgentManager } = await import('./agentManager');
+    const { Commands } = await import('./commands');
+    const { fakeQuery } = await import('./testing');
+    const bridge = makeBridge();
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const commands = new Commands(
+      manager,
+      {
+        say: (text) => bridge.say(text, bridge.latestEpoch),
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    bridge.on('disconnected', () => commands.spokeOther());
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = () =>
+      sessions[0].options.canUseTool!('Bash', { command: 'npm install' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    return { bridge, manager, commands, ask };
+  }
+
+  it('a prompt cut off by a dropped channel needs the named form after the reconnect', async () => {
+    vi.useFakeTimers();
+    const { bridge, manager, commands, ask } = await wired();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 5 });
+    void ask();
+    expect(FakeSocket.made[0].sent).toHaveLength(1); // the prompt went out
+    FakeSocket.made[0].drop();
+    vi.advanceTimersByTime(500);
+    FakeSocket.made[1].open();
+    FakeSocket.made[1].receive({ type: 'hello', epoch: 5 });
+    // The user's next turn would have bound to the prompt.
+    commands.handle('yes', { epoch: 6, overlap: false });
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    commands.handle('allow billing', { epoch: 7, overlap: false });
+    expect(manager.get('billing')!.approvals).toHaveLength(0);
+  });
+
+  it('a new address while a prompt waits drops the binding too', async () => {
+    const { bridge, manager, commands, ask } = await wired();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    void ask();
+    bridge.connect('http://127.0.0.1:2', 't'); // the voice process restarted
+    FakeSocket.made[1].open();
+    commands.handle('yes', { epoch: 1, overlap: false });
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('connecting again to the same address keeps the channel and the binding', async () => {
+    const { bridge, manager, commands, ask } = await wired();
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    void ask();
+    bridge.connect('http://127.0.0.1:1', 's');
+    expect(FakeSocket.made).toHaveLength(1);
+    expect(events).toEqual(['connected']);
+    commands.handle('yes', { epoch: 1, overlap: false });
+    expect(manager.get('billing')!.approvals).toHaveLength(0);
+  });
+});

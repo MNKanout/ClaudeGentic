@@ -854,3 +854,112 @@ def test_the_app_speaking_between_turns_does_not_flag_the_next_one():
         ],
         after_secs=0.1,
     ) == [False, False]
+
+
+# --- Test engineer, round 2: the 0.4 s window and the app starting mid-turn ---
+
+
+def test_the_default_window_is_0_4_seconds():
+    from electron_bridge import OVERLAP_AFTER_SECS
+
+    assert OVERLAP_AFTER_SECS == 0.4
+    assert bridge(RecordingControl()).overlap_after_secs == 0.4
+
+
+def test_with_the_default_window_a_turn_0_15_s_after_the_app_stopped_overlaps():
+    # Echo of the app's last words shows up well inside the window.
+    assert overlap_of(
+        [
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.15),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ]
+    ) == [True]
+
+
+def test_with_the_default_window_a_turn_0_7_s_after_the_app_stopped_does_not():
+    # A natural answer to a prompt (QA measured 0.25-0.85 s) is not refused
+    # once the window has passed.
+    assert overlap_of(
+        [
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.7),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ]
+    ) == [False]
+
+
+def test_the_window_counts_from_the_last_stop_not_the_first():
+    # Two sentences: the window restarts when the second one stops.
+    assert overlap_of(
+        [
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.6),
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.15),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ]
+    ) == [True]
+
+
+def test_the_app_starting_during_the_second_segment_flags_the_turn():
+    # The turn starts in the clear; the user pauses (still one turn), and the
+    # app starts speaking while their second segment is under way.
+    assert overlap_of(
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("go"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.03),
+            VADUserStartedSpeakingFrame(),
+            transcript("ahead"),
+            BotStartedSpeakingFrame(),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [True]
+
+
+def test_the_app_speaking_wholly_inside_a_segment_flags_the_turn():
+    # A short announcement starts and ends while the user is talking.
+    assert overlap_of(
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            BotStartedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.2),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [True]
+
+
+def test_the_app_starting_after_the_users_segment_ended_does_not_flag_it():
+    # The user's words are done (VAD stopped) and the app then speaks before
+    # the turn closes: the words were not spoken over it.
+    assert overlap_of(
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("status"),
+            VADUserStoppedSpeakingFrame(),
+            BotStartedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+        after_secs=0.1,
+    ) == [False]

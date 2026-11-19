@@ -12,6 +12,7 @@ import {
   sdkLabel,
   sdkRank,
   settingsRules,
+  touchesDir,
 } from './permissions';
 
 const AGENTS = ['billing', 'vo-sandbox'];
@@ -303,4 +304,261 @@ describe('parsing, QA round 1', () => {
       expect(parseAnswer(text, AGENTS)).toBeUndefined();
     },
   );
+});
+
+// --- Test engineer, round 2 ---------------------------------------------------
+
+describe('settingsRules, round 2', () => {
+  async function tree() {
+    const { mkdtempSync, mkdirSync, realpathSync } = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vo-r2-')));
+    const cwd = path.join(home, 'dev', 'billing');
+    mkdirSync(path.join(home, '.claude'), { recursive: true });
+    mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+    return { home, cwd, path };
+  }
+
+  // Claude Code reads a settings file that starts with a byte-order mark
+  // (checked with the SDK's resolveSettings), so its deny rules must come
+  // along too: the managed lock makes Claude Code ignore the file itself.
+  it('keeps the rules of a file that starts with a byte-order mark', async () => {
+    const { writeFileSync } = await import('node:fs');
+    const { home, cwd, path } = await tree();
+    const bom = (value: unknown) => `\uFEFF${JSON.stringify(value)}`;
+    writeFileSync(
+      path.join(home, '.claude', 'settings.json'),
+      bom({ permissions: { deny: ['Read(~/.ssh/**)'] } }),
+    );
+    writeFileSync(
+      path.join(cwd, '.claude', 'settings.local.json'),
+      bom({ permissions: { ask: ['Bash(git push:*)'] } }),
+    );
+    expect(settingsRules(cwd, home)).toEqual({
+      deny: ['Read(~/.ssh/**)'],
+      ask: ['Bash(git push:*)'],
+    });
+  });
+
+  it('skips odd shapes without dropping the good rules next to them', async () => {
+    const { writeFileSync } = await import('node:fs');
+    const { home, cwd, path } = await tree();
+    const write = (file: string, value: unknown) =>
+      writeFileSync(file, JSON.stringify(value));
+    // A JSON array, a string rule list and a null: nothing to take.
+    write(path.join(home, '.claude', 'settings.json'), [
+      { permissions: { deny: ['Bash'] } },
+    ]);
+    write(path.join(cwd, '.claude', 'settings.local.json'), {
+      permissions: { deny: 'Bash(rm:*)', ask: null },
+    });
+    // Mixed lists: the strings stay, in order, duplicates and all; allow
+    // rules never come along.
+    write(path.join(cwd, '.claude', 'settings.json'), {
+      permissions: {
+        allow: ['Bash'],
+        deny: ['Bash(rm:*)', 7, null, 'Bash(rm:*)', { rule: 'x' }],
+        ask: [true, 'WebFetch'],
+        defaultMode: 'bypassPermissions',
+      },
+    });
+    expect(settingsRules(cwd, home)).toEqual({
+      deny: ['Bash(rm:*)', 'Bash(rm:*)'],
+      ask: ['WebFetch'],
+    });
+  });
+
+  it('reads the user file first, then the project, then the local file', async () => {
+    const { writeFileSync } = await import('node:fs');
+    const { home, cwd, path } = await tree();
+    const rules = (deny: string) =>
+      JSON.stringify({ permissions: { deny: [deny] } });
+    writeFileSync(path.join(home, '.claude', 'settings.json'), rules('user'));
+    writeFileSync(path.join(cwd, '.claude', 'settings.json'), rules('project'));
+    writeFileSync(
+      path.join(cwd, '.claude', 'settings.local.json'),
+      rules('local'),
+    );
+    // Claude Code reads no user-level settings.local.json, and no parent
+    // folder's settings: neither does this.
+    writeFileSync(
+      path.join(home, '.claude', 'settings.local.json'),
+      rules('user-local'),
+    );
+    writeFileSync(path.join(home, 'dev', 'settings.json'), rules('parent'));
+    expect(settingsRules(cwd, home).deny).toEqual(['user', 'project', 'local']);
+  });
+
+  it('a folder where a settings file should be is skipped', async () => {
+    const { mkdirSync } = await import('node:fs');
+    const { home, cwd, path } = await tree();
+    mkdirSync(path.join(cwd, '.claude', 'settings.json'));
+    expect(settingsRules(cwd, home)).toEqual({ deny: [], ask: [] });
+  });
+});
+
+describe('the protected folder guard, round 2', () => {
+  async function tree() {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    // The real path: on macOS the temp folder is behind the /var symlink.
+    const home = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'vo-r2-guard-')),
+    );
+    const dir = path.join(home, '.voice-orchestrator');
+    const project = path.join(home, 'dev', 'billing');
+    fs.mkdirSync(dir);
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config.json'), '{}');
+    const writes = (file: string, cwd = project) =>
+      touchesDir({ file_path: file }, dir, cwd, home);
+    return { fs, path, home, dir, project, writes };
+  }
+
+  it('sees through "." and ".." segments, doubled slashes and case', async () => {
+    const { path, home, writes } = await tree();
+    expect(writes('./../../.voice-orchestrator/./config.json')).toBe(true);
+    expect(writes(`${home}//dev/../.VOICE-ORCHESTRATOR//CONFIG.JSON`)).toBe(
+      true,
+    );
+    expect(writes(`/${home}/.voice-orchestrator/config.json`)).toBe(true);
+    expect(writes('~/dev/billing/../../.voice-orchestrator')).toBe(true);
+    // Siblings and look-alikes are not the folder.
+    expect(writes(path.join(home, '.voice-orchestrator2', 'x'))).toBe(false);
+    expect(writes(path.join(home, '.voice-orchestrator.bak'))).toBe(false);
+    expect(writes('config.json')).toBe(false);
+  });
+
+  it('covers files and folders inside it that do not exist yet', async () => {
+    const { path, dir, writes } = await tree();
+    expect(writes(path.join(dir, 'new', 'deeper', 'config.json'))).toBe(true);
+  });
+
+  it('covers the folder before the app has made it', async () => {
+    const { fs, path, home, project } = await tree();
+    fs.rmSync(path.join(home, '.voice-orchestrator'), { recursive: true });
+    const dir = path.join(home, '.voice-orchestrator');
+    expect(
+      touchesDir({ file_path: `${dir}/config.json` }, dir, project, home),
+    ).toBe(true);
+    expect(
+      touchesDir(
+        { file_path: '~/.Voice-Orchestrator/config.json' },
+        dir,
+        project,
+        home,
+      ),
+    ).toBe(true);
+  });
+
+  // The folder named by a path that goes through a symlink (macOS: /var is
+  // /private/var) is the same folder.
+  it('matches the folder however either side spells it', async () => {
+    const { fs, path, home, dir, project } = await tree();
+    const alias = path.join(home, 'alias-home');
+    fs.symlinkSync(home, alias);
+    const viaAlias = path.join(alias, '.voice-orchestrator');
+    expect(
+      touchesDir({ file_path: `${dir}/config.json` }, viaAlias, project, home),
+    ).toBe(true);
+    expect(
+      touchesDir({ file_path: `${viaAlias}/config.json` }, dir, project, home),
+    ).toBe(true);
+  });
+
+  it('gives an answer for symlink loops, and still sees the folder past one', async () => {
+    const { fs, path, dir, project, writes } = await tree();
+    fs.symlinkSync('b', path.join(project, 'a'));
+    fs.symlinkSync('a', path.join(project, 'b'));
+    expect(writes('a/x')).toBe(false);
+    fs.symlinkSync('loop', path.join(dir, 'loop'));
+    expect(writes(path.join(dir, 'loop', 'x'))).toBe(true);
+  });
+
+  it('follows a symlink chain into the folder', async () => {
+    const { fs, path, home, dir, project, writes } = await tree();
+    fs.symlinkSync(dir, path.join(home, 'hop'));
+    fs.symlinkSync(path.join(home, 'hop'), path.join(project, 'settings'));
+    expect(writes('settings/config.json')).toBe(true);
+    // Through a symlink to home, then down into the folder.
+    fs.symlinkSync(home, path.join(project, 'up'));
+    expect(writes('up/.voice-orchestrator/config.json')).toBe(true);
+  });
+
+  it('checks every path field, and shell commands by name in any case', async () => {
+    const { dir, project, home } = await tree();
+    const touches = (input: Record<string, unknown>) =>
+      touchesDir(input, dir, project, home);
+    expect(touches({ notebook_path: `${dir}/x.ipynb` })).toBe(true);
+    expect(touches({ path: dir, pattern: '*' })).toBe(true);
+    expect(touches({ command: 'cat ~/.VOICE-ORCH*/config.json' })).toBe(true);
+    expect(touches({ command: 'ls ~/dev/billing' })).toBe(false);
+    // A non-string field is not a path.
+    expect(touches({ file_path: [`${dir}/config.json`] })).toBe(false);
+  });
+
+  // BUG (round 2): realPath resolves ".." by text before it follows
+  // symlinks (path.resolve, and Node's JS realpathSync, both do), so for
+  // "<link>/../x" it names a different file than the operating system
+  // opens. Here a project symlink points one level below home: the kernel
+  // takes "link/../.voice-orchestrator/config.json" to the config file,
+  // the guard to "<project>/.voice-orchestrator/config.json". File tools
+  // have no name check to fall back on. Whether an agent can use it depends
+  // on Claude Code opening the path as given (not checked offline). Fix:
+  // also resolve the unnormalised path with fs.realpathSync.native, and
+  // refuse if either answer is inside the folder.
+  it.fails('agrees with the operating system on ".." after a symlink', async () => {
+    const { fs, path, home, project, writes } = await tree();
+    fs.mkdirSync(path.join(home, 'elsewhere'));
+    fs.symlinkSync(path.join(home, 'elsewhere'), path.join(project, 'link'));
+    const file = 'link/../.voice-orchestrator/config.json';
+    // The operating system reaches the config file this way.
+    expect(fs.realpathSync.native(`${project}/${file}`)).toBe(
+      path.join(home, '.voice-orchestrator', 'config.json'),
+    );
+    expect(writes(file)).toBe(true);
+  });
+});
+
+describe('project names said with "the", "agent", "project" or "back", round 2', () => {
+  it('still finds a project whose name is only the suffix-free form', () => {
+    expect(parseAnswer('allow the billing agent', ['billing'])).toEqual({
+      allow: true,
+      project: 'billing',
+    });
+    expect(
+      parseModeCommand('switch the billing project back to manual', [
+        'billing',
+      ]),
+    ).toEqual({ target: 'billing', mode: 'manual' });
+  });
+
+  // BUG (round 2): matchProject strips " agent"/" project" (and "the ")
+  // before matching, so with agents "web" and "web-project", "allow web
+  // project" allows web's request, and "switch web project to auto"
+  // loosens web: a different agent than the one named. Fix: match the
+  // name as said first; strip only if that matches nothing, and treat it
+  // as ambiguous if the two forms name different agents.
+  it.fails('"allow web project" never answers for the agent "web"', () => {
+    const agents = ['web', 'web-project'];
+    expect(parseAnswer('allow web project', agents)?.project).not.toBe('web');
+  });
+
+  it.fails('"switch web project to auto" never switches the agent "web"', () => {
+    const agents = ['web', 'web-project'];
+    expect(
+      parseModeCommand('switch web project to auto', agents)?.target,
+    ).not.toBe('web');
+  });
+
+  // Same for " back": with agents "cash" and "cash-back", "switch cash back
+  // to auto" loosens cash.
+  it.fails('"switch cash back to auto" never switches the agent "cash"', () => {
+    const agents = ['cash', 'cash-back'];
+    expect(
+      parseModeCommand('switch cash back to auto', agents)?.target,
+    ).not.toBe('cash');
+  });
 });

@@ -2,6 +2,33 @@
 
 export type AgentStatus = 'starting' | 'working' | 'idle' | 'error' | 'stopped';
 
+// Permission modes, from strictest to loosest. Manual asks before anything
+// risky; Accept edits lets the agent change files in its project; Auto lets
+// Claude's classifier decide; Bypass never asks.
+export const MODES = ['manual', 'acceptEdits', 'auto', 'bypass'] as const;
+export type Mode = (typeof MODES)[number];
+
+// Where an agent's mode comes from: its own override (card or voice), its
+// project's entry in the config file, or the global mode.
+export type ModeSource = 'agent' | 'project' | 'global';
+
+// A tool call waiting for the user's yes or no.
+export type ApprovalView = {
+  id: string;
+  // What it wants to do, from fixed phrases ("run npm"). This is what is
+  // spoken.
+  action: string;
+  // The call in one line ("Bash: npm install"), for the activity log.
+  detail: string;
+  // The whole call (the full command, or every input field), shown on the
+  // card so the user sees exactly what they allow.
+  full: string;
+  // A shell command's other fields ("run_in_background: true"), shown
+  // apart so they can't scroll out of sight.
+  extras?: string;
+  time: number;
+};
+
 export type ActivityEntry = { time: number; text: string };
 
 export type AgentView = {
@@ -11,6 +38,11 @@ export type AgentView = {
   activity: ActivityEntry[];
   lastResult?: string;
   error?: string;
+  mode: Mode;
+  modeSource: ModeSource;
+  // The mode it would have without its own override.
+  defaultMode: Mode;
+  approvals: ApprovalView[];
 };
 
 export type TranscriptEntry = {
@@ -33,6 +65,10 @@ export type AppState = {
   transcript: TranscriptEntry[];
   orchestratorBusy: boolean;
   voice: VoiceState;
+  // The mode new agents get when neither they nor their project set one.
+  globalMode: Mode;
+  // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
+  configError?: string;
 };
 
 // Where the renderer reaches the voice process, and the secret it must send.
@@ -44,6 +80,15 @@ export type RendererApi = {
   getState(): Promise<AppState>;
   onState(callback: (state: AppState) => void): () => void;
   getVoiceConnectInfo(): Promise<VoiceConnectInfo | undefined>;
+  setGlobalMode(mode: Mode): void;
+  // mode undefined: back to the project's or global mode. Bypass needs
+  // confirmed (the user confirmed it on the card).
+  setAgentMode(
+    project: string,
+    mode: Mode | undefined,
+    confirmed?: boolean,
+  ): void;
+  answerApproval(project: string, id: string, allow: boolean): void;
   // True only when the app was started for an automated test.
   testMode: boolean;
 };

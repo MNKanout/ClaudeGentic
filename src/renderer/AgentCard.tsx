@@ -1,16 +1,113 @@
-import type { AgentView } from '../shared/types';
+import { useState } from 'react';
+import type { AgentView, Mode } from '../shared/types';
+
+export const MODE_NAME: Record<Mode, string> = {
+  manual: 'Manual',
+  acceptEdits: 'Accept edits',
+  auto: 'Auto',
+  bypass: 'Bypass',
+};
+
+const MODES: Mode[] = ['manual', 'acceptEdits', 'auto', 'bypass'];
+// The select's value for "no override of its own".
+const INHERIT = 'inherit';
 
 const time = (t: number) =>
   new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 export function AgentCard({ agent }: { agent: AgentView }) {
+  const [confirmBypass, setConfirmBypass] = useState(false);
   const recent = agent.activity.slice(-6).reverse();
+
+  const choose = (value: string) => {
+    if (value === 'bypass') return setConfirmBypass(true);
+    setConfirmBypass(false);
+    window.api.setAgentMode(
+      agent.project,
+      value === INHERIT ? undefined : (value as Mode),
+    );
+  };
+
   return (
-    <article className="card">
+    <article className="card" data-testid={`card-${agent.project}`}>
       <header>
         <h2>{agent.project}</h2>
         <span className={`status status-${agent.status}`}>{agent.status}</span>
       </header>
+      <label className={`mode-control mode-${agent.mode}`}>
+        Mode
+        <select
+          value={agent.modeSource === 'agent' ? agent.mode : INHERIT}
+          onChange={(event) => choose(event.target.value)}
+          data-testid="agent-mode"
+        >
+          <option value={INHERIT}>
+            Default ({MODE_NAME[agent.defaultMode]})
+          </option>
+          {MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {MODE_NAME[mode]}
+              {mode === 'bypass' ? '…' : ''}
+            </option>
+          ))}
+        </select>
+        {agent.mode === 'bypass' && <span className="badge">Bypass</span>}
+      </label>
+      {confirmBypass && (
+        <div className="confirm" data-testid="bypass-confirm">
+          <p>
+            Bypass lets this agent run anything without asking, until you change
+            it back.
+          </p>
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              setConfirmBypass(false);
+              window.api.setAgentMode(agent.project, 'bypass', true);
+            }}
+            data-testid="bypass-yes"
+          >
+            Switch to Bypass
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmBypass(false)}
+            data-testid="bypass-cancel"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      {agent.approvals.map((approval) => (
+        <div key={approval.id} className="approval" data-testid="approval">
+          <p>Wants to {approval.action}:</p>
+          {approval.extras && (
+            <p className="extras" data-testid="approval-extras">
+              With {approval.extras}
+            </p>
+          )}
+          <pre data-testid="approval-full">{approval.full}</pre>
+          <button
+            type="button"
+            onClick={() =>
+              window.api.answerApproval(agent.project, approval.id, true)
+            }
+            data-testid="approval-allow"
+          >
+            Allow
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              window.api.answerApproval(agent.project, approval.id, false)
+            }
+            data-testid="approval-deny"
+          >
+            Deny
+          </button>
+        </div>
+      ))}
       {agent.error && <p className="error">{agent.error}</p>}
       <ul className="activity">
         {recent.map((entry, i) => (

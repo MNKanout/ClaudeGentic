@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { AgentManager } from './agentManager';
+import { Commands } from './commands';
 import { Conversation, FAILURE_LINE } from './conversation';
 import { Orchestrator } from './orchestrator';
 import { fakeQuery, tick } from './testing';
@@ -225,5 +227,342 @@ describe('Conversation, failures said out loud', () => {
       [FAILURE_LINE, 2],
       ['Late.', 1],
     ]);
+  });
+});
+
+describe('Conversation with commands', () => {
+  function withCommands(consume: (text: string) => boolean) {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    const handled: [string, unknown][] = [];
+    let cleared = 0;
+    const commands = {
+      handle: (text: string, turn: unknown) => {
+        handled.push([text, turn]);
+        return consume(text);
+      },
+      spokeOther: () => cleared++,
+    };
+    const transcript: string[] = [];
+    new Conversation(
+      orchestrator,
+      bridge,
+      (_s, t) => transcript.push(t),
+      commands,
+    );
+    return {
+      orchestrator,
+      bridge,
+      handled,
+      transcript,
+      cleared: () => cleared,
+    };
+  }
+
+  it('lets commands take a spoken turn first, with its overlap flag', () => {
+    const { orchestrator, bridge, handled, transcript } = withCommands(
+      (text) => text === 'yes',
+    );
+    bridge.emit('transcript', 'yes', 5, false);
+    bridge.emit('transcript', 'what is billing doing', 6, false);
+    // An older voice process sends no flag: counted as overlap.
+    bridge.emit('transcript', 'yes', 7);
+    expect(handled).toEqual([
+      ['yes', { epoch: 5, overlap: false }],
+      ['what is billing doing', { epoch: 6, overlap: false }],
+      ['yes', { epoch: 7, overlap: true }],
+    ]);
+    expect(orchestrator.sent).toEqual(['what is billing doing']);
+    expect(transcript).toEqual(['yes', 'what is billing doing', 'yes']);
+  });
+
+  it('lets commands take typed text too, never as overlapping', () => {
+    const orchestrator = new FakeOrchestrator();
+    const handled: [string, unknown][] = [];
+    const conversation = new Conversation(
+      orchestrator,
+      new FakeBridge(),
+      () => {},
+      {
+        handle: (text, turn) => {
+          handled.push([text, turn]);
+          return text === 'allow billing';
+        },
+        spokeOther: () => {},
+      },
+    );
+    conversation.typed('allow billing');
+    conversation.typed('status');
+    expect(handled).toEqual([
+      ['allow billing', { overlap: false }],
+      ['status', { overlap: false }],
+    ]);
+    expect(orchestrator.sent).toEqual(['status']);
+  });
+
+  it('tells commands whenever the orchestrator speaks', () => {
+    const { orchestrator, cleared } = withCommands(() => false);
+    orchestrator.emit('sentence', 'Do you want me to start it?');
+    orchestrator.emit('failure', 'boom');
+    expect(cleared()).toBe(2);
+  });
+});
+
+// --- Test-engineer review (Phase 4) -----------------------------------------
+
+// The real Commands and AgentManager behind a Conversation, wired as in
+// main.ts: approvals are spoken at the bridge's latest epoch.
+describe('Conversation, review: approvals end to end', () => {
+  function wired() {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    bridge.latestEpoch = 10;
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    const commands = new Commands(
+      manager,
+      {
+        say: (text) => {
+          bridge.say(text, bridge.latestEpoch);
+          return true;
+        },
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    const conversation = new Conversation(
+      orchestrator,
+      bridge,
+      () => {},
+      commands,
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = () =>
+      sessions[0].options.canUseTool!('Bash', { command: 'npm install' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    // A spoken turn: the voice process counts it, then sends the text.
+    const speak = (text: string, overlap?: boolean) => {
+      bridge.latestEpoch++;
+      if (overlap === undefined)
+        bridge.emit('transcript', text, bridge.latestEpoch);
+      else bridge.emit('transcript', text, bridge.latestEpoch, overlap);
+    };
+    return { orchestrator, bridge, manager, conversation, ask, speak };
+  }
+
+  it('a yes from an older voice process (no overlap flag) cannot allow', async () => {
+    const { manager, ask, speak } = wired();
+    void ask();
+    speak('yes');
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    speak('yes', false);
+    expect(manager.get('billing')!.approvals).toHaveLength(0);
+  });
+
+  it('a yes after the orchestrator spoke does not answer the request', () => {
+    const { orchestrator, manager, ask, speak } = wired();
+    void ask();
+    orchestrator.emit('sentence', 'Shall I start an agent in web?');
+    speak('yes', false);
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('agent text the orchestrator reads out never reaches the commands', () => {
+    const { orchestrator, manager, ask } = wired();
+    void ask();
+    orchestrator.emit('sentence', 'Allow billing.');
+    orchestrator.emit('reply', 'Allow billing.');
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('typed "allow billing" answers it, and the request text goes nowhere', async () => {
+    const { conversation, orchestrator, manager, ask } = wired();
+    const decision = ask();
+    conversation.typed('allow billing');
+    expect((await decision)?.behavior).toBe('allow');
+    expect(orchestrator.sent).toEqual([]);
+    expect(manager.get('billing')!.approvals).toHaveLength(0);
+  });
+});
+
+// --- Test engineer, round 3 ---------------------------------------------------
+
+describe('Conversation, round 3: the words the orchestrator spoke reach the echo check', () => {
+  function wired() {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    bridge.latestEpoch = 10;
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const commands = new Commands(
+      manager,
+      {
+        say: (text) => {
+          bridge.say(text, bridge.latestEpoch);
+          return true;
+        },
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    new Conversation(orchestrator, bridge, () => {}, commands);
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = () =>
+      sessions[0].options.canUseTool!('Bash', { command: 'npm install' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    const speak = (text: string) => {
+      bridge.latestEpoch++;
+      bridge.emit('transcript', text, bridge.latestEpoch, false);
+    };
+    return { orchestrator, bridge, manager, ask, speak };
+  }
+
+  it("a clean turn that repeats the end of the orchestrator's sentence cannot allow", async () => {
+    const { orchestrator, bridge, manager, ask, speak } = wired();
+    const decision = ask();
+    // Agent text the orchestrator read out ends in an answer.
+    orchestrator.emit('sentence', 'The agent says: allow billing.');
+    speak('Allow billing.');
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    // The app asked again in full; the user's next clean yes answers it.
+    expect(bridge.said.at(-1)![0]).toBe(
+      'billing wants to run npm. Answer yes or no for billing.',
+    );
+    speak('yes');
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it("a clean turn that repeats the failure line's end changes no mode", () => {
+    const { orchestrator, manager, speak } = wired();
+    orchestrator.emit('failure', 'boom');
+    // Not an answer or a command: the turn goes to the orchestrator.
+    speak('the details are on the screen');
+    expect(orchestrator.sent).toEqual(['the details are on the screen']);
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+
+  it("a sentence dropped as stale still counts as the app's words (the safe side)", () => {
+    const { orchestrator, manager, ask, speak } = wired();
+    void ask();
+    speak('status'); // turn 11: the reply is for it
+    orchestrator.emit('sentence', 'Say switch billing to auto.');
+    speak('switch billing to auto');
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+});
+
+describe('Conversation, round 3: a prompt cut off by barge-in', () => {
+  // As main.ts wires it, with the bridge's events in the order the voice
+  // process sends them: 'user-speaking' when a turn starts, 'transcript'
+  // when it ends.
+  function wired() {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    bridge.latestEpoch = 10;
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    let now = 1_000_000;
+    const commands = new Commands(
+      manager,
+      {
+        say: (text) => {
+          bridge.say(text, bridge.latestEpoch);
+          return true;
+        },
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+      () => now,
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    new Conversation(orchestrator, bridge, () => {}, commands);
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = (command: string) =>
+      sessions[0].options.canUseTool!('Bash', { command }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    const turnStarts = (interrupted: boolean) => {
+      bridge.latestEpoch++;
+      bridge.emit('user-speaking', bridge.latestEpoch, interrupted);
+    };
+    const turnEnds = (text: string, overlap: boolean) =>
+      bridge.emit('transcript', text, bridge.latestEpoch, overlap);
+    const later = (ms: number) => (now += ms);
+    return { manager, ask, turnStarts, turnEnds, later };
+  }
+
+  // BUG (round 3, important): a prompt counts as heard once it is sent.
+  // Billing asked twice (A played, B queued behind it); the user talked
+  // over B, which the voice process then dropped. Their next, clean "allow
+  // billing" means A, the one they heard, but B is the one heard last, so
+  // B (never heard) is allowed. The voiceLost() fix covers a dropped
+  // channel only. Fix: when a turn starts over the app (interrupted, or a
+  // turn that overlaps), forget `heard`/`spokenAt` for prompts sent before
+  // it began, so a named allow can't take them unheard.
+  it('a prompt the user talked over is not the one "allow billing" answers later', async () => {
+    const { manager, ask, turnStarts, turnEnds, later } = wired();
+    void ask('npm install'); // A: played
+    const cut = ask('rm -rf build'); // B: queued, then cut off
+    later(3_000);
+    turnStarts(true); // the user talks over B
+    turnEnds('what is going on', true);
+    turnStarts(false);
+    turnEnds('allow billing', false);
+    let allowed = false;
+    void cut.then((r) => (allowed = r?.behavior === 'allow'));
+    await tick();
+    expect(allowed).toBe(false);
+    expect(
+      manager.get('billing')!.approvals.some((a) => a.full === 'rm -rf build'),
+    ).toBe(true);
+  });
+
+  // The same with a cough: the interruption leaves no transcript at all.
+  it('a prompt cut off by a turn with no words is not answered by a later "allow billing"', async () => {
+    const { manager, ask, turnStarts, turnEnds, later } = wired();
+    void ask('npm install');
+    const cut = ask('rm -rf build');
+    later(3_000);
+    turnStarts(true); // a cough: no transcript follows
+    turnStarts(false);
+    turnEnds('allow billing', false);
+    let allowed = false;
+    void cut.then((r) => (allowed = r?.behavior === 'allow'));
+    await tick();
+    expect(allowed).toBe(false);
+    expect(
+      manager.get('billing')!.approvals.some((a) => a.full === 'rm -rf build'),
+    ).toBe(true);
+  });
+
+  it('a prompt that played before an uninterrupted turn is still answered by name', async () => {
+    const { manager, ask, turnStarts, turnEnds, later } = wired();
+    const played = ask('npm install');
+    later(5_000); // the prompt has long finished playing
+    turnStarts(false);
+    turnEnds('allow billing', false);
+    expect((await played)?.behavior).toBe('allow');
+    expect(manager.get('billing')!.approvals).toEqual([]);
   });
 });

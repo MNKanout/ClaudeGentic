@@ -78,6 +78,7 @@ describe('parseIncoming', () => {
     expect(parseIncoming('{"type":"hello","epoch":2}')).toEqual({
       type: 'hello',
       epoch: 2,
+      session: false,
     });
     expect(parseIncoming('{"type":"user-speaking","epoch":3}')).toEqual({
       type: 'user-speaking',
@@ -93,7 +94,19 @@ describe('parseIncoming', () => {
       type: 'transcript',
       text: 'hi',
       epoch: 3,
+      // No flag: counted as overlap, the safe side.
+      overlap: true,
     });
+    expect(
+      parseIncoming(
+        '{"type":"transcript","text":"yes","epoch":4,"overlap":false}',
+      ),
+    ).toEqual({ type: 'transcript', text: 'yes', epoch: 4, overlap: false });
+    expect(
+      parseIncoming(
+        '{"type":"transcript","text":"yes","epoch":4,"overlap":"false"}',
+      ),
+    ).toMatchObject({ overlap: true });
     for (const bad of [
       'nope',
       'null',
@@ -131,7 +144,7 @@ describe('VoiceBridge', () => {
     bridge.connect('http://127.0.0.1:1', 's');
     const [socket] = FakeSocket.made;
     socket.open();
-    socket.receive({ type: 'hello', epoch: 4 });
+    socket.receive({ type: 'hello', epoch: 4, session: true });
     expect(bridge.latestEpoch).toBe(4);
     socket.receive({ type: 'user-speaking', epoch: 5, interrupted: true });
     socket.receive({ type: 'transcript', text: 'status?', epoch: 5 });
@@ -187,7 +200,7 @@ describe('VoiceBridge, more cases', () => {
     bridge.connect('http://127.0.0.1:1', 's');
     const [socket] = FakeSocket.made;
     socket.open();
-    socket.receive({ type: 'hello', epoch: 2 });
+    socket.receive({ type: 'hello', epoch: 2, session: true });
     for (const bad of [
       'garbage',
       '5',
@@ -210,11 +223,11 @@ describe('VoiceBridge, more cases', () => {
     const events = watch(bridge);
     bridge.connect('http://127.0.0.1:1', 's');
     FakeSocket.made[0].open();
-    FakeSocket.made[0].receive({ type: 'hello', epoch: 6 });
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 6, session: true });
     expect(bridge.latestEpoch).toBe(6);
     bridge.connect('http://127.0.0.1:2', 't');
     FakeSocket.made[1].open();
-    FakeSocket.made[1].receive({ type: 'hello', epoch: 0 });
+    FakeSocket.made[1].receive({ type: 'hello', epoch: 0, session: true });
     expect(bridge.latestEpoch).toBe(0);
     expect(events.filter((e) => e !== 'disconnected')).toEqual([
       'connected',
@@ -324,6 +337,7 @@ describe('VoiceBridge text caps', () => {
     );
     expect(message).toEqual({
       type: 'transcript',
+      overlap: true,
       text: 'a'.repeat(MAX_TEXT),
       epoch: 1,
     });
@@ -373,5 +387,305 @@ describe('VoiceBridge text caps', () => {
     expect(bridge.latestEpoch).toBe(epoch + 1);
     bridge.say('Okay.', epoch + 1);
     expect(JSON.parse(socket.sent[0]).epoch).toBe(epoch + 1);
+  });
+});
+
+// --- Test-engineer review (Phase 4) -----------------------------------------
+
+describe('VoiceBridge, review: the overlap flag', () => {
+  it('counts anything but a real false as overlap', () => {
+    const overlap = (value: unknown) =>
+      (
+        parseIncoming(
+          JSON.stringify({
+            type: 'transcript',
+            text: 'yes',
+            epoch: 1,
+            overlap: value,
+          }),
+        ) as { overlap: boolean }
+      ).overlap;
+    expect(overlap(false)).toBe(false);
+    for (const value of [true, 0, null, '', 'no', [], {}]) {
+      expect(overlap(value), JSON.stringify(value)).toBe(true);
+    }
+  });
+
+  it('passes the flag on with the transcript', () => {
+    const bridge = makeBridge();
+    const seen: unknown[] = [];
+    bridge.on('transcript', (...args) => seen.push(args));
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({
+      type: 'transcript',
+      text: 'yes',
+      epoch: 2,
+      overlap: false,
+    });
+    socket.receive({
+      type: 'transcript',
+      text: 'yes',
+      epoch: 3,
+      overlap: true,
+    });
+    socket.receive({ type: 'transcript', text: 'yes', epoch: 4 });
+    expect(seen).toEqual([
+      ['yes', 2, false],
+      ['yes', 3, true],
+      ['yes', 4, true],
+    ]);
+  });
+
+  it('says whether a sentence could be sent', () => {
+    const bridge = makeBridge();
+    expect(bridge.say('hello', 1)).toBe(false);
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    expect(bridge.say('hello', 1)).toBe(false); // still connecting
+    socket.open();
+    expect(bridge.say('  ', 1)).toBe(false);
+    // Sent, but nothing speaks it until a voice session is attached.
+    expect(bridge.say('hello', 1)).toBe(false);
+    expect(socket.sent).toHaveLength(1);
+    socket.receive({ type: 'hello', epoch: 1, session: true });
+    expect(bridge.say('hello', 1)).toBe(true);
+    socket.receive({ type: 'session', epoch: 1, up: false });
+    expect(bridge.say('hello', 1)).toBe(false);
+  });
+
+  it('reports a voice session that ended, once', () => {
+    const bridge = makeBridge();
+    const lost: number[] = [];
+    bridge.on('session-lost', () => lost.push(1));
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 1, session: false });
+    socket.receive({ type: 'session', epoch: 1, up: true });
+    socket.receive({ type: 'session', epoch: 1, up: false });
+    socket.receive({ type: 'session', epoch: 1, up: false });
+    expect(lost).toEqual([1]);
+    expect(parseIncoming('{"type":"session","epoch":1,"up":"yes"}')).toEqual({
+      type: 'session',
+      epoch: 1,
+      up: false,
+    });
+  });
+});
+
+describe('VoiceBridge, advisor: every lost channel is reported', () => {
+  it('reports disconnect() at once, even before the socket finishes closing', () => {
+    const bridge = makeBridge(SlowClosingSocket);
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made as SlowClosingSocket[];
+    socket.open();
+    bridge.disconnect();
+    expect(events).toEqual(['connected', 'disconnected']);
+    socket.finishClose(); // late: not reported twice
+    expect(events).toEqual(['connected', 'disconnected']);
+    bridge.disconnect(); // nothing left to drop
+    expect(events).toEqual(['connected', 'disconnected']);
+  });
+
+  it('reports the old channel when a new address replaces it', () => {
+    const bridge = makeBridge(SlowClosingSocket);
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    (FakeSocket.made[0] as SlowClosingSocket).open();
+    bridge.connect('http://127.0.0.1:2', 's2');
+    expect(events).toEqual(['connected', 'disconnected']);
+    expect(FakeSocket.made).toHaveLength(2);
+  });
+});
+
+// --- Test engineer, round 2 ---------------------------------------------------
+
+describe('VoiceBridge, round 2: a lost channel and a bare yes', () => {
+  // main.ts's wiring: Commands speak through the bridge, and a lost channel
+  // stops a bare yes from answering the prompt it may have cut off.
+  async function wired() {
+    const { AgentManager } = await import('./agentManager');
+    const { Commands } = await import('./commands');
+    const { fakeQuery } = await import('./testing');
+    const bridge = makeBridge();
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const commands = new Commands(
+      manager,
+      {
+        say: (text) => bridge.say(text, bridge.latestEpoch),
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    bridge.on('disconnected', () => commands.spokeOther());
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = () =>
+      sessions[0].options.canUseTool!('Bash', { command: 'npm install' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    return { bridge, manager, commands, ask };
+  }
+
+  it('a prompt cut off by a dropped channel needs the named form after the reconnect', async () => {
+    vi.useFakeTimers();
+    const { bridge, manager, commands, ask } = await wired();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 5, session: true });
+    void ask();
+    expect(FakeSocket.made[0].sent).toHaveLength(1); // the prompt went out
+    FakeSocket.made[0].drop();
+    vi.advanceTimersByTime(500);
+    FakeSocket.made[1].open();
+    FakeSocket.made[1].receive({ type: 'hello', epoch: 5, session: true });
+    // The user's next turn would have bound to the prompt.
+    commands.handle('yes', { epoch: 6, overlap: false });
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    commands.handle('allow billing', { epoch: 7, overlap: false });
+    expect(manager.get('billing')!.approvals).toHaveLength(0);
+  });
+
+  it('a new address while a prompt waits drops the binding too', async () => {
+    const { bridge, manager, commands, ask } = await wired();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    void ask();
+    bridge.connect('http://127.0.0.1:2', 't'); // the voice process restarted
+    FakeSocket.made[1].open();
+    commands.handle('yes', { epoch: 1, overlap: false });
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('connecting again to the same address keeps the channel and the binding', async () => {
+    const { bridge, manager, commands, ask } = await wired();
+    const events = watch(bridge);
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 0, session: true });
+    void ask();
+    bridge.connect('http://127.0.0.1:1', 's');
+    expect(FakeSocket.made).toHaveLength(1);
+    expect(events).toEqual(['connected']);
+    commands.handle('yes', { epoch: 1, overlap: false });
+    expect(manager.get('billing')!.approvals).toHaveLength(0);
+  });
+});
+
+// --- Test engineer, round 3 ---------------------------------------------------
+
+describe("VoiceBridge, round 3: main's wiring (voiceLost on a lost channel)", () => {
+  // As in main.ts: a lost channel calls voiceLost(), and the conversation
+  // routes transcripts to Commands.
+  async function wired() {
+    const { AgentManager } = await import('./agentManager');
+    const { Commands } = await import('./commands');
+    const { LINES } = await import('./permissions');
+    const { fakeQuery } = await import('./testing');
+    const bridge = makeBridge();
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const said: string[] = [];
+    const commands = new Commands(
+      manager,
+      {
+        say: (text) => {
+          said.push(text);
+          return bridge.say(text, bridge.latestEpoch);
+        },
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    bridge.on('disconnected', () => commands.voiceLost());
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = (command: string) =>
+      sessions[0].options.canUseTool!('Bash', { command }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    const left = () => manager.get('billing')!.approvals.map((a) => a.full);
+    return { bridge, commands, ask, said, left, LINES };
+  }
+
+  it('after a drop, only a prompt sent after the reconnect can be answered by voice', async () => {
+    vi.useFakeTimers();
+    const { bridge, commands, ask, left } = await wired();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 5, session: true });
+    void ask('npm install'); // sent; the channel drops with it queued
+    FakeSocket.made[0].drop();
+    vi.advanceTimersByTime(500);
+    FakeSocket.made[1].open();
+    FakeSocket.made[1].receive({ type: 'hello', epoch: 5, session: true });
+    commands.handle('allow billing', { epoch: 6, overlap: false });
+    expect(left()).toEqual(['npm install']);
+    const fresh = ask('git push'); // spoken on the new channel
+    expect(JSON.parse(FakeSocket.made[1].sent.at(-1)!).text).toContain(
+      'wants to run git',
+    );
+    commands.handle('allow billing', { epoch: 7, overlap: false });
+    expect((await fresh)?.behavior).toBe('allow');
+    expect(left()).toEqual(['npm install']);
+  });
+
+  it('a prompt asked while the channel is down is never spoken, and needs the card', async () => {
+    vi.useFakeTimers();
+    const { bridge, commands, ask, said, left, LINES } = await wired();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 5, session: true });
+    FakeSocket.made[0].drop();
+    void ask('npm install'); // nowhere to say it
+    vi.advanceTimersByTime(500);
+    FakeSocket.made[1].open();
+    FakeSocket.made[1].receive({ type: 'hello', epoch: 5, session: true });
+    expect(FakeSocket.made[1].sent).toEqual([]);
+    commands.handle('yes', { epoch: 6, overlap: false });
+    expect(said.at(-1)).toBe(LINES.whichAgent);
+    commands.handle('allow billing', { epoch: 7, overlap: false });
+    expect(left()).toEqual(['npm install']);
+  });
+
+  // BUG (round 3, low): the channel counts as open from the socket's open
+  // event, before Python's hello says which epoch it is at. A prompt sent
+  // in between is tagged with the old process's epoch; a restarted voice
+  // process (its epoch starts from the clock) drops it as stale, between
+  // turns, so no turn is flagged. Main still records it as spoken before
+  // the next turn, and "allow billing" then answers it unheard. The window
+  // is one message long. Fix: have say() return false (not spoken) until
+  // the current socket's hello has arrived.
+  it('a prompt sent before the hello of a restarted process is never answered by voice', async () => {
+    vi.useFakeTimers();
+    const { bridge, commands, ask, left } = await wired();
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 5, session: true });
+    FakeSocket.made[0].drop();
+    vi.advanceTimersByTime(500);
+    FakeSocket.made[1].open();
+    void ask('rm -rf build'); // tagged epoch 5: the new process drops it
+    FakeSocket.made[1].receive({ type: 'hello', epoch: 9000, session: true });
+    commands.handle('allow billing', { epoch: 9001, overlap: false });
+    expect(left()).toEqual(['rm -rf build']);
   });
 });

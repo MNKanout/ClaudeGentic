@@ -2,11 +2,16 @@
 // 127.0.0.1, authenticated with the per-launch secret in a header. Electron
 // main is the client, so it reconnects on its own after the voice process
 // restarts. Messages are JSON:
-//   from Python: {type: 'hello', epoch} when the channel opens
+//   from Python: {type: 'hello', epoch, session} when the channel opens
+//                {type: 'session', up, epoch} when a voice (WebRTC) session
+//                  starts or ends: without one nothing sent is spoken
 //                {type: 'user-speaking', epoch, interrupted} when the user
 //                  starts talking (interrupted: over the app's speech)
-//                {type: 'transcript', text, epoch} when their turn ends
-//   to Python:   {type: 'say', text, epoch} one sentence of a reply to speak
+//                {type: 'transcript', text, epoch, overlap} when their turn
+//                  ends (overlap: the turn began while the app was speaking
+//                  or just after, so it may be the app's own voice)
+//   to Python:   {type: 'say', text, epoch, prompt?} one sentence of a reply
+//                  to speak (prompt: an approval prompt)
 // The epoch counts the user's turns. A reply is tagged with the epoch of the
 // turn it answers, and Python only speaks text tagged with the current one,
 // so once the user starts talking again, the rest of an older reply is
@@ -19,9 +24,10 @@ const RETRY_MS = 500;
 export const MAX_TEXT = 2000;
 
 type Incoming =
-  | { type: 'hello'; epoch: number }
+  | { type: 'hello'; epoch: number; session: boolean }
+  | { type: 'session'; epoch: number; up: boolean }
   | { type: 'user-speaking'; epoch: number; interrupted: boolean }
-  | { type: 'transcript'; text: string; epoch: number };
+  | { type: 'transcript'; text: string; epoch: number; overlap: boolean };
 
 export function parseIncoming(data: unknown): Incoming | undefined {
   if (typeof data !== 'string') return undefined;
@@ -34,11 +40,20 @@ export function parseIncoming(data: unknown): Incoming | undefined {
   if (!message || typeof message !== 'object') return undefined;
   const { type, epoch, text, interrupted } = message;
   if (typeof epoch !== 'number' || !Number.isInteger(epoch)) return undefined;
-  if (type === 'hello') return { type, epoch };
+  // Whether a voice session is attached; missing counts as none.
+  if (type === 'hello')
+    return { type, epoch, session: message.session === true };
+  if (type === 'session') return { type, epoch, up: message.up === true };
   if (type === 'user-speaking')
     return { type, epoch, interrupted: interrupted === true };
+  // A missing overlap flag counts as overlap: the safe side.
   if (type === 'transcript' && typeof text === 'string' && text.trim())
-    return { type, text: text.trim().slice(0, MAX_TEXT), epoch };
+    return {
+      type,
+      text: text.trim().slice(0, MAX_TEXT),
+      epoch,
+      overlap: message.overlap !== false,
+    };
   return undefined;
 }
 
@@ -48,6 +63,8 @@ export class VoiceBridge extends EventEmitter {
   private retry?: ReturnType<typeof setTimeout>;
   // The epoch of the user's latest turn, as last reported by Python.
   latestEpoch = 0;
+  // A voice (WebRTC) session is attached, as the voice process last said.
+  private sessionUp = false;
 
   constructor(private WebSocketImpl: typeof WebSocket = WebSocket) {
     super();
@@ -64,25 +81,57 @@ export class VoiceBridge extends EventEmitter {
   disconnect(): void {
     this.target = undefined;
     clearTimeout(this.retry);
-    this.ws?.close();
+    this.drop();
+  }
+
+  // Lines sent while no session was attached were never spoken.
+  private setSession(up: boolean): void {
+    const lost = this.sessionUp && !up;
+    this.sessionUp = up;
+    if (lost) this.emit('session-lost');
+  }
+
+  // Close the current socket ourselves. Its own close event is ignored once
+  // it is no longer current, so say here that the channel went away.
+  private drop(): void {
+    const ws = this.ws;
+    if (!ws) return;
+    const wasOpen = ws.readyState === 1; // OPEN
     this.ws = undefined;
+    this.sessionUp = false;
+    ws.close();
+    if (wasOpen) this.emit('disconnected');
   }
 
   get connected(): boolean {
     return this.ws?.readyState === 1; // OPEN
   }
 
-  // Speak one sentence of the reply to the user's turn `epoch`.
-  say(text: string, epoch: number): void {
-    if (!this.connected || !text.trim()) return;
+  // True when what say() sends can be spoken now: the channel is open, the
+  // voice process said hello on it, and a voice session is attached.
+  get canSpeak(): boolean {
+    return this.connected && this.sessionUp;
+  }
+
+  // Speak one sentence of the reply to the user's turn `epoch`. False if it
+  // can't be spoken (not connected, or no voice session attached).
+  say(text: string, epoch: number, prompt = false): boolean {
+    if (!this.connected || !text.trim()) return false;
+    const spoken = this.sessionUp;
     this.ws!.send(
-      JSON.stringify({ type: 'say', text: text.slice(0, MAX_TEXT), epoch }),
+      JSON.stringify({
+        type: 'say',
+        text: text.slice(0, MAX_TEXT),
+        epoch,
+        ...(prompt ? { prompt: true } : {}),
+      }),
     );
+    return spoken;
   }
 
   private open(): void {
     clearTimeout(this.retry);
-    this.ws?.close();
+    this.drop();
     const target = this.target;
     if (!target) return;
     // Node's WebSocket (undici) accepts headers; browsers cannot set them.
@@ -90,19 +139,24 @@ export class VoiceBridge extends EventEmitter {
       headers: { Authorization: `Bearer ${target.secret}` },
     } as unknown as string[]);
     this.ws = ws;
+    // Nothing can be spoken on a new socket until its hello says so.
+    this.setSession(false);
     ws.addEventListener('open', () => this.emit('connected'));
     ws.addEventListener('message', (event) => {
       const message = parseIncoming(event.data);
       if (!message) return;
       this.latestEpoch = message.epoch;
+      if (message.type === 'hello') this.setSession(message.session);
+      else if (message.type === 'session') this.setSession(message.up);
       if (message.type === 'user-speaking')
         this.emit('user-speaking', message.epoch, message.interrupted);
       else if (message.type === 'transcript')
-        this.emit('transcript', message.text, message.epoch);
+        this.emit('transcript', message.text, message.epoch, message.overlap);
     });
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return;
       this.ws = undefined;
+      this.sessionUp = false;
       this.emit('disconnected');
       if (this.target === target)
         this.retry = setTimeout(() => this.open(), RETRY_MS);

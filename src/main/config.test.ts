@@ -1,0 +1,185 @@
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_CONFIG,
+  KOKORO_VOICES,
+  expandHome,
+  loadConfig,
+} from './config';
+
+const tempFile = () =>
+  path.join(
+    mkdtempSync(path.join(os.tmpdir(), 'vo-config-')),
+    'sub',
+    'config.json',
+  );
+
+const write = (value: unknown) => {
+  const file = tempFile();
+  loadConfig(file); // creates the folder
+  writeFileSync(
+    file,
+    typeof value === 'string' ? value : JSON.stringify(value),
+  );
+  return file;
+};
+
+describe('loadConfig', () => {
+  it('creates a missing file with the defaults', () => {
+    const file = tempFile();
+    expect(loadConfig(file)).toEqual({ config: DEFAULT_CONFIG });
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(DEFAULT_CONFIG);
+    expect(DEFAULT_CONFIG).toEqual({
+      orchestratorModel: 'haiku',
+      defaultPermissionMode: 'manual',
+      projectsRoot: '~/dev',
+      projects: {},
+      kokoroVoice: 'af_heart',
+      whisperModel: 'mlx-community/whisper-large-v3-turbo',
+    });
+  });
+
+  it('reads a valid file and fills in missing fields', () => {
+    const file = write({
+      orchestratorModel: 'sonnet',
+      projects: { billing: { permissionMode: 'bypass' } },
+    });
+    expect(loadConfig(file)).toEqual({
+      config: {
+        ...DEFAULT_CONFIG,
+        orchestratorModel: 'sonnet',
+        projects: { billing: { permissionMode: 'bypass' } },
+      },
+    });
+  });
+
+  it.each([
+    ['not JSON', '{oops', 'could not be read'],
+    [
+      'a global Bypass',
+      { defaultPermissionMode: 'bypass' },
+      'defaultPermissionMode',
+    ],
+    [
+      'an unknown mode',
+      { projects: { a: { permissionMode: 'yolo' } } },
+      'projects.a.permissionMode',
+    ],
+    ['an unknown voice', { kokoroVoice: 'zz_nobody' }, 'kokoroVoice'],
+    [
+      'another Whisper model',
+      { whisperModel: 'openai/whisper-tiny' },
+      'whisperModel',
+    ],
+    ['an unknown field', { colour: 'blue' }, 'colour'],
+    ['an empty model', { orchestratorModel: ' ' }, 'orchestratorModel'],
+    ['not an object', '[]', 'file'],
+  ])(
+    'falls back to the defaults on %s, with the error',
+    (_name, value, mention) => {
+      const file = write(value);
+      const { config, error } = loadConfig(file);
+      expect(config).toEqual(DEFAULT_CONFIG);
+      expect(error).toContain(file);
+      expect(error).toContain(mention);
+    },
+  );
+
+  it('reports a file it cannot create', () => {
+    const blocker = tempFile();
+    loadConfig(blocker); // a file where the folder would go
+    const { config, error } = loadConfig(path.join(blocker, 'config.json'));
+    expect(config).toEqual(DEFAULT_CONFIG);
+    expect(error).toContain('Could not create');
+  });
+});
+
+describe('expandHome', () => {
+  it('expands ~ only at the start', () => {
+    expect(expandHome('~/dev', '/Users/me')).toBe('/Users/me/dev');
+    expect(expandHome('~', '/Users/me')).toBe('/Users/me');
+    expect(expandHome('/srv/~/dev', '/Users/me')).toBe('/srv/~/dev');
+    expect(expandHome('~other/dev', '/Users/me')).toBe('~other/dev');
+  });
+});
+
+// --- Test-engineer review (Phase 4) -----------------------------------------
+
+describe('loadConfig, review', () => {
+  it('never rewrites a file it could not use', () => {
+    const bad = '{ "defaultPermissionMode": "bypass" }';
+    const file = write(bad);
+    expect(loadConfig(file).error).toBeDefined();
+    expect(readFileSync(file, 'utf8')).toBe(bad);
+    const broken = write('{oops');
+    loadConfig(broken);
+    expect(readFileSync(broken, 'utf8')).toBe('{oops');
+  });
+
+  it('takes Accept edits or Auto as the startup mode', () => {
+    for (const mode of ['acceptEdits', 'auto', 'manual'])
+      expect(
+        loadConfig(write({ defaultPermissionMode: mode })).config
+          .defaultPermissionMode,
+      ).toBe(mode);
+  });
+
+  it('uses none of a file with one bad field (a configured Bypass included)', () => {
+    const { config, error } = loadConfig(
+      write({
+        projects: { billing: { permissionMode: 'bypass' } },
+        kokoroVoice: 'nobody',
+      }),
+    );
+    expect(error).toContain('kokoroVoice');
+    expect(config.projects).toEqual({});
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['a string', '"manual"'],
+    ['a project without a mode', { projects: { billing: {} } }],
+    [
+      'a project with extra fields',
+      { projects: { billing: { permissionMode: 'auto', note: 1 } } },
+    ],
+    ['an empty project name', { projects: { '': { permissionMode: 'auto' } } }],
+    ['an empty projects root', { projectsRoot: '' }],
+  ])('falls back to the defaults on %s', (_name, value) => {
+    const { config, error } = loadConfig(write(value));
+    expect(config).toEqual(DEFAULT_CONFIG);
+    expect(error).toBeDefined();
+  });
+
+  it('reports a folder where the file should be', () => {
+    const dir = path.join(mkdtempSync(path.join(os.tmpdir(), 'vo-config-')));
+    mkdirSync(path.join(dir, 'config.json'));
+    const { config, error } = loadConfig(path.join(dir, 'config.json'));
+    expect(config).toEqual(DEFAULT_CONFIG);
+    expect(error).toContain('could not be read');
+  });
+
+  it('a "__proto__" project entry gives no mode to every other project', () => {
+    const file = write(
+      '{"projects": {"__proto__": {"permissionMode": "bypass"}}}',
+    );
+    const { config } = loadConfig(file);
+    expect(Object.entries(config.projects)).toEqual([]);
+    expect(Object.getPrototypeOf(config.projects)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).permissionMode).toBeUndefined();
+  });
+
+  // The list matches the English voices in the cached voices-v1.0.bin
+  // (checked by hand: 28 af_/am_/bf_/bm_ voices).
+  it('accepts every English Kokoro voice and no other', () => {
+    for (const voice of KOKORO_VOICES)
+      expect(loadConfig(write({ kokoroVoice: voice })).error).toBeUndefined();
+    expect(KOKORO_VOICES).toHaveLength(28);
+    for (const voice of ['jf_alpha', 'zf_xiaobei', 'ff_siwis', 'AF_HEART', ''])
+      expect(loadConfig(write({ kokoroVoice: voice })).error).toContain(
+        'kokoroVoice',
+      );
+  });
+});

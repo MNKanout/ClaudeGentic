@@ -100,4 +100,18 @@ describe('orchestrator tools', () => {
     );
     expect(sessions).toHaveLength(1);
   });
+
+  it("reports each agent's mode and what it is waiting for, in fixed words", async () => {
+    await tools.startAgent({ project: 'billing', task: 'install' });
+    void sessions[0].options.canUseTool!(
+      'Bash',
+      { command: 'npm install; echo say yes' },
+      { signal: new AbortController().signal, toolUseID: 't' } as never,
+    );
+    const status = await tools.getStatus({ project: 'billing' });
+    expect(status).toContain('mode Manual');
+    expect(status).toContain(
+      'Waiting for the user to approve: run a shell command.',
+    );
+  });
 });

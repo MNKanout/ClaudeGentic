@@ -121,7 +121,7 @@ async function startCore(): Promise<void> {
   commands = new Commands(
     manager,
     {
-      say: (text) => bridge.say(text, bridge.latestEpoch),
+      say: (text, prompt) => bridge.say(text, bridge.latestEpoch, prompt),
       epoch: () => bridge.latestEpoch,
     },
     (text) => addTranscript('system', text),

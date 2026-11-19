@@ -142,7 +142,7 @@ def test_control_channel_says_hello_and_relays_say():
     control.epoch = 5
     heard = []
 
-    async def on_say(text, epoch):
+    async def on_say(text, epoch, _prompt=False):
         heard.append((text, epoch))
 
     control.on_say = on_say
@@ -353,7 +353,7 @@ def test_control_channel_ignores_binary_and_keeps_working():
     control = Control()
     heard = []
 
-    async def on_say(text, epoch):
+    async def on_say(text, epoch, _prompt=False):
         heard.append((text, epoch))
 
     control.on_say = on_say
@@ -518,7 +518,7 @@ def test_control_starts_from_the_given_epoch_and_rejects_bool_epochs():
     assert control.epoch == 1_700_000_000_000
     heard = []
 
-    async def on_say(text, epoch):
+    async def on_say(text, epoch, _prompt=False):
         heard.append(epoch)
 
     control.on_say = on_say
@@ -539,9 +539,9 @@ def run_with_says(control, processor, says, frames):
     the given times: says is a list of (delay in s, text, epoch)."""
 
     async def electron():
-        for delay, text, epoch in says:
+        for delay, text, epoch, *prompt in says:
             await asyncio.sleep(delay)
-            await control.on_say(text, epoch)
+            await control.on_say(text, epoch, *prompt)
 
     async def main():
         task = asyncio.create_task(electron())
@@ -974,7 +974,7 @@ def test_a_prompt_dropped_as_stale_during_the_turn_flags_it():
     run_with_says(
         control,
         processor,
-        [(0.15, "billing wants to run npm. Answer yes or no for billing.", 0)],
+        [(0.15, "billing wants to run npm. Answer yes or no for billing.", 0, True)],
         [
             SleepFrame(sleep=0.1),
             VADUserStartedSpeakingFrame(),
@@ -1008,3 +1008,43 @@ def test_a_stale_line_between_turns_flags_nothing():
         ],
     )
     assert [m["overlap"] for m in control.sent if m["type"] == "transcript"] == [False, False]
+
+
+def test_stale_reply_text_dropped_during_a_turn_flags_nothing():
+    # Text from a reply the user cut off arrives late all the time: only a
+    # dropped approval prompt makes the turn suspect.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    run_with_says(
+        control,
+        processor,
+        [(0.15, "Here is the rest of the old reply.", 0)],
+        [
+            SleepFrame(sleep=0.1),
+            VADUserStartedSpeakingFrame(),
+            transcript("allow billing"),
+            SleepFrame(sleep=0.1),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert [m["overlap"] for m in control.sent if m["type"] == "transcript"] == [False]
+
+
+def test_control_passes_the_prompt_flag():
+    control = Control()
+    got = []
+
+    async def on_say(text, epoch, prompt):
+        got.append((text, epoch, prompt))
+
+    control.on_say = on_say
+
+    async def main():
+        await control._dispatch(json.dumps({"type": "say", "text": "a", "epoch": 1, "prompt": True}))
+        await control._dispatch(json.dumps({"type": "say", "text": "b", "epoch": 1}))
+        await control._dispatch(json.dumps({"type": "say", "text": "c", "epoch": 1, "prompt": "yes"}))
+
+    asyncio.run(main())
+    assert got == [("a", 1, True), ("b", 1, False), ("c", 1, False)]

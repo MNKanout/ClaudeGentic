@@ -569,11 +569,19 @@ describe('project names said with "the", "agent", "project" or "back", round 2',
 describe('round 2 phrasing', () => {
   it('a project named like an answer never ends the prompt with it', () => {
     expect(approvalPrompt('allow', 'run npm')).toBe(
-      'allow wants to run npm. Answer yes or no for the allow project.',
+      'allow wants to run npm. Answer yes or no for the allow folder.',
     );
     expect(approvalPrompt('go-ahead', 'run npm')).toMatch(
-      /for the go ahead project\.$/,
+      /for the go ahead folder\.$/,
     );
+    // "allow-billing" next to an agent "billing": no tail is an answer.
+    const words = normalise(approvalPrompt('allow-billing', 'run npm')).split(
+      ' ',
+    );
+    for (let i = 0; i < words.length; i++)
+      expect(
+        parseAnswer(words.slice(i).join(' '), ['billing', 'allow-billing']),
+      ).toBeUndefined();
     expect(approvalPrompt('billing', 'run npm')).toMatch(/for billing\.$/);
   });
 
@@ -594,5 +602,44 @@ describe('round 2 phrasing', () => {
     expect(visible(`a${String.fromCharCode(0x202e)}b\tc\nd`)).toBe(
       'a⟨U+202E⟩b\tc\nd',
     );
+  });
+});
+
+describe('round 3: settings files and paths', () => {
+  it('skips an empty settings file and never quotes a broken one', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'vo-rules3-'));
+    const cwd = path.join(home, 'p');
+    mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+    writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), '  \n');
+    expect(settingsRules(cwd, home)).toEqual({ deny: [], ask: [] });
+    writeFileSync(
+      path.join(cwd, '.claude', 'settings.json'),
+      '{"env": {"KEY": sk-ant-secret}}',
+    );
+    expect(() => settingsRules(cwd, home)).toThrow(/not valid JSON/);
+    try {
+      settingsRules(cwd, home);
+    } catch (err) {
+      expect(String(err)).not.toContain('sk-ant');
+    }
+  });
+
+  it('refuses a path too long to be real without walking it', () => {
+    const start = Date.now();
+    expect(
+      touchesDir(
+        { file_path: 'a/'.repeat(20_000) },
+        '/x/.voice-orchestrator',
+        '/p',
+      ),
+    ).toBe(true);
+    expect(Date.now() - start).toBeLessThan(500);
+  });
+
+  it('marks astral tag characters too', () => {
+    expect(visible(`a${String.fromCodePoint(0xe0041)}b`)).toBe('a⟨U+E0041⟩b');
   });
 });

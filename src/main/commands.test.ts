@@ -562,12 +562,14 @@ describe('Commands, security round 2', () => {
     expect(left.full).toBe('git push');
   });
 
-  it('asks for the card when no request was spoken before the turn', () => {
+  it('asks again in full when no request was spoken before the turn', () => {
     const { commands, speech, manager, ask } = setup();
     speech.epoch = 11;
     void ask('billing', 'npm install'); // announced during the turn
     commands.handle('allow billing', { epoch: 11, overlap: false });
-    expect(speech.said.at(-1)).toBe(LINES.answerOnCard('billing'));
+    expect(speech.said.at(-1)).toBe(
+      'billing wants to run npm. Answer yes or no for billing.',
+    );
     expect(waiting(manager.get('billing'))).toBe(1);
   });
 
@@ -605,5 +607,109 @@ describe('Commands, security round 2', () => {
     commands.spokeOther('Or switch billing to manual.');
     commands.handle('switch billing to manual', { epoch: 12, overlap: false });
     expect(manager.get('billing')!.mode).toBe('manual');
+  });
+});
+
+describe('Commands, round 3: prompts cut off or never played', () => {
+  it('a prompt cut off by the user talking over it is not heard: "allow" asks again', async () => {
+    const { commands, speech, manager, ask, later } = setup();
+    const heard = ask('billing', 'npm install'); // epoch 10, played
+    later(5_000);
+    commands.userSpeaking(11, false); // a clean turn after it
+    speech.epoch = 11;
+    void ask('billing', 'git push --force'); // epoch 11, queued
+    later(500);
+    commands.userSpeaking(12, true); // "Wait." cuts it
+    speech.epoch = 12;
+    later(3_000);
+    commands.handle('Allow billing.', { epoch: 13, overlap: false });
+    // The one heard before is answered, never the cut one.
+    expect((await heard)?.behavior).toBe('allow');
+    const [left] = manager.get('billing')!.approvals;
+    expect(left.full).toBe('git push --force');
+    // Asked about again, in full, it can then be answered.
+    commands.handle('allow billing', { epoch: 14, overlap: false });
+    expect(speech.said.at(-1)).toBe(
+      'billing wants to run git. Answer yes or no for billing.',
+    );
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a bare no over two prompts sent together answers neither', () => {
+    const { commands, speech, manager, ask } = setup();
+    void ask('billing', 'touch a');
+    void ask('vo-sandbox', 'git push');
+    commands.userSpeaking(11, true);
+    speech.epoch = 11;
+    commands.handle('No.', { epoch: 11, overlap: true });
+    expect(waiting(manager.get('billing'))).toBe(1);
+    expect(waiting(manager.get('vo-sandbox'))).toBe(1);
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+  });
+
+  it('a prompt sent just before the next turn began was never played', () => {
+    const { commands, manager, ask, later } = setup();
+    void ask('billing', 'npm install'); // epoch 10
+    later(200);
+    commands.userSpeaking(11, false); // Python had already started the turn
+    later(3_000);
+    commands.handle('allow billing', { epoch: 12, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a prompt that had time to play still counts', async () => {
+    const { commands, ask, later } = setup();
+    const decision = ask('billing', 'npm install');
+    later(4_000);
+    commands.userSpeaking(11, false);
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('"deny <project>" works whether or not the prompt was heard', async () => {
+    const { commands, speech, ask } = setup();
+    speech.connected = false;
+    const decision = ask('billing', 'rm -rf build'); // never spoken
+    speech.connected = true;
+    commands.handle('deny billing', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('deny');
+  });
+
+  it("counts Whisper's spelling of a name as the app's own words", () => {
+    const { commands, speech, manager, ask } = setup();
+    void ask('vo-sandbox', 'npm install');
+    commands.spokeOther('It needs you to say allow vo sandbox.');
+    speech.epoch = 11;
+    commands.handle('allow vosandbox', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('vo-sandbox'))).toBe(1);
+  });
+
+  it('marks approval prompts as prompts for the voice process', () => {
+    const calls: [string, boolean | undefined][] = [];
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const commands = new Commands(
+      manager,
+      {
+        say: (text, prompt) => {
+          calls.push([text, prompt]);
+          return true;
+        },
+        epoch: () => 1,
+      },
+      () => {},
+    );
+    manager.on('approval', (p: string, a) => commands.announce(p, a));
+    manager.start('billing', '/dev/billing', 'task');
+    void sessions[0].options.canUseTool!('Bash', { command: 'make' }, {
+      signal: new AbortController().signal,
+      toolUseID: 't',
+    } as never);
+    commands.handle('deny billing', { overlap: false });
+    expect(calls.map(([, prompt]) => prompt)).toEqual([true, false]);
   });
 });

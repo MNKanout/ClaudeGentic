@@ -19,7 +19,8 @@ Control messages (JSON over the WebSocket at /ws):
                      was speaking, or within OVERLAP_AFTER_SECS after; it may
                      be the app's own voice, so Electron won't let it approve
                      anything)
-  from Electron: {"type": "say", "text": ..., "epoch": n}  one sentence to speak
+  from Electron: {"type": "say", "text": ..., "epoch": n, "prompt": bool}
+                     one sentence to speak (prompt: an approval prompt)
 """
 
 import json
@@ -62,7 +63,7 @@ class Control:
         # bot.py starts it from the clock, so a restarted voice process never
         # reuses an epoch that a reply still in flight might carry.
         self.epoch = start_epoch
-        self.on_say: Callable[[str, int], Awaitable[None]] | None = None
+        self.on_say: Callable[[str, int, bool], Awaitable[None]] | None = None
 
     async def send(self, message: dict) -> bool:
         ws = self._ws
@@ -110,7 +111,9 @@ class Control:
                 and not isinstance(epoch, bool)
                 and self.on_say is not None
             ):
-                await self.on_say(text.strip()[:MAX_SAY_CHARS], epoch)
+                await self.on_say(
+                    text.strip()[:MAX_SAY_CHARS], epoch, message.get("prompt") is True
+                )
 
 
 class ElectronBridge(UserTurnProcessor):
@@ -173,13 +176,13 @@ class ElectronBridge(UserTurnProcessor):
                 self._turn_overlap = True
         await super().process_frame(frame, direction)
 
-    async def say(self, text: str, epoch: int) -> None:
+    async def say(self, text: str, epoch: int, prompt: bool = False) -> None:
         if epoch != self._control.epoch:
             logger.debug(f"Dropped stale reply text (epoch {epoch}, now {self._control.epoch})")
-            # Electron may count it as spoken (an approval prompt, say) while
-            # the user had already started talking: their turn can't answer
-            # something they never heard.
-            if self._in_turn:
+            # An approval prompt Electron sent just as the user started
+            # talking: their turn can't answer something they never heard.
+            # (Dropped reply text is routine and flags nothing.)
+            if prompt and self._in_turn:
                 self._turn_overlap = True
             return
         self._speech_queued = True

@@ -21,6 +21,7 @@ export type BridgeLike = EventEmitter & {
 export type CommandsLike = {
   handle(text: string, turn: Turn): boolean;
   spokeOther(text?: string): void;
+  userSpeaking?(epoch: number, interrupted: boolean): void;
 };
 
 export type AddTranscript = (
@@ -46,9 +47,10 @@ export class Conversation {
     bridge.on('transcript', (text: string, epoch: number, overlap?: boolean) =>
       this.spoken(text, epoch, overlap !== false),
     );
-    bridge.on('user-speaking', (_epoch: number, interrupted: boolean) =>
-      this.userSpeaking(interrupted),
-    );
+    bridge.on('user-speaking', (epoch: number, interrupted: boolean) => {
+      this.commands?.userSpeaking?.(epoch, interrupted);
+      this.userSpeaking(interrupted);
+    });
     orchestrator.on('sentence', (sentence: string) => {
       this.commands?.spokeOther(sentence);
       bridge.say(sentence, this.replyEpoch);

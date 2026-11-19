@@ -39,8 +39,10 @@ export type ManagerLike = {
 };
 
 export type Speech = {
-  // Speak a line now; false if the voice process isn't connected.
-  say(text: string): boolean;
+  // Speak a line now; false if the voice process isn't connected. prompt:
+  // it is an approval prompt (the voice process flags a turn it drops one
+  // in, as never heard).
+  say(text: string, prompt?: boolean): boolean;
   // The epoch (count of the user's spoken turns) right now.
   epoch(): number;
 };
@@ -53,6 +55,9 @@ export type Turn = { epoch?: number; overlap: boolean };
 export const BIND_MS = 60_000;
 // How long the app's own words count as possibly coming back as echo.
 export const ECHO_MS = 10_000;
+// A prompt can't have played in full if the user's next turn began this
+// soon after it was sent (it takes seconds to say).
+export const PLAY_MS = 1_500;
 
 type Prompt = { project: string; id: string; epoch: number; time: number };
 
@@ -61,8 +66,9 @@ export class Commands {
   // Per project, the request whose prompt was spoken last: what the user
   // means by "allow <project>".
   private heard = new Map<string, string>();
-  // The user's turn count when each request's prompt was spoken.
-  private spokenAt = new Map<string, number>();
+  // When each request's prompt was spoken: the user's turn count then, and
+  // the time it was sent.
+  private spokenAt = new Map<string, { epoch: number; time: number }>();
   // What the app said lately, to catch its own words coming back.
   private recent: { words: string; time: number }[] = [];
 
@@ -79,12 +85,37 @@ export class Commands {
     const text = approvalPrompt(project, approval.action);
     this.note(text);
     this.lastPrompt = undefined;
-    const spoken = this.speak(text);
+    const spoken = this.speak(text, true);
     if (spoken) {
       this.heard.set(project, approval.id);
-      this.spokenAt.set(approval.id, this.speech.epoch());
+      this.spokenAt.set(approval.id, {
+        epoch: this.speech.epoch(),
+        time: this.now(),
+      });
     }
     this.bind(project, approval.id, spoken);
+    // Forget requests that no longer wait.
+    const waiting = new Set(
+      this.manager.list().flatMap((a) => a.approvals.map((v) => v.id)),
+    );
+    for (const id of this.spokenAt.keys())
+      if (!waiting.has(id)) this.spokenAt.delete(id);
+  }
+
+  // The user started a new turn (`epoch`). Prompts sent in the turn before
+  // may not have played: cut off when the user talked over the app
+  // (interrupted), or sent too late to have been said at all. Those count
+  // as not heard: "allow <project>" then asks again instead of approving.
+  userSpeaking(epoch: number, interrupted: boolean): void {
+    const time = this.now();
+    for (const [id, at] of this.spokenAt) {
+      if (at.epoch !== epoch - 1) continue;
+      if (!interrupted && time - at.time >= PLAY_MS) continue;
+      this.spokenAt.delete(id);
+      for (const [project, heard] of this.heard)
+        if (heard === id) this.heard.delete(project);
+      if (this.lastPrompt?.id === id) this.lastPrompt = undefined;
+    }
   }
 
   // The app said something else: a bare yes or no no longer answers the
@@ -133,20 +164,22 @@ export class Commands {
         this.reply(LINES.nothingWaiting(project));
         return true;
       }
-      // Spoken: only a request whose prompt played before this turn began
-      // (the one heard last, else the oldest). Typed: the user can see the
-      // card, so the one heard last, else the oldest.
+      // A spoken allow takes only a request whose prompt played before this
+      // turn began (the one heard last, else the oldest). Saying no is
+      // always safe, and typing is done looking at the card: those take the
+      // one heard last, else the oldest.
       const candidates =
-        turn.epoch === undefined
+        turn.epoch === undefined || !answer.allow
           ? waiting
           : waiting.filter(
-              (a) => (this.spokenAt.get(a.id) ?? Infinity) < turn.epoch!,
+              (a) => (this.spokenAt.get(a.id)?.epoch ?? Infinity) < turn.epoch!,
             );
       approval =
         candidates.find((a) => a.id === this.heard.get(project)) ??
         candidates[0];
       if (!approval) {
-        this.reply(LINES.answerOnCard(project));
+        // Nothing the user heard: ask about the oldest one in full first.
+        this.announce(project, waiting[0]);
         return true;
       }
     } else {
@@ -235,9 +268,9 @@ export class Commands {
     this.speak(text);
   }
 
-  private speak(text: string): boolean {
+  private speak(text: string, prompt = false): boolean {
     this.remember(text);
-    return this.speech.say(text);
+    return this.speech.say(text, prompt);
   }
 
   private remember(text: string): void {
@@ -248,16 +281,15 @@ export class Commands {
 
   // True if the turn is exactly how something the app said lately ended:
   // it may be the app's own voice ("…just say allow billing.").
+  // Spaces don't count: Whisper writes "vo sandbox" as "vosandbox".
   private isEcho(text: string): boolean {
-    const words = normalise(text);
+    const said = normalise(text).replace(/ /g, '');
     const time = this.now();
-    return (
-      words.length > 0 &&
-      this.recent.some(
-        (r) =>
-          time - r.time < ECHO_MS &&
-          (r.words === words || r.words.endsWith(` ${words}`)),
-      )
-    );
+    if (!said) return false;
+    return this.recent.some((r) => {
+      if (time - r.time >= ECHO_MS) return false;
+      const words = r.words.split(' ');
+      return words.some((_, i) => words.slice(i).join('') === said);
+    });
   }
 }

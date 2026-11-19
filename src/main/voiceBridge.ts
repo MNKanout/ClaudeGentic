@@ -8,7 +8,8 @@
 //                {type: 'transcript', text, epoch, overlap} when their turn
 //                  ends (overlap: the turn began while the app was speaking
 //                  or just after, so it may be the app's own voice)
-//   to Python:   {type: 'say', text, epoch} one sentence of a reply to speak
+//   to Python:   {type: 'say', text, epoch, prompt?} one sentence of a reply
+//                  to speak (prompt: an approval prompt)
 // The epoch counts the user's turns. A reply is tagged with the epoch of the
 // turn it answers, and Python only speaks text tagged with the current one,
 // so once the user starts talking again, the rest of an older reply is
@@ -92,10 +93,15 @@ export class VoiceBridge extends EventEmitter {
 
   // Speak one sentence of the reply to the user's turn `epoch`. False if it
   // could not be sent.
-  say(text: string, epoch: number): boolean {
+  say(text: string, epoch: number, prompt = false): boolean {
     if (!this.connected || !text.trim()) return false;
     this.ws!.send(
-      JSON.stringify({ type: 'say', text: text.slice(0, MAX_TEXT), epoch }),
+      JSON.stringify({
+        type: 'say',
+        text: text.slice(0, MAX_TEXT),
+        epoch,
+        ...(prompt ? { prompt: true } : {}),
+      }),
     );
     return true;
   }

@@ -347,8 +347,8 @@ export class AgentManager extends EventEmitter {
         id: randomUUID(),
         action: describeRequest(toolName, input, agent.cwd),
         detail: visible(describeTool(toolName, input)),
-        full: fullInput(input),
-        extras: inputExtras(input),
+        full: fullInput(input, toolName),
+        extras: inputExtras(input, toolName),
         time: Date.now(),
       };
       agent.pending.set(view.id, { view, toolName, input, resolve });
@@ -575,7 +575,10 @@ export class AgentManager extends EventEmitter {
   }
 
   private log(agent: Agent, text: string): void {
-    agent.view.activity.push({ time: Date.now(), text: truncate(text) });
+    agent.view.activity.push({
+      time: Date.now(),
+      text: visible(truncate(text)),
+    });
     if (agent.view.activity.length > MAX_ACTIVITY) agent.view.activity.shift();
     this.changed();
   }
@@ -607,9 +610,12 @@ export function describeTool(name: string, input: unknown): string {
 // run_in_background) apart (inputExtras). The agent's own description of it
 // is left out: it is the agent's words, and could make a command look
 // harmless. Long text keeps its end; hidden characters are made visible.
-export function fullInput(input: Record<string, unknown>): string {
+export function fullInput(
+  input: Record<string, unknown>,
+  toolName = 'Bash',
+): string {
   const text =
-    typeof input.command === 'string'
+    toolName === 'Bash' && typeof input.command === 'string'
       ? input.command
       : JSON.stringify(input, null, 2);
   return headAndTail(visible(text));
@@ -617,13 +623,20 @@ export function fullInput(input: Record<string, unknown>): string {
 
 export function inputExtras(
   input: Record<string, unknown>,
+  toolName = 'Bash',
 ): string | undefined {
-  if (typeof input.command !== 'string') return undefined;
+  if (toolName !== 'Bash' || typeof input.command !== 'string')
+    return undefined;
   const { command: _command, description: _description, ...rest } = input;
   if (!Object.keys(rest).length) return undefined;
+  // Flags (true/false) first, so a long field can't push one out of sight.
+  const entries = Object.entries(rest).sort(
+    ([, a], [, b]) =>
+      Number(typeof b === 'boolean') - Number(typeof a === 'boolean'),
+  );
   return headAndTail(
     visible(
-      Object.entries(rest)
+      entries
         .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
         .join(', '),
     ),

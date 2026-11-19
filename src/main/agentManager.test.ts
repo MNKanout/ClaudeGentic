@@ -1389,3 +1389,40 @@ describe('fullInput, round 2: characters that hide or reorder text', () => {
     expect(full).not.toContain(ZWSP);
   });
 });
+
+describe('round 3: the card and settings', () => {
+  it('splits only a Bash call; other tools show every field', () => {
+    const input = { command: 'deploy', description: 'safe', target: 'prod' };
+    expect(fullInput(input, 'mcp__ops__run')).toBe(
+      JSON.stringify(input, null, 2),
+    );
+    expect(inputExtras(input, 'mcp__ops__run')).toBeUndefined();
+    expect(
+      inputExtras({
+        command: 'x',
+        aaa: 'y'.repeat(600),
+        dangerouslyDisableSandbox: true,
+      }),
+    ).toMatch(/^dangerouslyDisableSandbox: true, /);
+  });
+
+  it('escapes hidden characters in the activity log too', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        content: [{ type: 'text', text: `ok${String.fromCharCode(0x202e)}x` }],
+      },
+    });
+    return tick().then(() =>
+      expect(manager.get('billing')!.activity.at(-1)!.text).toBe('ok⟨U+202E⟩x'),
+    );
+  });
+});

@@ -179,6 +179,8 @@ export function touchesDir(
   const target = realPath(dir, '/', home);
   for (const key of ['file_path', 'notebook_path', 'path']) {
     const value = input[key];
+    // Longer than any real path: refuse rather than spend seconds on it.
+    if (typeof value === 'string' && value.length > 4096) return true;
     if (
       typeof value === 'string' &&
       (isInside(realPath(value, cwd, home), target) ||
@@ -202,7 +204,7 @@ export function touchesDir(
 // card shows is what runs. Newlines and tabs stay.
 export function visible(text: string): string {
   return text.replace(
-    /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]/g,
+    /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu,
     (c) =>
       `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`,
   );
@@ -239,14 +241,18 @@ export function settingsRules(cwd: string, home = os.homedir()): Rules {
     } catch {
       continue; // no such file
     }
+    // Claude Code also reads a file that starts with a byte-order mark, and
+    // treats an empty one as {}.
+    const json = text.replace(/^\uFEFF/, '');
+    if (!json.trim()) continue;
     let permissions: unknown;
     try {
-      // Claude Code also reads a file that starts with a byte-order mark.
-      permissions = JSON.parse(text.replace(/^\uFEFF/, ''))?.permissions;
-    } catch (err) {
+      permissions = JSON.parse(json)?.permissions;
+    } catch {
       // Its deny rules might matter: don't start an agent without them.
+      // (The parser's message quotes the file, which may hold a secret.)
       throw new Error(
-        `${file} could not be read (${err instanceof Error ? err.message : String(err)}). Fix or remove it, then start the agent again.`,
+        `${file} could not be read: it is not valid JSON. Fix or remove it, then start the agent again.`,
       );
     }
     if (!permissions || typeof permissions !== 'object') continue;
@@ -268,10 +274,13 @@ export function spokenName(project: string): string {
 
 export function approvalPrompt(project: string, action: string): string {
   const name = spokenName(project);
-  // A project called "allow" would make the prompt end in an answer.
-  const words = normalise(name).split(' ');
-  const risky = words.some((_, i) => parseAnswer(words.slice(i).join(' '), []));
-  const last = risky ? `the ${name} project` : name;
+  // A project called "allow" or "allow-billing" would make the prompt end in
+  // an answer ("…for allow billing"). "folder" is never stripped from a
+  // name, so "the allow billing folder" matches no project.
+  const risky = /\b(yes|no|nope|allow|approve|deny|reject|don't|go)\b/.test(
+    normalise(name),
+  );
+  const last = risky ? `the ${name} folder` : name;
   return `${name} wants to ${action}. Answer yes or no for ${last}.`;
 }
 
@@ -294,8 +303,6 @@ export const LINES = {
   // The global mode: what agents without a mode of their own get.
   globalSet: (mode: Mode) =>
     `Done. The global mode is now ${MODE_LABEL[mode]}.`,
-  answerOnCard: (project: string) =>
-    `Please answer ${spokenName(project)} on its card.`,
 };
 
 // --- Spoken answers and mode commands ---------------------------------------

@@ -28,6 +28,8 @@ import {
   type Rules,
   SDK_MODE,
   describeRequest,
+  headAndTail,
+  visible,
   isLooser,
   projectKey,
   sdkLabel,
@@ -220,12 +222,12 @@ export class AgentManager extends EventEmitter {
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
       this.ask(agent, toolName, input, options.signal);
-    const { deny, ask } = this.rules(cwd);
 
     // No `model` or `settingSources`: agents behave like a normal Claude Code
     // session in that folder (the user's model, settings and CLAUDE.md).
     let session: ReturnType<QueryFn>;
     try {
+      const { deny, ask } = this.rules(cwd);
       session = this.queryFn({
         prompt: queue,
         options: {
@@ -344,8 +346,9 @@ export class AgentManager extends EventEmitter {
       const view: ApprovalView = {
         id: randomUUID(),
         action: describeRequest(toolName, input, agent.cwd),
-        detail: describeTool(toolName, input),
+        detail: visible(describeTool(toolName, input)),
         full: fullInput(input),
+        extras: inputExtras(input),
         time: Date.now(),
       };
       agent.pending.set(view.id, { view, toolName, input, resolve });
@@ -600,21 +603,32 @@ export function describeTool(name: string, input: unknown): string {
 }
 
 // The whole call, for the card: the user must see exactly what they allow.
-// A shell command comes first, as typed; then any other fields (such as
-// run_in_background). The agent's own description of it is left out: it is
-// the agent's words, and could make a command look harmless.
-const MAX_FULL = 5000;
+// A shell command is shown as typed, its other fields (such as
+// run_in_background) apart (inputExtras). The agent's own description of it
+// is left out: it is the agent's words, and could make a command look
+// harmless. Long text keeps its end; hidden characters are made visible.
 export function fullInput(input: Record<string, unknown>): string {
-  let text: string;
-  if (typeof input.command === 'string') {
-    const { command, description: _description, ...rest } = input;
-    text = Object.keys(rest).length
-      ? `${command}\n\n${JSON.stringify(rest, null, 2)}`
-      : command;
-  } else {
-    text = JSON.stringify(input, null, 2);
-  }
-  return text.length > MAX_FULL ? `${text.slice(0, MAX_FULL - 1)}…` : text;
+  const text =
+    typeof input.command === 'string'
+      ? input.command
+      : JSON.stringify(input, null, 2);
+  return headAndTail(visible(text));
+}
+
+export function inputExtras(
+  input: Record<string, unknown>,
+): string | undefined {
+  if (typeof input.command !== 'string') return undefined;
+  const { command: _command, description: _description, ...rest } = input;
+  if (!Object.keys(rest).length) return undefined;
+  return headAndTail(
+    visible(
+      Object.entries(rest)
+        .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
+        .join(', '),
+    ),
+    500,
+  );
 }
 
 function truncate(text: string, max = MAX_TEXT): string {

@@ -20,7 +20,7 @@ export type BridgeLike = EventEmitter & {
 
 export type CommandsLike = {
   handle(text: string, turn: Turn): boolean;
-  spokeOther(): void;
+  spokeOther(text?: string): void;
 };
 
 export type AddTranscript = (
@@ -50,12 +50,12 @@ export class Conversation {
       this.userSpeaking(interrupted),
     );
     orchestrator.on('sentence', (sentence: string) => {
-      this.commands?.spokeOther();
+      this.commands?.spokeOther(sentence);
       bridge.say(sentence, this.replyEpoch);
     });
     // Someone talking to the app may not be looking at it.
     orchestrator.on('failure', () => {
-      this.commands?.spokeOther();
+      this.commands?.spokeOther(FAILURE_LINE);
       bridge.say(FAILURE_LINE, this.bridge.latestEpoch);
     });
   }

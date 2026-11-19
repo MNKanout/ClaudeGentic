@@ -24,6 +24,7 @@ import {
   type ModeCommand,
   approvalPrompt,
   isLooser,
+  normalise,
   parseAnswer,
   parseModeCommand,
 } from './permissions';
@@ -50,6 +51,8 @@ export type Turn = { epoch?: number; overlap: boolean };
 
 // How long a bare yes or no stays bound to the prompt spoken last.
 export const BIND_MS = 60_000;
+// How long the app's own words count as possibly coming back as echo.
+export const ECHO_MS = 10_000;
 
 type Prompt = { project: string; id: string; epoch: number; time: number };
 
@@ -58,6 +61,10 @@ export class Commands {
   // Per project, the request whose prompt was spoken last: what the user
   // means by "allow <project>".
   private heard = new Map<string, string>();
+  // The user's turn count when each request's prompt was spoken.
+  private spokenAt = new Map<string, number>();
+  // What the app said lately, to catch its own words coming back.
+  private recent: { words: string; time: number }[] = [];
 
   constructor(
     private manager: ManagerLike,
@@ -72,20 +79,37 @@ export class Commands {
     const text = approvalPrompt(project, approval.action);
     this.note(text);
     this.lastPrompt = undefined;
-    const spoken = this.speech.say(text);
-    if (spoken) this.heard.set(project, approval.id);
+    const spoken = this.speak(text);
+    if (spoken) {
+      this.heard.set(project, approval.id);
+      this.spokenAt.set(approval.id, this.speech.epoch());
+    }
     this.bind(project, approval.id, spoken);
   }
 
   // The app said something else: a bare yes or no no longer answers the
   // last prompt (it might answer a question the orchestrator just asked).
-  spokeOther(): void {
+  spokeOther(text?: string): void {
     this.lastPrompt = undefined;
+    if (text) this.remember(text);
+  }
+
+  // The voice channel dropped: prompts sent lately may never have played,
+  // so none of them can be answered by voice now (the card still works).
+  voiceLost(): void {
+    this.lastPrompt = undefined;
+    this.heard.clear();
+    this.spokenAt.clear();
   }
 
   // Handle the turn if it is an answer or a mode command. Returns false if
   // it is neither, and it should go to the orchestrator.
-  handle(text: string, turn: Turn): boolean {
+  handle(text: string, given: Turn): boolean {
+    // The app's own words coming back count like talking over it.
+    const turn =
+      given.epoch !== undefined && this.isEcho(text)
+        ? { ...given, overlap: true }
+        : given;
     const agents = this.manager.list().map((agent) => agent.project);
     const answer = parseAnswer(text, agents);
     if (answer) return this.onAnswer(answer, turn);
@@ -104,12 +128,25 @@ export class Commands {
     let approval: ApprovalView | undefined;
     if (answer.project) {
       project = answer.project;
-      // The one the user heard, if it still waits; else the oldest.
       const waiting = this.waiting(project);
-      approval =
-        waiting.find((a) => a.id === this.heard.get(project)) ?? waiting[0];
-      if (!approval) {
+      if (!waiting.length) {
         this.reply(LINES.nothingWaiting(project));
+        return true;
+      }
+      // Spoken: only a request whose prompt played before this turn began
+      // (the one heard last, else the oldest). Typed: the user can see the
+      // card, so the one heard last, else the oldest.
+      const candidates =
+        turn.epoch === undefined
+          ? waiting
+          : waiting.filter(
+              (a) => (this.spokenAt.get(a.id) ?? Infinity) < turn.epoch!,
+            );
+      approval =
+        candidates.find((a) => a.id === this.heard.get(project)) ??
+        candidates[0];
+      if (!approval) {
+        this.reply(LINES.answerOnCard(project));
         return true;
       }
     } else {
@@ -194,7 +231,33 @@ export class Commands {
 
   private reply(text: string): void {
     this.note(text);
-    this.speech.say(text);
-    this.spokeOther();
+    this.lastPrompt = undefined;
+    this.speak(text);
+  }
+
+  private speak(text: string): boolean {
+    this.remember(text);
+    return this.speech.say(text);
+  }
+
+  private remember(text: string): void {
+    const time = this.now();
+    this.recent = this.recent.filter((r) => time - r.time < ECHO_MS);
+    this.recent.push({ words: normalise(text), time });
+  }
+
+  // True if the turn is exactly how something the app said lately ended:
+  // it may be the app's own voice ("…just say allow billing.").
+  private isEcho(text: string): boolean {
+    const words = normalise(text);
+    const time = this.now();
+    return (
+      words.length > 0 &&
+      this.recent.some(
+        (r) =>
+          time - r.time < ECHO_MS &&
+          (r.words === words || r.words.endsWith(` ${words}`)),
+      )
+    );
   }
 }

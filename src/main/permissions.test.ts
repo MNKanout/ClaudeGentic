@@ -12,6 +12,7 @@ import {
   sdkLabel,
   sdkRank,
   settingsRules,
+  visible,
   touchesDir,
 } from './permissions';
 
@@ -264,7 +265,6 @@ describe('settingsRules', () => {
       path.join(cwd, '.claude', 'settings.json'),
       JSON.stringify({ permissions: { ask: ['Bash(git push:*)'], deny: [7] } }),
     );
-    writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), '{oops');
     expect(settingsRules(cwd, home)).toEqual({
       deny: ['Bash(rm:*)'],
       ask: ['Bash(git push:*)'],
@@ -272,6 +272,9 @@ describe('settingsRules', () => {
     expect(
       settingsRules(path.join(home, 'nowhere'), path.join(home, 'x')),
     ).toEqual({ deny: [], ask: [] });
+    // A file that exists but can't be read: refuse rather than lose rules.
+    writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), '{oops');
+    expect(() => settingsRules(cwd, home)).toThrow('settings.local.json');
   });
 });
 
@@ -509,7 +512,7 @@ describe('the protected folder guard, round 2', () => {
   // on Claude Code opening the path as given (not checked offline). Fix:
   // also resolve the unnormalised path with fs.realpathSync.native, and
   // refuse if either answer is inside the folder.
-  it.fails('agrees with the operating system on ".." after a symlink', async () => {
+  it('agrees with the operating system on ".." after a symlink', async () => {
     const { fs, path, home, project, writes } = await tree();
     fs.mkdirSync(path.join(home, 'elsewhere'));
     fs.symlinkSync(path.join(home, 'elsewhere'), path.join(project, 'link'));
@@ -541,12 +544,12 @@ describe('project names said with "the", "agent", "project" or "back", round 2',
   // loosens web: a different agent than the one named. Fix: match the
   // name as said first; strip only if that matches nothing, and treat it
   // as ambiguous if the two forms name different agents.
-  it.fails('"allow web project" never answers for the agent "web"', () => {
+  it('"allow web project" never answers for the agent "web"', () => {
     const agents = ['web', 'web-project'];
     expect(parseAnswer('allow web project', agents)?.project).not.toBe('web');
   });
 
-  it.fails('"switch web project to auto" never switches the agent "web"', () => {
+  it('"switch web project to auto" never switches the agent "web"', () => {
     const agents = ['web', 'web-project'];
     expect(
       parseModeCommand('switch web project to auto', agents)?.target,
@@ -555,10 +558,41 @@ describe('project names said with "the", "agent", "project" or "back", round 2',
 
   // Same for " back": with agents "cash" and "cash-back", "switch cash back
   // to auto" loosens cash.
-  it.fails('"switch cash back to auto" never switches the agent "cash"', () => {
+  it('"switch cash back to auto" never switches the agent "cash"', () => {
     const agents = ['cash', 'cash-back'];
     expect(
       parseModeCommand('switch cash back to auto', agents)?.target,
     ).not.toBe('cash');
+  });
+});
+
+describe('round 2 phrasing', () => {
+  it('a project named like an answer never ends the prompt with it', () => {
+    expect(approvalPrompt('allow', 'run npm')).toBe(
+      'allow wants to run npm. Answer yes or no for the allow project.',
+    );
+    expect(approvalPrompt('go-ahead', 'run npm')).toMatch(
+      /for the go ahead project\.$/,
+    );
+    expect(approvalPrompt('billing', 'run npm')).toMatch(/for billing\.$/);
+  });
+
+  it('a named answer may start with a matching yes or no, never the other', () => {
+    expect(parseAnswer('No, deny vo sandbox.', AGENTS)).toEqual({
+      allow: false,
+      project: 'vo-sandbox',
+    });
+    expect(parseAnswer('Yes, allow billing.', AGENTS)).toEqual({
+      allow: true,
+      project: 'billing',
+    });
+    expect(parseAnswer('no, allow billing', AGENTS)).toBeUndefined();
+    expect(parseAnswer('yes, deny billing', AGENTS)).toBeUndefined();
+  });
+
+  it('shows hidden characters as codes', () => {
+    expect(visible(`a${String.fromCharCode(0x202e)}b\tc\nd`)).toBe(
+      'a⟨U+202E⟩b\tc\nd',
+    );
   });
 });

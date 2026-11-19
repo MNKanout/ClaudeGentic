@@ -147,6 +147,29 @@ export function realPath(p: string, cwd: string, home = os.homedir()): string {
 // True if a tool call would reach into `dir`. File tools are checked by
 // path; shell commands only by name (best effort: a determined command can
 // spell a path many ways).
+// The same, the way the operating system resolves it: ".." after a
+// symlink leaves the symlink's target, not the folder that holds it. The
+// path is not normalised before the OS sees it.
+export function osRealPath(
+  p: string,
+  cwd: string,
+  home = os.homedir(),
+): string {
+  const expanded = expandHome(p, home);
+  let current = path.isAbsolute(expanded) ? expanded : `${cwd}/${expanded}`;
+  let rest = '';
+  for (;;) {
+    try {
+      return path.join(realpathSync.native(current), rest).toLowerCase();
+    } catch {
+      const cut = current.replace(/\/+$/, '').lastIndexOf('/');
+      if (cut <= 0) return path.resolve(current, rest).toLowerCase();
+      rest = path.join(current.slice(cut + 1), rest);
+      current = current.slice(0, cut);
+    }
+  }
+}
+
 export function touchesDir(
   input: Record<string, unknown>,
   dir: string,
@@ -158,7 +181,8 @@ export function touchesDir(
     const value = input[key];
     if (
       typeof value === 'string' &&
-      isInside(realPath(value, cwd, home), target)
+      (isInside(realPath(value, cwd, home), target) ||
+        isInside(osRealPath(value, cwd, home), target))
     )
       return true;
   }
@@ -169,6 +193,28 @@ export function touchesDir(
     lower.includes(path.basename(dir).toLowerCase()) ||
     /\.voice-orch/.test(lower)
   );
+}
+
+// --- Showing agent text on the card -------------------------------------------
+
+// Characters that hide or reorder text (bidirectional controls, zero-width
+// marks, other control characters) are shown as visible codes, so what the
+// card shows is what runs. Newlines and tabs stay.
+export function visible(text: string): string {
+  return text.replace(
+    /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]/g,
+    (c) =>
+      `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`,
+  );
+}
+
+// Long text keeps its start and its end, and says how much is left out.
+export function headAndTail(text: string, max = 5000): string {
+  if (text.length <= max) return text;
+  const head = Math.floor(max * 0.6);
+  const tail = max - head;
+  const hidden = text.length - head - tail;
+  return `${text.slice(0, head)}\n… ${hidden} characters not shown …\n${text.slice(-tail)}`;
 }
 
 // --- Deny and ask rules from Claude's own settings ---------------------------
@@ -187,14 +233,21 @@ export function settingsRules(cwd: string, home = os.homedir()): Rules {
     path.join(cwd, '.claude', 'settings.local.json'),
   ];
   for (const file of files) {
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      continue; // no such file
+    }
     let permissions: unknown;
     try {
       // Claude Code also reads a file that starts with a byte-order mark.
-      permissions = JSON.parse(
-        readFileSync(file, 'utf8').replace(/^\uFEFF/, ''),
-      )?.permissions;
-    } catch {
-      continue; // missing or unreadable: Claude Code skips it too
+      permissions = JSON.parse(text.replace(/^\uFEFF/, ''))?.permissions;
+    } catch (err) {
+      // Its deny rules might matter: don't start an agent without them.
+      throw new Error(
+        `${file} could not be read (${err instanceof Error ? err.message : String(err)}). Fix or remove it, then start the agent again.`,
+      );
     }
     if (!permissions || typeof permissions !== 'object') continue;
     for (const kind of ['deny', 'ask'] as const) {
@@ -215,7 +268,11 @@ export function spokenName(project: string): string {
 
 export function approvalPrompt(project: string, action: string): string {
   const name = spokenName(project);
-  return `${name} wants to ${action}. Answer yes or no for ${name}.`;
+  // A project called "allow" would make the prompt end in an answer.
+  const words = normalise(name).split(' ');
+  const risky = words.some((_, i) => parseAnswer(words.slice(i).join(' '), []));
+  const last = risky ? `the ${name} project` : name;
+  return `${name} wants to ${action}. Answer yes or no for ${last}.`;
 }
 
 // Everything else the app says about approvals and modes. None of these may
@@ -234,8 +291,11 @@ export const LINES = {
   unknownAgent: 'There is no agent by that name.',
   modeSet: (project: string, mode: Mode) =>
     `Done. ${spokenName(project)} is now in ${MODE_LABEL[mode]} mode.`,
+  // The global mode: what agents without a mode of their own get.
   globalSet: (mode: Mode) =>
-    `Done. Everything is now in ${MODE_LABEL[mode]} mode.`,
+    `Done. The global mode is now ${MODE_LABEL[mode]}.`,
+  answerOnCard: (project: string) =>
+    `Please answer ${spokenName(project)} on its card.`,
 };
 
 // --- Spoken answers and mode commands ---------------------------------------
@@ -261,15 +321,28 @@ export function projectKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
-function matchProject(spoken: string, projects: string[]): string | undefined {
-  // "the billing agent" is billing.
-  const name = spoken
+// "the billing agent" and "billing" are the same; "back" in "switch billing
+// back to manual" is not part of the name.
+function stripName(spoken: string): string {
+  return spoken
     .replace(/^the /, '')
+    .replace(/ back$/, '')
     .replace(/ (agent|agents|project)$/, '');
-  const key = projectKey(name);
-  if (!key) return undefined;
-  const found = projects.filter((p) => projectKey(p) === key);
-  return found.length === 1 ? found[0] : undefined;
+}
+
+// The project a spoken name means: as said, or without the extra words.
+// If the two name different projects ("web project" with agents "web" and
+// "web-project"), it is ambiguous: no match.
+function matchProject(spoken: string, projects: string[]): string | undefined {
+  const exact = (name: string) => {
+    const key = projectKey(name);
+    const found = key ? projects.filter((p) => projectKey(p) === key) : [];
+    return found.length === 1 ? found[0] : undefined;
+  };
+  const found = new Set(
+    [exact(spoken), exact(stripName(spoken))].filter((p) => p !== undefined),
+  );
+  return found.size === 1 ? [...found][0] : undefined;
 }
 
 export type Answer = { allow: boolean; project?: string };
@@ -283,7 +356,10 @@ export function parseAnswer(
   const words = normalise(text);
   if (ALLOW.test(words)) return { allow: true };
   if (DENY.test(words)) return { allow: false };
-  const named = /^(allow|approve|deny|reject) (.+)$/.exec(words);
+  // "No, deny billing" and "yes, allow billing" too, never mixed.
+  const named =
+    /^(?:yes )?(allow|approve) (.+)$/.exec(words) ??
+    /^(?:no )?(deny|reject) (.+)$/.exec(words);
   if (!named) return undefined;
   const project = matchProject(named[2], projects);
   if (!project) return undefined;
@@ -319,10 +395,10 @@ export function parseModeCommand(
   const mode = MODE_WORDS.find(([pattern]) => pattern.test(match[4]))?.[1];
   if (!mode) return undefined;
   // "switch everything back to manual"
-  const who = match[2].replace(/ back$/, '');
+  const who = match[2];
   if (
-    /^(the )?(everything|all|all agents|every agent|everyone|everybody)$/.test(
-      who,
+    /^(everything|all|all agents|every agent|everyone|everybody)$/.test(
+      stripName(who),
     )
   )
     return { target: ALL, mode };

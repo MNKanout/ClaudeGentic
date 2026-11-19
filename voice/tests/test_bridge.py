@@ -963,3 +963,48 @@ def test_the_app_starting_after_the_users_segment_ended_does_not_flag_it():
         ],
         after_secs=0.1,
     ) == [False]
+
+
+def test_a_prompt_dropped_as_stale_during_the_turn_flags_it():
+    # Electron sent a prompt for the turn before (epoch 0) just as the user
+    # began a new one: it is never spoken, so this turn can't answer it.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    run_with_says(
+        control,
+        processor,
+        [(0.15, "billing wants to run npm. Answer yes or no for billing.", 0)],
+        [
+            SleepFrame(sleep=0.1),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            SleepFrame(sleep=0.1),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    sent = [m for m in control.sent if m["type"] == "transcript"]
+    assert sent == [{"type": "transcript", "text": "yes", "epoch": 1, "overlap": True}]
+
+
+def test_a_stale_line_between_turns_flags_nothing():
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    run_with_says(
+        control,
+        processor,
+        [(0.6, "Old reply.", 0)],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("status"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.8),  # the turn ends; the stale line arrives
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert [m["overlap"] for m in control.sent if m["type"] == "transcript"] == [False, False]

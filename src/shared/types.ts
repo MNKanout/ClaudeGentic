@@ -23,6 +23,9 @@ export type ApprovalView = {
   // The whole call (the full command, or every input field), shown on the
   // card so the user sees exactly what they allow.
   full: string;
+  // A shell command's other fields ("run_in_background: true"), shown
+  // apart so they can't scroll out of sight.
+  extras?: string;
   time: number;
 };
 

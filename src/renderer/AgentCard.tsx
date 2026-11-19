@@ -82,6 +82,11 @@ export function AgentCard({ agent }: { agent: AgentView }) {
       {agent.approvals.map((approval) => (
         <div key={approval.id} className="approval" data-testid="approval">
           <p>Wants to {approval.action}:</p>
+          {approval.extras && (
+            <p className="extras" data-testid="approval-extras">
+              With {approval.extras}
+            </p>
+          )}
           <pre data-testid="approval-full">{approval.full}</pre>
           <button
             type="button"

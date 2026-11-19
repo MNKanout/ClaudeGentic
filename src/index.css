@@ -269,6 +269,11 @@ button {
   font-size: 13px;
 }
 
+.approval .extras {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .approval pre {
   flex-basis: 100%;
   margin: 0 0 4px;

@@ -482,17 +482,18 @@ describe('Commands, round 2: asking again and the request heard last', () => {
   // orchestrator calls it too, and "allow billing" must keep answering the
   // request heard last after it speaks (the test below). Give the drop its
   // own method, have main call it, and call it here.
-  it.fails('after the voice channel drops, "allow billing" does not answer a prompt that may not have played', async () => {
+  it('after the voice channel drops, "allow billing" does not answer a prompt that may not have played', async () => {
     const { commands, manager, ask } = setup();
     void ask('billing', 'npm install'); // played
     const maybeUnheard = ask('billing', 'git push'); // sent, then the channel dropped
-    commands.spokeOther(); // what main does on 'disconnected'
+    commands.voiceLost(); // what main does on 'disconnected'
     commands.handle('allow billing', { epoch: 11, overlap: false });
     let allowed = false;
     void maybeUnheard.then((r) => (allowed = r?.behavior === 'allow'));
     await tick();
     expect(allowed).toBe(false);
-    expect(waiting(manager.get('billing'))).toBe(1);
+    // Neither may have played: both wait for the card.
+    expect(waiting(manager.get('billing'))).toBe(2);
   });
 
   // Guard for the fix above: after the orchestrator speaks, a named allow
@@ -546,5 +547,63 @@ describe('Commands, round 2: everything at once', () => {
     // ...and it used up the turn after the prompt.
     commands.handle('yes', { epoch: 12, overlap: false });
     expect(waiting(manager.get('billing'))).toBe(1);
+  });
+});
+
+describe('Commands, security round 2', () => {
+  it('a spoken "allow <project>" never takes a request announced during that turn', async () => {
+    const { commands, speech, manager, ask } = setup();
+    const heard = ask('billing', 'npm install'); // spoken at epoch 10
+    speech.epoch = 11; // the user starts "allow billing"
+    void ask('billing', 'git push'); // announced while they talk
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect((await heard)?.behavior).toBe('allow');
+    const [left] = manager.get('billing')!.approvals;
+    expect(left.full).toBe('git push');
+  });
+
+  it('asks for the card when no request was spoken before the turn', () => {
+    const { commands, speech, manager, ask } = setup();
+    speech.epoch = 11;
+    void ask('billing', 'npm install'); // announced during the turn
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect(speech.said.at(-1)).toBe(LINES.answerOnCard('billing'));
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it("refuses an allow that repeats how the app's last words ended (its own echo)", async () => {
+    const { commands, speech, manager, ask } = setup();
+    const decision = ask('billing');
+    // The orchestrator explained how to approve.
+    commands.spokeOther('To approve it, just say allow billing.');
+    speech.epoch = 11;
+    commands.handle('Allow billing.', { epoch: 11, overlap: false });
+    expect(speech.said).toContain(LINES.overlap);
+    expect(waiting(manager.get('billing'))).toBe(1);
+    // Typed text is never echo; nor is the same words a while later.
+    commands.handle('allow billing', { overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('forgets the echo after a while', async () => {
+    const { commands, speech, ask, later } = setup();
+    const decision = ask('billing');
+    commands.spokeOther('Say allow billing.');
+    later(11_000);
+    speech.epoch = 11;
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it("refuses a loosening that echoes the app's words, not a tightening", () => {
+    const { commands, manager } = setup();
+    manager.start('billing', '/dev/billing', 'task');
+    commands.spokeOther('You could switch billing to auto.');
+    commands.handle('switch billing to auto', { epoch: 11, overlap: false });
+    expect(manager.get('billing')!.mode).toBe('manual');
+    manager.setAgentMode('billing', 'auto', 'click');
+    commands.spokeOther('Or switch billing to manual.');
+    commands.handle('switch billing to manual', { epoch: 12, overlap: false });
+    expect(manager.get('billing')!.mode).toBe('manual');
   });
 });

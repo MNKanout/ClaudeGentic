@@ -131,7 +131,7 @@ async function startCore(): Promise<void> {
   );
   // If the voice process went away, a prompt may not have been heard: a
   // bare yes must not answer it (named answers and clicks still work).
-  bridge.on('disconnected', () => commands?.spokeOther());
+  bridge.on('disconnected', () => commands?.voiceLost());
   // Automated tests may only touch the throwaway ~/dev/vo-sandbox.
   const handlers = createToolHandlers(
     manager,

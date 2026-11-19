@@ -149,7 +149,7 @@ try {
   );
   checks.voiceGlobalBackToManual =
     s.globalMode === 'manual' &&
-    lines.includes('Done. Everything is now in Manual mode.');
+    lines.includes('Done. The global mode is now Manual.');
   checks.orchestratorNotAsked = !s.transcript.some(
     (e) => e.speaker === 'orchestrator',
   );

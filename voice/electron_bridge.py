@@ -127,6 +127,8 @@ class ElectronBridge(UserTurnProcessor):
         # Some speech in the current turn began over or just after the app.
         self._turn_overlap = False
         self._user_speaking = False
+        # Between the start and the end of the user's turn.
+        self._in_turn = False
         self.overlap_after_secs = OVERLAP_AFTER_SECS
         control.on_say = self.say
         self.add_event_handler("on_user_turn_started", self._on_turn_started)
@@ -174,6 +176,11 @@ class ElectronBridge(UserTurnProcessor):
     async def say(self, text: str, epoch: int) -> None:
         if epoch != self._control.epoch:
             logger.debug(f"Dropped stale reply text (epoch {epoch}, now {self._control.epoch})")
+            # Electron may count it as spoken (an approval prompt, say) while
+            # the user had already started talking: their turn can't answer
+            # something they never heard.
+            if self._in_turn:
+                self._turn_overlap = True
             return
         self._speech_queued = True
         await self.push_frame(TTSSpeakFrame(text))
@@ -185,6 +192,7 @@ class ElectronBridge(UserTurnProcessor):
         # and be queued behind the interruption, spoken over the user.
         self._control.epoch += 1
         self._speech_queued = False  # the interruption drops it
+        self._in_turn = True
         await super()._on_user_turn_started(controller, strategy, params)
 
     async def _on_turn_started(self, _processor, _strategy) -> None:
@@ -202,6 +210,7 @@ class ElectronBridge(UserTurnProcessor):
         overlap = self._turn_overlap
         self._parts = []
         self._turn_overlap = False
+        self._in_turn = False
         if text:
             await self._control.send(
                 {

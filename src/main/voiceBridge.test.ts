@@ -785,3 +785,21 @@ describe('VoiceBridge, Phase 5 test engineer: spoken reports', () => {
     expect(bridge.say('Hi.', 1, { prompt: true, id: 'b' })).toBe(true);
   });
 });
+
+describe('VoiceBridge, Phase 5 round 1: session up', () => {
+  it('says when a voice session is attached again, once per change', () => {
+    const bridge = makeBridge();
+    let ups = 0;
+    bridge.on('session-up', () => ups++);
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 1, session: false });
+    expect(ups).toBe(0);
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: true });
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: true });
+    expect(ups).toBe(1);
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: false });
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: true });
+    expect(ups).toBe(2);
+  });
+});

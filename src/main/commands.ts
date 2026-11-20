@@ -85,11 +85,15 @@ export class Commands {
   // spoken after a prompt was sent means a bare yes no longer answers it.
   private others = 0;
 
+  // Announcements waiting to be reported spoken: their words, by id.
+  private notes = new Map<string, string>();
+  private noteCount = 0;
+
   constructor(
     private manager: ManagerLike,
     private speech: Speech,
-    // Adds a line to the transcript.
-    private note: (text: string) => void,
+    // Adds a line to the transcript (tone 'error': something went wrong).
+    private note: (text: string, tone?: 'error') => void,
     private now: () => number = Date.now,
   ) {}
 
@@ -118,27 +122,57 @@ export class Commands {
   // user's turn `epoch`: from now on it counts as heard (unless the user
   // cuts it off, see userSpeaking).
   spoken(id: string, epoch: number): void {
+    const note = this.notes.get(id);
+    if (note !== undefined) {
+      // An announcement held a while: its words count as said from now.
+      this.notes.delete(id);
+      this.remember(note);
+      return;
+    }
     const sent = this.sent.get(id);
     if (!sent) return;
     this.sent.delete(id);
     const { project } = sent;
-    if (!this.waiting(project).some((a) => a.id === id)) return;
+    this.remember(sent.text);
+    if (!this.waiting(project).some((a) => a.id === id)) {
+      // Answered meanwhile (a click), but it is still being said: a bare
+      // yes must not answer the prompt before it instead.
+      this.lastPrompt = undefined;
+      this.others++;
+      return;
+    }
     const time = this.now();
     this.heard.set(project, id);
     this.spokenAt.set(id, { epoch, time });
-    // It may have waited a while for the user: its words count from now.
-    this.remember(sent.text);
     // A bare yes answers it only if nothing else was said after it.
     if (this.others === sent.others)
       this.lastPrompt = { project, id, epoch, time };
   }
 
-  // A short announcement ("billing is done."). It asks nothing, so a bare
-  // yes or no still answers the last prompt.
-  notify(text: string): void {
-    this.note(text);
+  // A short announcement ("billing is done."). Something else said: a bare
+  // yes or no no longer answers the last prompt ("allow <project>" does).
+  notify(text: string, tone?: 'error'): void {
+    this.note(text, tone);
+    this.lastPrompt = undefined;
+    this.others++;
     this.remember(text);
-    this.speech.say(text, { announce: true });
+    const id = `note-${++this.noteCount}`;
+    this.notes.set(id, text);
+    if (!this.speech.say(text, { announce: true, id })) this.notes.delete(id);
+    // Only the latest few can still be waiting to play.
+    for (const old of this.notes.keys())
+      if (this.notes.size > 20) this.notes.delete(old);
+  }
+
+  // A voice session is attached again (after a restart or a reconnect):
+  // ask again about requests whose prompt was never heard, since voiceLost
+  // forgot them and nothing else will repeat them.
+  voiceBack(): void {
+    const heard = new Set(this.heard.values());
+    for (const agent of this.manager.list())
+      for (const approval of agent.approvals)
+        if (!heard.has(approval.id) && !this.sent.has(approval.id))
+          this.announce(agent.project, approval);
   }
 
   // The user started a new turn (`epoch`). Prompts sent in the turn before
@@ -172,6 +206,7 @@ export class Commands {
     this.heard.clear();
     this.spokenAt.clear();
     this.sent.clear();
+    this.notes.clear();
   }
 
   // Handle the turn if it is an answer or a mode command. Returns false if
@@ -219,8 +254,9 @@ export class Commands {
         candidates.find((a) => a.id === this.heard.get(project)) ??
         candidates[0];
       if (!approval) {
-        // Nothing the user heard: ask about the oldest one in full first.
-        this.announce(project, waiting[0]);
+        // Nothing the user heard: ask about the oldest one in full first,
+        // unless its prompt is about to play (held while the user spoke).
+        if (!this.sent.has(waiting[0].id)) this.announce(project, waiting[0]);
         return true;
       }
     } else {

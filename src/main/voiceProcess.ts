@@ -173,8 +173,12 @@ export class VoiceProcess extends EventEmitter {
       if (this.child === child) this.child = undefined;
       if (this.stopping) {
         this.setState({ status: 'stopped' });
-      } else if (this._state.status !== 'error') {
-        this.crashed(signal ?? `exit code ${code}`);
+      } else {
+        // uv may have died alone: make sure no Python is left of it
+        // before another one starts.
+        killGroup(child);
+        if (this._state.status !== 'error')
+          this.crashed(signal ?? `exit code ${code}`);
       }
     });
   }

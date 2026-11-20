@@ -521,8 +521,16 @@ wait
 // --- Phase 5: restarts after a crash -------------------------------------------
 
 describe('VoiceProcess, Phase 5: restarts', () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
+  // A crash now signals the child's process group too: the fake pids are
+  // made up, so the real process.kill must never run here.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   function restarting(now = { t: 0 }) {
     const fake = fakeSpawn();
@@ -651,8 +659,16 @@ describe('VoiceProcess, Phase 5: restarts', () => {
 // --- Test engineer, Phase 5: restarts, more orders -----------------------------
 
 describe('VoiceProcess, Phase 5 test engineer: restarts', () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
+  // A crash now signals the child's process group too: the fake pids are
+  // made up, so the real process.kill must never run here.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   function restarting(locateUv: () => string | undefined = () => '/bin/uv') {
     const fake = fakeSpawn();
@@ -797,3 +813,32 @@ exit 1
     });
   },
 );
+
+describe('VoiceProcess, Phase 5 round 1: a crash leaves no Python behind', () => {
+  let processKill: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    processKill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('kills the rest of the process group before starting another', () => {
+    const { voice, children } = makeProcess([1000]);
+    children[0].emit('exit', 1, null);
+    expect(processKill).toHaveBeenCalledWith(-4242, 'SIGKILL');
+    vi.advanceTimersByTime(1000);
+    expect(children).toHaveLength(2);
+    expect(voice.running).toBe(true);
+  });
+
+  it('a stop does not signal the group again once it exited', async () => {
+    const { voice, child } = makeProcess([1000]);
+    const stopped = voice.stop();
+    child.emit('exit', 0, null);
+    await stopped;
+    expect(processKill).not.toHaveBeenCalled();
+  });
+});

@@ -1008,16 +1008,12 @@ describe('Phase 5 lines, test engineer', () => {
     expect(LINES.failed('vo-sandbox')).toBe(
       'vo sandbox stopped with an error.',
     );
-    expect(LINES.sentTo('vo-sandbox')).toBe('Sent to vo sandbox.');
+    expect(LINES.sentTo('vo-sandbox')).toBe('vo sandbox has your message.');
   });
 
-  // BUG (MINOR, echo backstops hold): unlike approvalPrompt, sentTo has no
-  // risky-name rewrite. Talking to an agent in a project named like an answer
-  // ("allow-billing") makes the app say "Sent to allow billing.", whose tail
-  // "allow billing" is a named allow for billing. Only the overlap flag and
-  // isEcho (the line is remembered via spokeOther) keep its echo from
-  // approving. Fix: reuse approvalPrompt's "the <name> folder" ending.
-  it.fails('Sent to <project> ends in no answer, whatever the project is called', () => {
+  // Fixed in round 1: the name comes first, so a project named like an
+  // answer ("allow-billing") no longer ends the line in a named allow.
+  it('the message confirmation ends in no answer, whatever the project is called', () => {
     const agents = ['billing', 'allow', 'allow-billing', 'deny-billing'];
     for (const project of agents)
       for (const tail of tails(LINES.sentTo(project))) {

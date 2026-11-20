@@ -1106,6 +1106,11 @@ def spoken_texts(down):
     return [f.text for f in down if isinstance(f, TTSSpeakFrame)]
 
 
+def played():
+    """What the output transport reports as one queued line plays."""
+    return [BotStartedSpeakingFrame(), SleepFrame(sleep=0.05), BotStoppedSpeakingFrame(), SleepFrame(sleep=0.05)]
+
+
 def test_a_prompt_while_the_user_is_quiet_is_spoken_at_once_and_acknowledged():
     control = RecordingControl()
     down = run_with_messages(
@@ -1197,7 +1202,7 @@ def test_held_lines_never_start_while_the_user_is_speaking():
     original = processor._speak
 
     async def spy(text, line_id):
-        queued_mid_turn.append(processor._user_busy())
+        queued_mid_turn.append(processor._user_busy() or processor._app_busy())
         await original(text, line_id)
 
     processor._speak = spy
@@ -1214,6 +1219,8 @@ def test_held_lines_never_start_while_the_user_is_speaking():
             SleepFrame(sleep=0.2),
             VADUserStoppedSpeakingFrame(),
             SleepFrame(sleep=0.4),
+            *played(),  # the prompt plays; then the announcement may go
+            SleepFrame(sleep=0.1),
         ],
     )
     assert queued_mid_turn == [False, False]
@@ -1235,6 +1242,9 @@ def test_held_lines_play_in_order():
             SleepFrame(sleep=0.2),
             VADUserStoppedSpeakingFrame(),
             SleepFrame(sleep=0.4),
+            *played(),
+            *played(),
+            SleepFrame(sleep=0.1),
         ],
     )
     assert spoken_texts(down) == [
@@ -1394,7 +1404,9 @@ def test_the_user_starting_again_mid_flush_keeps_the_rest_held():
         assert spoken == ["line 0"]
         assert [line_id for _, line_id in processor._held] == ["id-1", "id-2"]
         processor._user_speaking = False
-        await processor._speak_held()  # that speech ended too
+        for _ in range(2):  # that speech ended; each line plays in turn
+            processor._speech_queued = False
+            await processor._speak_held()
 
     asyncio.run(main())
     assert spoken == ["line 0", "line 1", "line 2"]
@@ -1420,6 +1432,7 @@ def test_at_most_max_held_lines_wait_and_the_rest_are_never_acknowledged():
             SleepFrame(sleep=0.2),
             VADUserStoppedSpeakingFrame(),
             SleepFrame(sleep=0.4),
+            *[frame for _ in range(MAX_HELD + extra) for frame in played()],
         ],
     )
     assert spoken_texts(down) == [f"line {i}." for i in range(MAX_HELD)]
@@ -1475,16 +1488,9 @@ def test_a_held_prompt_is_acknowledged_with_the_epoch_of_the_turn_it_waited_out(
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG (same root cause as the xfail above): BotStoppedSpeaking at the "
-    "end of a reply clears _speech_queued while a prompt handed to Kokoro "
-    "behind it is still being made, so talking over that prompt is reported "
-    "as interrupted=False even though it was acknowledged as spoken. Main "
-    "then keeps it as heard unless the turn began within PLAY_MS of the "
-    "acknowledgement (its backstop), or within the overlap window.",
-)
 def test_a_prompt_queued_behind_a_reply_counts_as_talked_over_once_the_reply_ends():
+    # The prompt waits for the reply to finish, then goes to Kokoro (and is
+    # acknowledged): talking over it from then on counts as interrupting.
     control = RecordingControl()
     processor = bridge(control)
     processor.overlap_after_secs = 0.05
@@ -1504,3 +1510,79 @@ def test_a_prompt_queued_behind_a_reply_counts_as_talked_over_once_the_reply_end
     )
     assert control.sent[0] == {"type": "spoken", "id": "a", "epoch": 0}
     assert control.sent[1] == {"type": "user-speaking", "epoch": 1, "interrupted": True}
+
+
+# --- Phase 5 round 1: one held line at a time, after the app is quiet ------
+
+
+def test_a_prompt_waits_for_the_reply_playing_and_is_acknowledged_when_it_ends():
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [(0.1, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "a"})],
+        [
+            BotStartedSpeakingFrame(),  # a reply is playing
+            SleepFrame(sleep=0.3),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert spoken_texts(down) == [PROMPT]
+    assert control.sent == [{"type": "spoken", "id": "a", "epoch": 0}]
+
+
+def test_a_prompt_waits_behind_a_reply_still_being_made():
+    # A reply sentence went to Kokoro but isn't audible yet: the prompt
+    # waits, so it is not acknowledged before that reply has played.
+    control = RecordingControl()
+    processor = bridge(control)
+
+    async def main():
+        await processor.say("Here is the status.", 0)
+        await processor.say(PROMPT, 0, True, line_id="a")
+        assert control.sent == []
+        assert [t for t, _ in processor._held] == [PROMPT]
+
+    asyncio.run(main())
+
+
+def test_held_lines_go_once_queued_speech_is_stale():
+    # Kokoro made no audio for a queued line, so no stop is ever reported:
+    # after QUEUED_STALE_SECS the held line goes anyway.
+    import electron_bridge
+
+    control = RecordingControl()
+    processor = bridge(control)
+    old = electron_bridge.QUEUED_STALE_SECS
+    electron_bridge.QUEUED_STALE_SECS = 0.2
+    try:
+
+        async def main():
+            await processor.say("Hmm.", 0)
+            await processor.say(PROMPT, 0, True, line_id="a")
+            assert control.sent == []
+            await asyncio.sleep(0.5)
+            assert control.sent == [{"type": "spoken", "id": "a", "epoch": 0}]
+
+        asyncio.run(main())
+    finally:
+        electron_bridge.QUEUED_STALE_SECS = old
+
+
+def test_the_acknowledgement_carries_the_epoch_from_before_the_hand_off():
+    control = RecordingControl()
+    processor = bridge(control)
+    original = processor.push_frame
+
+    async def push_then_turn_starts(frame, *args, **kwargs):
+        await original(frame, *args, **kwargs)
+        control.epoch += 1  # a turn starts while the line is handed over
+
+    processor.push_frame = push_then_turn_starts
+
+    async def main():
+        await processor.say(PROMPT, 0, True, line_id="a")
+
+    asyncio.run(main())
+    assert control.sent == [{"type": "spoken", "id": "a", "epoch": 0}]

@@ -589,7 +589,7 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     const commands = {
       echo: false,
       handle: (text: string) => {
-        if (/^allow /.test(text)) {
+        if (text.startsWith('allow ')) {
           handled.push(text);
           return true;
         }
@@ -634,7 +634,7 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     bridge.emit('transcript', 'run the tests', 3, false);
     expect(sent).toEqual([['billing', 'run the tests']]);
     expect(orchestrator.sent).toEqual([]);
-    expect(bridge.said).toEqual([['Sent to billing.', 3]]);
+    expect(bridge.said).toEqual([[LINES.sentTo('billing'), 3]]);
   });
 
   it('typed text goes to the agent too', () => {
@@ -750,9 +750,9 @@ describe('Conversation, Phase 5 test engineer: typing to a targeted agent', () =
   });
 });
 
-// The "Sent to <project>" line for an answer-like project name ends in an
-// answer (permissions.test.ts, Phase 5 test engineer). Its echo, heard as a
-// turn of its own without the overlap flag, must still approve nothing.
+// The message confirmation for an answer-like project name ("allow billing
+// has your message.") must approve nothing when it comes back, whole or any
+// tail of it, as a turn of its own without the overlap flag.
 describe("Conversation, Phase 5 test engineer: the target line's own echo", () => {
   function wired(target: string) {
     const orchestrator = new FakeOrchestrator();
@@ -792,15 +792,33 @@ describe("Conversation, Phase 5 test engineer: the target line's own echo", () =
     return { bridge, manager, ask, speak };
   }
 
-  it.each([
-    ['allow-billing', 'allow billing'],
-    ['allow', 'allow'],
-  ])('targeting %s, the echo "%s" approves nothing', (target, echo) => {
-    const { bridge, manager, ask, speak } = wired(target);
-    void ask(); // billing's prompt, heard
-    speak('run the tests'); // to the target: "Sent to …"
-    expect(bridge.said.at(-1)![0]).toBe(LINES.sentTo(target));
-    speak(echo); // its tail coming back, unflagged
-    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  it.each(['allow-billing', 'allow'])(
+    'targeting %s, its line coming back approves nothing',
+    (target) => {
+      const { bridge, manager, ask, speak } = wired(target);
+      void ask(); // billing's prompt, heard
+      speak('run the tests'); // to the target: "<target> has your message."
+      const line = LINES.sentTo(target);
+      expect(bridge.said.at(-1)![0]).toBe(line);
+      const words = line.split(' ');
+      for (let i = 0; i < words.length; i++) {
+        speak(words.slice(i).join(' ')); // coming back, unflagged
+        expect(manager.get('billing')!.approvals).toHaveLength(1);
+      }
+    },
+  );
+});
+
+describe('Conversation, Phase 5 round 1', () => {
+  it('the failure line waits like an announcement instead of talking over the user', () => {
+    const orchestrator = new FakeOrchestrator();
+    const calls: unknown[][] = [];
+    const bridge = Object.assign(new EventEmitter(), {
+      latestEpoch: 5,
+      say: (...args: unknown[]) => void calls.push(args),
+    });
+    new Conversation(orchestrator, bridge, () => {});
+    orchestrator.emit('failure', 'The orchestrator failed: boom');
+    expect(calls).toEqual([[FAILURE_LINE, 5, { announce: true }]]);
   });
 });

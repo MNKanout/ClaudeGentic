@@ -83,7 +83,7 @@ npm run lint
 npm run test:python          # voice process tests (pytest)
 ```
 
-Live tests start the app with a fake microphone (a WAV file made with `say`) and drive it over the Chrome DevTools Protocol. The last two use your Max plan and run agents only in the throwaway folder `~/dev/vo-sandbox`:
+`npm run smoke` sends one tiny Haiku query through your Max plan. The other three start the app with a fake microphone (a WAV file made with `say`) and drive it over the Chrome DevTools Protocol; the last two also use your Max plan and run agents only in the throwaway folder `~/dev/vo-sandbox`:
 
 ```bash
 npm run smoke                 # one tiny Haiku query: checks the login, not an API key

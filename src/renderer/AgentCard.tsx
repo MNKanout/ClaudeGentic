@@ -15,8 +15,10 @@ const INHERIT = 'inherit';
 const time = (t: number) =>
   new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-// Clicks on the card's own controls (and text selections) don't target it.
-const CONTROLS = 'button, select, option, label, input, textarea, a, pre';
+// Clicks on the card's own controls, near Allow and Deny, and text
+// selections don't target it.
+const CONTROLS =
+  'button, select, option, label, input, textarea, a, pre, .approval, .confirm';
 
 export function AgentCard({
   agent,

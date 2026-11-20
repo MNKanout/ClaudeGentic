@@ -105,8 +105,10 @@ export class VoiceBridge extends EventEmitter {
   // Lines sent while no session was attached were never spoken.
   private setSession(up: boolean): void {
     const lost = this.sessionUp && !up;
+    const back = !this.sessionUp && up;
     this.sessionUp = up;
     if (lost) this.emit('session-lost');
+    if (back) this.emit('session-up');
   }
 
   // Close the current socket ourselves. Its own close event is ignored once

@@ -17,7 +17,11 @@ export type OrchestratorLike = EventEmitter & {
 
 export type BridgeLike = EventEmitter & {
   latestEpoch: number;
-  say(text: string, epoch: number): boolean | void;
+  say(
+    text: string,
+    epoch: number,
+    options?: { announce?: boolean },
+  ): boolean | void;
 };
 
 export type CommandsLike = {
@@ -66,10 +70,12 @@ export class Conversation {
       this.commands?.spokeOther(sentence);
       bridge.say(sentence, this.replyEpoch);
     });
-    // Someone talking to the app may not be looking at it.
+    // Someone talking to the app may not be looking at it. A failure can
+    // come at any time, so it waits like an announcement while the user is
+    // talking instead of starting over them.
     orchestrator.on('failure', () => {
       this.commands?.spokeOther(FAILURE_LINE);
-      bridge.say(FAILURE_LINE, this.bridge.latestEpoch);
+      bridge.say(FAILURE_LINE, this.bridge.latestEpoch, { announce: true });
     });
   }
 

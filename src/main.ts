@@ -136,7 +136,7 @@ async function startCore(): Promise<void> {
       say: (text, options) => bridge.say(text, bridge.latestEpoch, options),
       epoch: () => bridge.latestEpoch,
     },
-    (text) => addTranscript('system', text),
+    (text, tone) => addTranscript('system', text, undefined, tone),
   );
   manager.on('approval', (project, approval) =>
     commands?.announce(project, approval),
@@ -148,14 +148,16 @@ async function startCore(): Promise<void> {
   );
   // A short announcement when an agent finishes, never its own words.
   manager.on('finished', (project: string, outcome: Outcome) =>
-    commands?.notify(
-      outcome === 'done' ? LINES.finished(project) : LINES.failed(project),
-    ),
+    outcome === 'done'
+      ? commands?.notify(LINES.finished(project))
+      : commands?.notify(LINES.failed(project), 'error'),
   );
   // If the voice process went away, a prompt may not have been heard: a
   // bare yes must not answer it (named answers and clicks still work).
   bridge.on('disconnected', () => commands?.voiceLost());
   bridge.on('session-lost', () => commands?.voiceLost());
+  // Voice is back: ask again about requests that were never heard.
+  bridge.on('session-up', () => commands?.voiceBack());
   // Automated tests may only touch the throwaway ~/dev/vo-sandbox.
   const handlers = createToolHandlers(
     manager,

@@ -1,53 +1,95 @@
 # Voice Orchestrator
 
-Personal Mac app for talking to an orchestrator that manages Claude Code agents across projects. Personal use only.
+A personal Mac app for talking to an orchestrator that starts and checks Claude Code agents in your projects. You speak, it answers out loud, and you can talk over it at any time: it stops at once. Speech runs locally on the Mac; only Claude runs in the cloud, through your Claude Max login. Personal use only.
 
-## Requirements
+## What you need
 
-- macOS on Apple Silicon, Node 24
-- [uv](https://docs.astral.sh/uv/) for the local voice process (it installs Python 3.12 itself)
-- Claude Code signed in with your Claude Max plan, in a terminal:
+- A Mac with Apple Silicon (built on a MacBook Air M4, 16 GB) and Node 24.
+- [uv](https://docs.astral.sh/uv/), the Python package manager. It runs the voice process and installs Python 3.12 for it. Install it once:
+
+  ```bash
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  ```
+
+  The app looks for it in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and your `PATH`.
+
+- Claude Code signed in with your Claude Max plan:
 
   ```bash
   claude auth login
   ```
 
-  The app uses this login through the Claude Agent SDK. It never asks for, stores or forwards credentials. `ANTHROPIC_API_KEY` and similar variables are stripped so usage can never fall through to paid API billing.
+  The app uses this login through the Claude Agent SDK. It never asks for, stores or forwards credentials. `ANTHROPIC_*` and `CLAUDE*` variables are removed from every Claude process, and the app stops any session that would use an API key, so usage never goes to paid API billing.
 
-## Run
+## First run
+
+Install the app's packages, then set up the voice process and download its two speech models (Whisper large-v3-turbo for MLX, about 1.6 GB, and Kokoro-82M, about 0.36 GB) from Hugging Face. This takes a few minutes, once:
 
 ```bash
 npm install
+cd voice && uv sync && uv run python models.py && cd ..
+```
+
+Then start the app:
+
+```bash
 npm start
 ```
 
-Type into the Conversation box, for example "start an agent in billing to fix the failing test" or "what happened in billing?". Projects are the folders in `~/dev`. Each agent gets a card on the left showing its status and recent activity. Until approvals arrive, agents can only do what Claude Code allows without asking (such as reading files); anything else is refused and shown on the card.
+macOS asks for microphone access the first time: click Allow. The app starts the voice process itself (`uv run` in `voice/`), and stops it when you quit, so no Python process is left behind. If the voice process crashes, the app starts it again up to three times, then shows the error on the dashboard. If the models are missing, the dashboard says how to download them.
 
-## Voice
+## Using it
 
-The app starts a local Python voice process (`voice/`, Pipecat with Whisper and Kokoro) and talks to it over WebRTC on 127.0.0.1. Nothing leaves the Mac. Set it up once, which downloads the two speech models (about 2 GB) from Hugging Face:
+- **Talk or type.** Say what you want, for example "start an agent in billing to fix the failing test" or "what is billing doing?". Your projects are the folders in `~/dev` (see `projectsRoot` below). The orchestrator says a short acknowledgement, starts the agent, and each agent gets a card on the left with its status, mode and recent activity.
+- **Talk over it.** Speak while the app is talking and its speech stops at once; a reply still being written is cancelled. The Mute button stops the microphone.
+- **Talk to one agent.** Click its card (or its "Talk to it" button). What you say or type then goes straight to that agent, as your own words, until you click the card again or the × in the "Talking to" bar.
+- **Announcements.** The app says when an agent is done, when it stopped with an error, and when it needs your approval. It never starts these while you are talking: it waits until you finish.
+- **Approvals.** In Manual mode an agent asks before anything risky, for example "billing wants to run npm. Answer yes or no for billing." Answer yes or no out loud, say "allow billing" or "deny billing", or click Allow or Deny on its card. Only your own words or clicks can approve. A reply the app may have heard while it was talking (its own voice coming back) can't approve anything; it asks again instead.
+- **Permission modes.** Manual (asks first), Accept edits (may change files in its project), and Auto (Claude's safety classifier decides). Set the global mode at the top, or one agent's mode on its card or by voice: "switch billing to accept edits", "set everything to manual". Bypass (never asks) can only be set by clicking an agent's card and confirming, or for a project in the config file. Never by voice and never globally.
+- **The transcript** on the right shows what you said (marked "spoken") or typed, the orchestrator's replies, and the app's own lines (approvals, confirmations, announcements). Errors are red.
 
-```bash
-cd voice && uv sync && uv run python models.py
+## The config file
+
+`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read once at startup: restart the app after changing it. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
+
+```json
+{
+  "orchestratorModel": "haiku",
+  "defaultPermissionMode": "manual",
+  "projectsRoot": "~/dev",
+  "projects": {
+    "billing": { "permissionMode": "acceptEdits" }
+  },
+  "kokoroVoice": "af_heart",
+  "whisperModel": "mlx-community/whisper-large-v3-turbo"
+}
 ```
 
-Talk to the orchestrator as you would type to it: what you say is transcribed locally (Whisper), sent to the orchestrator, and its reply is spoken sentence by sentence (Kokoro). Talk over a reply and it stops at once; a reply still being written is cancelled. Spoken turns show as "You (spoken)" in the conversation. The Mute button on the dashboard stops the microphone.
+- `orchestratorModel`: the model the orchestrator uses, such as `haiku` or `sonnet`. Agents use your normal Claude Code model.
+- `defaultPermissionMode`: the global mode at startup, `manual`, `acceptEdits` or `auto`.
+- `projectsRoot`: the folder whose subfolders are your projects.
+- `projects`: a mode per project folder, which wins over the global mode. This is the only place besides a card click where `bypass` is allowed.
+- `kokoroVoice`: an English Kokoro voice, such as `af_heart`, `am_michael` or `bf_emma`.
+- `whisperModel`: the speech-to-text model. Only the pinned one is supported.
 
-## Check the Claude login
-
-Sends one tiny Haiku query through the Agent SDK and confirms it used your subscription login, not an API key:
-
-```bash
-npm run smoke
-```
+An agent's mode comes from its own setting (card or voice) first, then its project's entry here, then the global mode.
 
 ## Checks
 
 ```bash
-npm test
+npm test                     # unit tests (Vitest)
 npm run typecheck
 npm run lint
-npm run test:python
-npm run test:barge-in   # starts the app with a fake microphone; about a minute
-npm run test:voice-e2e  # full spoken run with the real orchestrator (uses your Max plan); about 2 minutes
+npm run test:python          # voice process tests (pytest)
 ```
+
+Live tests start the app with a fake microphone (a WAV file made with `say`) and drive it over the Chrome DevTools Protocol. The last two use your Max plan and run agents only in the throwaway folder `~/dev/vo-sandbox`:
+
+```bash
+npm run smoke                 # one tiny Haiku query: checks the login, not an API key
+npm run test:barge-in         # talking over the app stops its speech in time; about a minute
+npm run test:voice-e2e        # a full spoken run with the real orchestrator; about 2 minutes
+npm run test:permissions-e2e  # spoken approvals and mode changes; about 2 minutes
+```
+
+`docs/live-test.md` is the short checklist for a real microphone and laptop speakers, which a fake microphone can't cover.

@@ -127,7 +127,14 @@ export function App() {
           </p>
         )}
         {state.voice.status === 'error' && state.voice.text && (
-          <p className="error">{state.voice.text}</p>
+          <p className="error" data-testid="voice-error">
+            {state.voice.text}
+          </p>
+        )}
+        {state.voice.status === 'starting' && state.voice.text && (
+          <p className="muted" data-testid="voice-starting">
+            {state.voice.text}
+          </p>
         )}
         {state.voice.status === 'ready' &&
           mic.status === 'error' &&

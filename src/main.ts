@@ -371,15 +371,19 @@ app.whenReady().then(() => {
 
 // Stop every Claude session on quit, so no agent keeps working on its own,
 // and wait for the voice process to exit so no Python process is left behind.
+// stop() also cancels a restart that was waiting to run.
 let voiceStopped = false;
 app.on('before-quit', (event) => {
   bridge.disconnect();
   orchestrator?.close();
   manager?.closeAll();
-  if (voice?.running && !voiceStopped) {
+  if (!voice || voiceStopped) return;
+  voiceStopped = true;
+  const wasRunning = voice.running;
+  const stopped = voice.stop();
+  if (wasRunning) {
     event.preventDefault();
-    voiceStopped = true;
-    void voice.stop().finally(() => app.quit());
+    void stopped.finally(() => app.quit());
   }
 });
 

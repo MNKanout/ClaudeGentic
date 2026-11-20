@@ -2,6 +2,10 @@
 // the one-line JSON events it prints on stdout ("VO {...}"). The process
 // listens on 127.0.0.1 only and checks a per-launch secret, which is passed in
 // its environment (never on the command line) and handed to the renderer.
+//
+// If it crashes, it is started again a few times (after 1, 2 and 4 s), then
+// the error stays on the dashboard. A problem it reported itself (missing
+// models, say) is not retried: starting again would fail the same way.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -21,9 +25,16 @@ export type VoiceProcessOptions = {
   kokoroVoice?: string;
   spawnFn?: SpawnFn;
   locateUv?: () => string | undefined;
+  // Waits before each restart after a crash; its length is how many.
+  restartDelaysMs?: number[];
+  // Ready this long, it counts as working again: crashes count from zero.
+  stableMs?: number;
+  now?: () => number;
 };
 
 const STOP_GRACE_MS = 3000;
+const RESTART_DELAYS_MS = [1000, 2000, 4000];
+const STABLE_MS = 60_000;
 
 // Apps started from Finder get a minimal PATH, so look in the usual places.
 export function findUv(
@@ -89,6 +100,10 @@ export class VoiceProcess extends EventEmitter {
   private child?: ChildProcess;
   private stopping = false;
   private _state: VoiceState = { status: 'stopped' };
+  // Restarts since it last worked for a while, and the one waiting to run.
+  private restarts = 0;
+  private restartTimer?: ReturnType<typeof setTimeout>;
+  private readyAt?: number;
 
   constructor(private opts: VoiceProcessOptions) {
     super();
@@ -109,8 +124,11 @@ export class VoiceProcess extends EventEmitter {
   }
 
   start(): void {
+    clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
     if (this.child) return;
     this.stopping = false;
+    this.readyAt = undefined;
     const uv = (this.opts.locateUv ?? findUv)();
     if (!uv) {
       this.setState({
@@ -156,19 +174,52 @@ export class VoiceProcess extends EventEmitter {
       if (this.stopping) {
         this.setState({ status: 'stopped' });
       } else if (this._state.status !== 'error') {
-        this.setState({
-          status: 'error',
-          text: `The voice process stopped unexpectedly (${signal ?? `exit code ${code}`}).`,
-        });
+        this.crashed(signal ?? `exit code ${code}`);
       }
     });
   }
 
-  // Ask the process to exit (stdin closes and SIGTERM), then force it.
+  // It stopped on its own without saying why: try again, a few times.
+  private crashed(why: string): void {
+    const now = (this.opts.now ?? Date.now)();
+    const stable = this.opts.stableMs ?? STABLE_MS;
+    if (this.readyAt !== undefined && now - this.readyAt >= stable)
+      this.restarts = 0;
+    const delays = this.opts.restartDelaysMs ?? RESTART_DELAYS_MS;
+    if (this.restarts >= delays.length) {
+      this.setState({
+        status: 'error',
+        text:
+          delays.length > 0
+            ? `The voice process keeps stopping (${why}). Restart the app to try again.`
+            : `The voice process stopped unexpectedly (${why}).`,
+      });
+      return;
+    }
+    const delay = delays[this.restarts];
+    this.restarts++;
+    this.setState({
+      status: 'starting',
+      text: `The voice process stopped unexpectedly (${why}). Restarting (${this.restarts} of ${delays.length})…`,
+    });
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = undefined;
+      this.start();
+    }, delay);
+  }
+
+  // Ask the process to exit (stdin closes and SIGTERM), then force it. A
+  // restart that was waiting to run never does.
   stop(): Promise<void> {
-    const child = this.child;
-    if (!child) return Promise.resolve();
+    clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
     this.stopping = true;
+    const child = this.child;
+    if (!child) {
+      if (this._state.status === 'starting')
+        this.setState({ status: 'stopped' });
+      return Promise.resolve();
+    }
     return new Promise((resolve) => {
       const timer = setTimeout(() => killGroup(child), STOP_GRACE_MS);
       child.once('exit', () => {
@@ -196,6 +247,7 @@ export class VoiceProcess extends EventEmitter {
     if (message.event === 'status') {
       this.setState({ status: 'starting', text });
     } else if (message.event === 'ready' && typeof message.port === 'number') {
+      this.readyAt = (this.opts.now ?? Date.now)();
       this.setState({ status: 'ready', port: message.port });
     } else if (message.event === 'error') {
       this.setState({ status: 'error', text });

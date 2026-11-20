@@ -19,8 +19,17 @@ Control messages (JSON over the WebSocket at /ws):
                      was speaking, or within OVERLAP_AFTER_SECS after; it may
                      be the app's own voice, so Electron won't let it approve
                      anything)
-  from Electron: {"type": "say", "text": ..., "epoch": n, "prompt": bool}
-                     one sentence to speak (prompt: an approval prompt)
+                 {"type": "spoken", "id": ..., "epoch": n}
+                     a line Electron sent with an id was handed to Kokoro
+                     (an approval prompt: only now can the user hear it)
+  from Electron: {"type": "say", "text": ..., "epoch": n, "prompt": bool,
+                  "announce": bool, "id": str}
+                     one sentence to speak. A reply is tagged with the epoch
+                     it answers and dropped once the user has spoken since.
+                     An approval prompt (prompt) or an announcement
+                     (announce) answers no turn: it is never dropped for its
+                     epoch, but it never starts while the user is talking.
+                     It waits until their turn ends.
 """
 
 import json
@@ -43,6 +52,9 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.turns.user_turn_processor import UserTurnProcessor
 
 MAX_SAY_CHARS = 2000
+# Prompts and announcements waiting for the user to finish talking.
+MAX_HELD = 20
+MAX_ID_CHARS = 64
 # Speech that starts this soon after the app stopped speaking may be the tail
 # of its own voice (echo), so the turn is flagged as overlapping. The stop is
 # reported when the last audio is sent; the window still hears it about 0.1 s
@@ -64,7 +76,7 @@ class Control:
         # bot.py starts it from the clock, so a restarted voice process never
         # reuses an epoch that a reply still in flight might carry.
         self.epoch = start_epoch
-        self.on_say: Callable[[str, int, bool], Awaitable[None]] | None = None
+        self.on_say: Callable[..., Awaitable[None]] | None = None
         # A voice session is attached, so what Electron sends can be spoken.
         self.session_up = False
 
@@ -118,8 +130,14 @@ class Control:
                 and not isinstance(epoch, bool)
                 and self.on_say is not None
             ):
+                extra = {}
+                if message.get("announce") is True:
+                    extra["announce"] = True
+                line_id = message.get("id")
+                if isinstance(line_id, str) and 0 < len(line_id) <= MAX_ID_CHARS:
+                    extra["line_id"] = line_id
                 await self.on_say(
-                    text.strip()[:MAX_SAY_CHARS], epoch, message.get("prompt") is True
+                    text.strip()[:MAX_SAY_CHARS], epoch, message.get("prompt") is True, **extra
                 )
 
 
@@ -139,9 +157,12 @@ class ElectronBridge(UserTurnProcessor):
         self._user_speaking = False
         # Between the start and the end of the user's turn.
         self._in_turn = False
+        # Prompts and announcements waiting for the user to finish: (text, id).
+        self._held: list[tuple[str, str | None]] = []
         self.overlap_after_secs = OVERLAP_AFTER_SECS
         control.on_say = self.say
         self.add_event_handler("on_user_turn_started", self._on_turn_started)
+        # Also after a turn with no words: the stop timeout ends it this way.
         self.add_event_handler("on_user_turn_stopped", self._on_turn_stopped)
 
     async def cleanup(self):
@@ -186,18 +207,48 @@ class ElectronBridge(UserTurnProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, StartFrame) and self._control.on_say == self.say:
             await self._control.set_session(True)
+        # Speech that never became a turn holds nothing back.
+        elif isinstance(frame, VADUserStoppedSpeakingFrame) and not self._in_turn:
+            await self._speak_held()
 
-    async def say(self, text: str, epoch: int, prompt: bool = False) -> None:
+    async def say(
+        self,
+        text: str,
+        epoch: int,
+        prompt: bool = False,
+        announce: bool = False,
+        line_id: str | None = None,
+    ) -> None:
+        if prompt or announce:
+            # Never start one while the user is talking: hold it until their
+            # turn ends. Electron counts a prompt as heard only once it is
+            # handed to Kokoro ("spoken"), so the turn it waited out can't
+            # answer it.
+            if self._user_busy():
+                if len(self._held) < MAX_HELD:
+                    self._held.append((text, line_id))
+                return
+            await self._speak(text, line_id)
+            return
         if epoch != self._control.epoch:
             logger.debug(f"Dropped stale reply text (epoch {epoch}, now {self._control.epoch})")
-            # An approval prompt Electron sent just as the user started
-            # talking: their turn can't answer something they never heard.
-            # (Dropped reply text is routine and flags nothing.)
-            if prompt and self._in_turn:
-                self._turn_overlap = True
             return
+        await self._speak(text, None)
+
+    def _user_busy(self) -> bool:
+        return self._in_turn or self._user_speaking
+
+    async def _speak(self, text: str, line_id: str | None) -> None:
         self._speech_queued = True
         await self.push_frame(TTSSpeakFrame(text))
+        if line_id is not None:
+            await self._control.send({"type": "spoken", "id": line_id, "epoch": self._control.epoch})
+
+    async def _speak_held(self) -> None:
+        # Stop as soon as the user starts again: the rest waits for that turn.
+        while self._held and not self._user_busy():
+            text, line_id = self._held.pop(0)
+            await self._speak(text, line_id)
 
     async def _on_user_turn_started(self, controller, strategy, params) -> None:
         # Count the new turn before the interruption goes out. The
@@ -234,3 +285,5 @@ class ElectronBridge(UserTurnProcessor):
                     "overlap": overlap,
                 }
             )
+        # After the transcript, so Electron handles the turn first.
+        await self._speak_held()

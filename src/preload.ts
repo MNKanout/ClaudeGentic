@@ -22,6 +22,7 @@ const api: RendererApi = {
     ),
   answerApproval: (project, id, allow) =>
     ipcRenderer.send('answer-approval', project, id, allow),
+  setTarget: (project) => ipcRenderer.send('set-target', project ?? null),
   testMode: ipcRenderer.sendSync('test-mode') === true,
 };
 

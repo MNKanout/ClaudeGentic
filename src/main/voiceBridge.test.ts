@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MAX_TEXT, VoiceBridge, parseIncoming } from './voiceBridge';
+import {
+  MAX_TEXT,
+  type SayOptions,
+  VoiceBridge,
+  parseIncoming,
+} from './voiceBridge';
 
 class FakeSocket extends EventTarget {
   static made: FakeSocket[] = [];
@@ -501,6 +506,20 @@ describe('VoiceBridge, advisor: every lost channel is reported', () => {
   });
 });
 
+// As main.ts speaks through the bridge, with the voice process's report: a
+// line it speaks (connected, session attached) is reported spoken at once,
+// as when the user is quiet.
+function speakAndReport(
+  bridge: VoiceBridge,
+  commands: () => import('./commands').Commands,
+) {
+  return (text: string, options?: SayOptions) => {
+    const ok = bridge.say(text, bridge.latestEpoch, options);
+    if (ok && options?.id) commands().spoken(options.id, bridge.latestEpoch);
+    return ok;
+  };
+}
+
 // --- Test engineer, round 2 ---------------------------------------------------
 
 describe('VoiceBridge, round 2: a lost channel and a bare yes', () => {
@@ -517,10 +536,10 @@ describe('VoiceBridge, round 2: a lost channel and a bare yes', () => {
       projectModes: {},
       rules: () => ({ deny: [], ask: [] }),
     });
-    const commands = new Commands(
+    const commands: InstanceType<typeof Commands> = new Commands(
       manager,
       {
-        say: (text) => bridge.say(text, bridge.latestEpoch),
+        say: speakAndReport(bridge, () => commands),
         epoch: () => bridge.latestEpoch,
       },
       () => {},
@@ -601,12 +620,13 @@ describe("VoiceBridge, round 3: main's wiring (voiceLost on a lost channel)", ()
       rules: () => ({ deny: [], ask: [] }),
     });
     const said: string[] = [];
-    const commands = new Commands(
+    const speak = speakAndReport(bridge, () => commands);
+    const commands: InstanceType<typeof Commands> = new Commands(
       manager,
       {
-        say: (text) => {
+        say: (text, options) => {
           said.push(text);
-          return bridge.say(text, bridge.latestEpoch);
+          return speak(text, options);
         },
         epoch: () => bridge.latestEpoch,
       },

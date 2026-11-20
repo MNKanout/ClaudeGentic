@@ -4,6 +4,7 @@ import { AgentManager } from './agentManager';
 import { BIND_MS, Commands, ECHO_MS } from './commands';
 import { LINES } from './permissions';
 import { fakeQuery, tick } from './testing';
+import type { SayOptions } from './voiceBridge';
 
 // A real AgentManager on fake sessions, with fake speech.
 function setup(globalMode: Mode = 'manual') {
@@ -15,18 +16,30 @@ function setup(globalMode: Mode = 'manual') {
   const speech = {
     epoch: 10,
     connected: true,
+    // Report each prompt spoken at once, as the voice process does when the
+    // user is quiet. Off: the test reports them itself (commands.spoken).
+    ack: true,
     said: [] as string[],
-    say(text: string) {
+    options: [] as (SayOptions | undefined)[],
+    say(text: string, options?: SayOptions) {
       if (!this.connected) return false;
       this.said.push(text);
+      this.options.push(options);
       return true;
     },
   };
   const notes: string[] = [];
   let now = 1_000_000;
-  const commands = new Commands(
+  const commands: Commands = new Commands(
     manager,
-    { say: (t) => speech.say(t), epoch: () => speech.epoch },
+    {
+      say: (t, o) => {
+        const ok = speech.say(t, o);
+        if (ok && o?.id && speech.ack) commands.spoken(o.id, speech.epoch);
+        return ok;
+      },
+      epoch: () => speech.epoch,
+    },
     (t) => notes.push(t),
     () => now,
   );
@@ -685,7 +698,7 @@ describe('Commands, round 3: prompts cut off or never played', () => {
   });
 
   it('marks approval prompts as prompts for the voice process', () => {
-    const calls: [string, boolean | undefined][] = [];
+    const calls: [string, SayOptions | undefined][] = [];
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
@@ -695,8 +708,8 @@ describe('Commands, round 3: prompts cut off or never played', () => {
     const commands = new Commands(
       manager,
       {
-        say: (text, prompt) => {
-          calls.push([text, prompt]);
+        say: (text, options) => {
+          calls.push([text, options]);
           return true;
         },
         epoch: () => 1,
@@ -710,7 +723,12 @@ describe('Commands, round 3: prompts cut off or never played', () => {
       toolUseID: 't',
     } as never);
     commands.handle('deny billing', { overlap: false });
-    expect(calls.map(([, prompt]) => prompt)).toEqual([true, false]);
+    const id = manager.get('billing')!.activity.length && calls[0][1]?.id;
+    expect(calls.map(([, options]) => options)).toEqual([
+      { prompt: true, id },
+      undefined,
+    ]);
+    expect(typeof id).toBe('string');
   });
 });
 
@@ -897,6 +915,123 @@ describe("Commands, round 3: the app's own words coming back", () => {
     // "...Answer yes or no for allow billing." comes back as its last words.
     commands.spokeOther('Answer yes or no for allow billing.');
     speech.epoch = 11;
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+});
+
+// --- Phase 5: a prompt counts as heard once the voice process reports it ----
+
+describe('Commands, Phase 5: prompts reported spoken', () => {
+  const lastId = (speech: { options: (SayOptions | undefined)[] }) =>
+    speech.options.findLast((o) => o?.id)!.id!;
+
+  it('a prompt not yet reported spoken cannot be answered by voice', () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    void ask('billing');
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    // A named allow asks again instead of approving.
+    commands.handle('allow billing', { epoch: 12, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+    expect(speech.said.at(-1)).toContain('Answer yes or no for billing');
+  });
+
+  it('once reported, a bare yes in the next turn answers it', async () => {
+    const { commands, speech, ask } = setup();
+    speech.ack = false;
+    const decision = ask('billing');
+    commands.spoken(lastId(speech), 10);
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('a prompt held through the user turn binds to the turn after it', async () => {
+    const { commands, speech, ask } = setup();
+    speech.ack = false;
+    speech.epoch = 11; // the user is mid-turn when it is sent
+    const decision = ask('billing');
+    // That turn ends first: it goes to the orchestrator.
+    expect(
+      commands.handle('what is web doing', { epoch: 11, overlap: false }),
+    ).toBe(false);
+    commands.spoken(lastId(speech), 11); // played once the turn was over
+    commands.handle('yes', { epoch: 12, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('the turn a prompt waited out cannot allow it by name', () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    speech.epoch = 11;
+    void ask('billing');
+    commands.spoken(lastId(speech), 11);
+    // A transcript of turn 11 handled late can't have heard it.
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a line said after the prompt was sent stops a bare yes, not a named allow', async () => {
+    const { commands, speech, ask } = setup();
+    speech.ack = false;
+    const decision = ask('billing');
+    commands.spokeOther('Okay, starting web.'); // spoken after the prompt
+    commands.spoken(lastId(speech), 10);
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    commands.handle('allow billing', { epoch: 12, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('a report for a request answered meanwhile changes nothing', () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    void ask('billing');
+    const id = lastId(speech);
+    manager.answer('billing', id, true); // clicked Allow
+    void ask('billing', 'git push');
+    commands.spoken(id, 10);
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a report after the voice channel was lost is ignored', () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    void ask('billing');
+    commands.voiceLost();
+    commands.spoken(lastId(speech), 10);
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a prompt the voice process could not take is never reported', () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    speech.connected = false;
+    void ask('billing');
+    expect(speech.options).toEqual([]);
+    commands.spoken('anything', 10);
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('an announcement is noted, sent as one, and keeps the binding', async () => {
+    const { commands, speech, notes, ask } = setup();
+    const decision = ask('billing');
+    commands.notify('web is done.');
+    expect(speech.said.at(-1)).toBe('web is done.');
+    expect(speech.options.at(-1)).toEqual({ announce: true });
+    expect(notes.at(-1)).toBe('web is done.');
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it("an announcement's words coming back count as echo", () => {
+    const { commands, manager, ask } = setup();
+    void ask('billing');
+    commands.notify('Allow billing.');
     commands.handle('allow billing', { epoch: 11, overlap: false });
     expect(waiting(manager.get('billing'))).toBe(1);
   });

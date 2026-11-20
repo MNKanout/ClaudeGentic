@@ -1589,3 +1589,114 @@ describe('round 3: blank-line padding', () => {
     expect(fullInput({ command: 'a\n\nb' })).toBe('a\n\nb');
   });
 });
+
+// --- Phase 5: announcements and talking to one agent ---------------------------
+
+describe('AgentManager, Phase 5: finished events', () => {
+  function started() {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const finished: [string, string][] = [];
+    manager.on('finished', (project: string, outcome: string) =>
+      finished.push([project, outcome]),
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    return { manager, sessions, finished };
+  }
+
+  it('says done when a turn succeeds, every time', async () => {
+    const { sessions, finished, manager } = started();
+    const ok = {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'All set',
+    };
+    sessions[0].emit(ok);
+    await tick();
+    manager.send('billing', 'and the tests');
+    sessions[0].emit(ok);
+    await tick();
+    expect(finished).toEqual([
+      ['billing', 'done'],
+      ['billing', 'done'],
+    ]);
+  });
+
+  it('says error for a failed turn, a crashed session or an API key', async () => {
+    const a = started();
+    a.sessions[0].emit({
+      type: 'result',
+      subtype: 'error_max_turns',
+      is_error: true,
+    });
+    await tick();
+    expect(a.finished).toEqual([['billing', 'error']]);
+
+    const b = started();
+    b.sessions[0].fail(new Error('login expired'));
+    await tick();
+    await tick();
+    expect(b.finished).toEqual([['billing', 'error']]);
+
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const finished: string[] = [];
+    manager.on('finished', (_p: string, outcome: string) =>
+      finished.push(outcome),
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'user' });
+    await tick();
+    expect(finished).toEqual(['error']);
+  });
+
+  it('announces nothing while the app quits', async () => {
+    const { sessions, finished, manager } = started();
+    manager.closeAll();
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'x',
+    });
+    sessions[0].fail(new Error('aborted'));
+    await tick();
+    await tick();
+    expect(finished).toEqual([]);
+  });
+
+  it('a replaced agent is not announced', async () => {
+    const { sessions, finished, manager } = started();
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+    });
+    await tick();
+    manager.start('billing', '/dev/billing', 'again'); // a new agent
+    sessions[0].fail(new Error('closed'));
+    await tick();
+    await tick();
+    expect(finished).toEqual([['billing', 'error']]);
+  });
+
+  it('a message the user sent to the agent is stamped as theirs', async () => {
+    const { sessions, manager } = started();
+    manager.send('billing', 'run the tests', true);
+    manager.send('billing', 'from the orchestrator');
+    await tick();
+    const [, mine, relayed] = sessions[0].prompt;
+    expect(mine).toMatchObject({ origin: { kind: 'human' } });
+    expect(relayed).not.toHaveProperty('origin');
+  });
+});

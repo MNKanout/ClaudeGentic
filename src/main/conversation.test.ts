@@ -4,6 +4,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { AgentManager } from './agentManager';
 import { Commands } from './commands';
 import { Conversation, FAILURE_LINE } from './conversation';
+import { LINES } from './permissions';
 import { Orchestrator } from './orchestrator';
 import { fakeQuery, tick } from './testing';
 
@@ -319,11 +320,14 @@ describe('Conversation, review: approvals end to end', () => {
     bridge.latestEpoch = 10;
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn);
-    const commands = new Commands(
+    const commands: Commands = new Commands(
       manager,
       {
-        say: (text) => {
+        // The voice process reports each prompt spoken at once (the user
+        // is quiet when it arrives).
+        say: (text, options) => {
           bridge.say(text, bridge.latestEpoch);
+          if (options?.id) commands.spoken(options.id, bridge.latestEpoch);
           return true;
         },
         epoch: () => bridge.latestEpoch,
@@ -403,11 +407,14 @@ describe('Conversation, round 3: the words the orchestrator spoke reach the echo
       projectModes: {},
       rules: () => ({ deny: [], ask: [] }),
     });
-    const commands = new Commands(
+    const commands: Commands = new Commands(
       manager,
       {
-        say: (text) => {
+        // The voice process reports each prompt spoken at once (the user
+        // is quiet when it arrives).
+        say: (text, options) => {
           bridge.say(text, bridge.latestEpoch);
+          if (options?.id) commands.spoken(options.id, bridge.latestEpoch);
           return true;
         },
         epoch: () => bridge.latestEpoch,
@@ -480,11 +487,14 @@ describe('Conversation, round 3: a prompt cut off by barge-in', () => {
       rules: () => ({ deny: [], ask: [] }),
     });
     let now = 1_000_000;
-    const commands = new Commands(
+    const commands: Commands = new Commands(
       manager,
       {
-        say: (text) => {
+        // The voice process reports each prompt spoken at once (the user
+        // is quiet when it arrives).
+        say: (text, options) => {
           bridge.say(text, bridge.latestEpoch);
+          if (options?.id) commands.spoken(options.id, bridge.latestEpoch);
           return true;
         },
         epoch: () => bridge.latestEpoch,
@@ -564,5 +574,125 @@ describe('Conversation, round 3: a prompt cut off by barge-in', () => {
     turnEnds('allow billing', false);
     expect((await played)?.behavior).toBe('allow');
     expect(manager.get('billing')!.approvals).toEqual([]);
+  });
+});
+
+// --- Phase 5: talking to one agent (its card was clicked) ---------------------
+
+describe('Conversation, Phase 5: a targeted agent', () => {
+  function targeted(running = true) {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    const transcript: [string, string][] = [];
+    const sent: [string, string][] = [];
+    const handled: string[] = [];
+    const commands = {
+      echo: false,
+      handle: (text: string) => {
+        if (/^allow /.test(text)) {
+          handled.push(text);
+          return true;
+        }
+        return false;
+      },
+      spokeOther: () => {},
+      isEcho(_text: string) {
+        return this.echo;
+      },
+    };
+    const target = {
+      project: 'billing' as string | undefined,
+      current() {
+        return this.project;
+      },
+      send: (project: string, text: string) => {
+        if (!running) return false;
+        sent.push([project, text]);
+        return true;
+      },
+    };
+    new Conversation(
+      orchestrator,
+      bridge,
+      (s, t) => transcript.push([s, t]),
+      commands,
+      target,
+    );
+    return {
+      orchestrator,
+      bridge,
+      transcript,
+      sent,
+      handled,
+      commands,
+      target,
+    };
+  }
+
+  it('sends a spoken turn to the agent, not the orchestrator, and says so', () => {
+    const { orchestrator, bridge, sent } = targeted();
+    bridge.emit('transcript', 'run the tests', 3, false);
+    expect(sent).toEqual([['billing', 'run the tests']]);
+    expect(orchestrator.sent).toEqual([]);
+    expect(bridge.said).toEqual([['Sent to billing.', 3]]);
+  });
+
+  it('typed text goes to the agent too', () => {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    const sent: string[] = [];
+    const conversation = new Conversation(
+      orchestrator,
+      bridge,
+      () => {},
+      undefined,
+      {
+        current: () => 'billing',
+        send: (_p, text) => (sent.push(text), true),
+      },
+    );
+    conversation.typed('add a test');
+    expect(sent).toEqual(['add a test']);
+    expect(orchestrator.sent).toEqual([]);
+  });
+
+  it("never sends a turn that may be the app's own voice", () => {
+    const { bridge, sent, transcript, commands } = targeted();
+    bridge.emit('transcript', 'billing is done', 3, true); // overlap
+    commands.echo = true;
+    bridge.emit('transcript', 'billing is done', 4, false); // echo of a line
+    expect(sent).toEqual([]);
+    expect(
+      transcript.filter(([s]) => s === 'system').map(([, t]) => t),
+    ).toEqual([LINES.overlap, LINES.overlap]);
+  });
+
+  it('approval answers and mode commands still go to main first', () => {
+    const { bridge, sent, handled } = targeted();
+    bridge.emit('transcript', 'allow billing', 3, false);
+    expect(handled).toEqual(['allow billing']);
+    expect(sent).toEqual([]);
+  });
+
+  it('says when the agent has stopped', () => {
+    const { bridge, sent } = targeted(false);
+    bridge.emit('transcript', 'run the tests', 3, false);
+    expect(sent).toEqual([]);
+    expect(bridge.said).toEqual([[LINES.notRunning('billing'), 3]]);
+  });
+
+  it('with the target cleared, turns go to the orchestrator again', () => {
+    const { bridge, sent, orchestrator, target } = targeted();
+    target.project = undefined;
+    bridge.emit('transcript', 'what is billing doing', 3, false);
+    expect(sent).toEqual([]);
+    expect(orchestrator.sent).toEqual(['what is billing doing']);
+  });
+
+  it('talking still interrupts a busy orchestrator', () => {
+    const { bridge, orchestrator } = targeted();
+    orchestrator.busy = true;
+    bridge.emit('user-speaking', 3, false);
+    expect(orchestrator.interrupts).toBe(1);
   });
 });

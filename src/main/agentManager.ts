@@ -86,6 +86,9 @@ export type ModeSettings = {
 
 export type ModeChange = 'click' | 'voice';
 
+// How an agent's turn ended, for the spoken announcement.
+export type Outcome = 'done' | 'error';
+
 const MAX_ACTIVITY = 50;
 const MAX_TEXT = 300;
 
@@ -106,6 +109,8 @@ export class AgentManager extends EventEmitter {
   private overrides = new Map<string, Mode>();
   private protectedDir?: string;
   private rules: (cwd: string) => Rules;
+  // Set by closeAll (the app is quitting): nothing is announced after it.
+  private closing = false;
 
   constructor(
     private queryFn: QueryFn,
@@ -270,18 +275,20 @@ export class AgentManager extends EventEmitter {
     return status !== undefined && status !== 'error' && status !== 'stopped';
   }
 
-  // Send a follow-up message to a running agent.
-  send(project: string, text: string): void {
+  // Send a follow-up message to a running agent. fromHuman: the user's own
+  // words (they targeted this agent); otherwise the orchestrator wrote it.
+  send(project: string, text: string, fromHuman = false): void {
     const agent = this.agents.get(project);
     if (!agent || !this.isRunning(project)) {
       throw new Error(`No agent is running for ${project}.`);
     }
-    agent.queue.push(userMessage(text, false));
+    agent.queue.push(userMessage(text, fromHuman));
     agent.view.status = 'working';
     this.log(agent, `Follow-up: ${text}`);
   }
 
   closeAll(): void {
+    this.closing = true;
     for (const agent of this.agents.values()) {
       agent.queue.close();
       agent.session.close();
@@ -466,6 +473,14 @@ export class AgentManager extends EventEmitter {
     agent.session.close();
     this.denyAll(agent);
     this.fail(agent, new Error(reason));
+    this.finished(agent, 'error');
+  }
+
+  // Tell listeners an agent's turn ended (for the spoken announcement):
+  // only for the project's current agent, and not while quitting.
+  private finished(agent: Agent, outcome: Outcome): void {
+    if (this.closing || this.agents.get(agent.view.project) !== agent) return;
+    this.emit('finished', agent.view.project, outcome);
   }
 
   private async consume(
@@ -479,7 +494,10 @@ export class AgentManager extends EventEmitter {
       // The SDK reports some failures (for example an expired login) by
       // throwing from the iterator rather than with a result message.
       // Keep an earlier, more specific error if there is one.
-      if (agent.view.status !== 'error') this.fail(agent, err);
+      if (agent.view.status !== 'error') {
+        this.fail(agent, err);
+        this.finished(agent, 'error');
+      }
     }
     this.denyAll(agent);
     this.changed();
@@ -519,6 +537,7 @@ export class AgentManager extends EventEmitter {
             `Stopped: this project's settings make Claude use an API key (${message.apiKeySource}), which would bill the paid API.`,
           ),
         );
+        this.finished(agent, 'error');
         return;
       }
       if (
@@ -562,6 +581,7 @@ export class AgentManager extends EventEmitter {
         const last = view.activity.at(-1);
         if (last && last.text === view.lastResult) view.activity.pop();
         this.log(agent, `Finished: ${view.lastResult}`);
+        this.finished(agent, 'done');
       } else {
         view.status = 'error';
         view.error = truncate(
@@ -570,6 +590,7 @@ export class AgentManager extends EventEmitter {
             : `Stopped early (${message.subtype})`,
         );
         this.log(agent, `Error: ${view.error}`);
+        this.finished(agent, 'error');
       }
     }
   }

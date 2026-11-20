@@ -10,8 +10,13 @@
 //                {type: 'transcript', text, epoch, overlap} when their turn
 //                  ends (overlap: the turn began while the app was speaking
 //                  or just after, so it may be the app's own voice)
-//   to Python:   {type: 'say', text, epoch, prompt?} one sentence of a reply
-//                  to speak (prompt: an approval prompt)
+//                {type: 'spoken', id, epoch} a line sent with an id was
+//                  handed to speech (only now can the user hear it)
+//   to Python:   {type: 'say', text, epoch, prompt?, announce?, id?} one
+//                  sentence to speak. prompt: an approval prompt; announce:
+//                  an announcement. Neither answers a turn, so the voice
+//                  process holds them while the user is talking instead of
+//                  dropping them for their epoch.
 // The epoch counts the user's turns. A reply is tagged with the epoch of the
 // turn it answers, and Python only speaks text tagged with the current one,
 // so once the user starts talking again, the rest of an older reply is
@@ -22,12 +27,18 @@ const RETRY_MS = 500;
 // Longer text is cut: the voice process speaks at most this much at once, and
 // a spoken turn is never this long.
 export const MAX_TEXT = 2000;
+const MAX_ID = 64;
+
+// How to speak a line: as an approval prompt or an announcement (held while
+// the user talks), and with an id to have its hand-off to speech reported.
+export type SayOptions = { prompt?: boolean; announce?: boolean; id?: string };
 
 type Incoming =
   | { type: 'hello'; epoch: number; session: boolean }
   | { type: 'session'; epoch: number; up: boolean }
   | { type: 'user-speaking'; epoch: number; interrupted: boolean }
-  | { type: 'transcript'; text: string; epoch: number; overlap: boolean };
+  | { type: 'transcript'; text: string; epoch: number; overlap: boolean }
+  | { type: 'spoken'; id: string; epoch: number };
 
 export function parseIncoming(data: unknown): Incoming | undefined {
   if (typeof data !== 'string') return undefined;
@@ -46,6 +57,13 @@ export function parseIncoming(data: unknown): Incoming | undefined {
   if (type === 'session') return { type, epoch, up: message.up === true };
   if (type === 'user-speaking')
     return { type, epoch, interrupted: interrupted === true };
+  if (
+    type === 'spoken' &&
+    typeof message.id === 'string' &&
+    message.id &&
+    message.id.length <= MAX_ID
+  )
+    return { type, id: message.id, epoch };
   // A missing overlap flag counts as overlap: the safe side.
   if (type === 'transcript' && typeof text === 'string' && text.trim())
     return {
@@ -115,15 +133,18 @@ export class VoiceBridge extends EventEmitter {
 
   // Speak one sentence of the reply to the user's turn `epoch`. False if it
   // can't be spoken (not connected, or no voice session attached).
-  say(text: string, epoch: number, prompt = false): boolean {
+  say(text: string, epoch: number, options: SayOptions = {}): boolean {
     if (!this.connected || !text.trim()) return false;
     const spoken = this.sessionUp;
+    const { prompt, announce, id } = options;
     this.ws!.send(
       JSON.stringify({
         type: 'say',
         text: text.slice(0, MAX_TEXT),
         epoch,
         ...(prompt ? { prompt: true } : {}),
+        ...(announce ? { announce: true } : {}),
+        ...(id ? { id: id.slice(0, MAX_ID) } : {}),
       }),
     );
     return spoken;
@@ -152,6 +173,8 @@ export class VoiceBridge extends EventEmitter {
         this.emit('user-speaking', message.epoch, message.interrupted);
       else if (message.type === 'transcript')
         this.emit('transcript', message.text, message.epoch, message.overlap);
+      else if (message.type === 'spoken')
+        this.emit('spoken', message.id, message.epoch);
     });
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return;

@@ -15,9 +15,28 @@ const INHERIT = 'inherit';
 const time = (t: number) =>
   new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-export function AgentCard({ agent }: { agent: AgentView }) {
+// Clicks on the card's own controls (and text selections) don't target it.
+const CONTROLS = 'button, select, option, label, input, textarea, a, pre';
+
+export function AgentCard({
+  agent,
+  targeted,
+}: {
+  agent: AgentView;
+  // The user is talking to this agent.
+  targeted: boolean;
+}) {
   const [confirmBypass, setConfirmBypass] = useState(false);
   const recent = agent.activity.slice(-6).reverse();
+
+  // A click on the card talks to this agent; another click stops.
+  const toggleTarget = () =>
+    window.api.setTarget(targeted ? undefined : agent.project);
+  const onCardClick = (event: React.MouseEvent) => {
+    if ((event.target as Element).closest(CONTROLS)) return;
+    if (window.getSelection()?.toString()) return;
+    toggleTarget();
+  };
 
   const choose = (value: string) => {
     if (value === 'bypass') return setConfirmBypass(true);
@@ -29,11 +48,29 @@ export function AgentCard({ agent }: { agent: AgentView }) {
   };
 
   return (
-    <article className="card" data-testid={`card-${agent.project}`}>
+    <article
+      className={`card${targeted ? ' targeted' : ''}`}
+      data-testid={`card-${agent.project}`}
+      onClick={onCardClick}
+      title={
+        targeted
+          ? 'Talking to this agent. Click to go back to the orchestrator.'
+          : 'Click to talk to this agent directly.'
+      }
+    >
       <header>
         <h2>{agent.project}</h2>
         <span className={`status status-${agent.status}`}>{agent.status}</span>
       </header>
+      <button
+        type="button"
+        className="target-toggle"
+        aria-pressed={targeted}
+        onClick={toggleTarget}
+        data-testid="target"
+      >
+        {targeted ? 'Talking to it' : 'Talk to it'}
+      </button>
       <label className={`mode-control mode-${agent.mode}`}>
         Mode
         <select

@@ -7,6 +7,10 @@
 // last, and only in the user's very next turn (within a minute, with nothing
 // else spoken since). "allow <project>" or "deny <project>" always works.
 //
+// A prompt counts as spoken only once the voice process reports that it
+// handed it to speech: it holds prompts while the user is talking, so one
+// sent mid-turn plays (and can be answered) only after that turn.
+//
 // A turn that began while the app was speaking, or just after, may be the
 // app's own voice coming back through the microphone. Such a turn can still
 // say no or tighten a mode, but it cannot allow anything or loosen a mode.
@@ -17,6 +21,7 @@ import type {
   ModeSource,
 } from '../shared/types';
 import type { ModeChange } from './agentManager';
+import type { SayOptions } from './voiceBridge';
 import {
   ALL,
   LINES,
@@ -39,10 +44,10 @@ export type ManagerLike = {
 };
 
 export type Speech = {
-  // Speak a line now; false if the voice process isn't connected. prompt:
-  // it is an approval prompt (the voice process flags a turn it drops one
-  // in, as never heard).
-  say(text: string, prompt?: boolean): boolean;
+  // Speak a line; false if the voice process can't speak it. Prompts and
+  // announcements wait while the user talks; a line with an id is reported
+  // back (spoken()) when it is handed to speech.
+  say(text: string, options?: SayOptions): boolean;
   // The epoch (count of the user's spoken turns) right now.
   epoch(): number;
 };
@@ -60,6 +65,9 @@ export const ECHO_MS = 10_000;
 export const PLAY_MS = 1_500;
 
 type Prompt = { project: string; id: string; epoch: number; time: number };
+// A prompt sent to the voice process and not yet reported spoken. others:
+// how many other lines the app had said when it was sent.
+type Sent = { project: string; text: string; others: number };
 
 export class Commands {
   private lastPrompt?: Prompt;
@@ -71,6 +79,11 @@ export class Commands {
   private spokenAt = new Map<string, { epoch: number; time: number }>();
   // What the app said lately, to catch its own words coming back.
   private recent: { words: string; time: number }[] = [];
+  // Prompts waiting to be reported spoken, by request id.
+  private sent = new Map<string, Sent>();
+  // Counts the other lines the app says (replies, confirmations): one
+  // spoken after a prompt was sent means a bare yes no longer answers it.
+  private others = 0;
 
   constructor(
     private manager: ManagerLike,
@@ -80,26 +93,52 @@ export class Commands {
     private now: () => number = Date.now,
   ) {}
 
-  // Speak an approval request: a bare yes or no in the next turn answers it.
+  // Speak an approval request. Once the voice process reports it spoken,
+  // a bare yes or no in the next turn answers it.
   announce(project: string, approval: ApprovalView): void {
     const text = approvalPrompt(project, approval.action);
     this.note(text);
     this.lastPrompt = undefined;
-    const spoken = this.speak(text, true);
-    if (spoken) {
-      this.heard.set(project, approval.id);
-      this.spokenAt.set(approval.id, {
-        epoch: this.speech.epoch(),
-        time: this.now(),
-      });
-    }
-    this.bind(project, approval.id, spoken);
     // Forget requests that no longer wait.
     const waiting = new Set(
       this.manager.list().flatMap((a) => a.approvals.map((v) => v.id)),
     );
     for (const id of this.spokenAt.keys())
       if (!waiting.has(id)) this.spokenAt.delete(id);
+    for (const id of this.sent.keys())
+      if (!waiting.has(id)) this.sent.delete(id);
+    // Before saying it: the report may come back at once.
+    this.sent.set(approval.id, { project, text, others: this.others });
+    this.remember(text);
+    if (!this.speech.say(text, { prompt: true, id: approval.id }))
+      this.sent.delete(approval.id);
+  }
+
+  // The voice process handed the prompt for request `id` to speech, in the
+  // user's turn `epoch`: from now on it counts as heard (unless the user
+  // cuts it off, see userSpeaking).
+  spoken(id: string, epoch: number): void {
+    const sent = this.sent.get(id);
+    if (!sent) return;
+    this.sent.delete(id);
+    const { project } = sent;
+    if (!this.waiting(project).some((a) => a.id === id)) return;
+    const time = this.now();
+    this.heard.set(project, id);
+    this.spokenAt.set(id, { epoch, time });
+    // It may have waited a while for the user: its words count from now.
+    this.remember(sent.text);
+    // A bare yes answers it only if nothing else was said after it.
+    if (this.others === sent.others)
+      this.lastPrompt = { project, id, epoch, time };
+  }
+
+  // A short announcement ("billing is done."). It asks nothing, so a bare
+  // yes or no still answers the last prompt.
+  notify(text: string): void {
+    this.note(text);
+    this.remember(text);
+    this.speech.say(text, { announce: true });
   }
 
   // The user started a new turn (`epoch`). Prompts sent in the turn before
@@ -122,6 +161,7 @@ export class Commands {
   // last prompt (it might answer a question the orchestrator just asked).
   spokeOther(text?: string): void {
     this.lastPrompt = undefined;
+    this.others++;
     if (text) this.remember(text);
   }
 
@@ -131,6 +171,7 @@ export class Commands {
     this.lastPrompt = undefined;
     this.heard.clear();
     this.spokenAt.clear();
+    this.sent.clear();
   }
 
   // Handle the turn if it is an answer or a mode command. Returns false if
@@ -252,25 +293,12 @@ export class Commands {
     return next ? prompt : undefined;
   }
 
-  private bind(project: string, id: string, spoken: boolean): void {
-    if (!spoken) return;
-    this.lastPrompt = {
-      project,
-      id,
-      epoch: this.speech.epoch(),
-      time: this.now(),
-    };
-  }
-
   private reply(text: string): void {
     this.note(text);
     this.lastPrompt = undefined;
-    this.speak(text);
-  }
-
-  private speak(text: string, prompt = false): boolean {
+    this.others++;
     this.remember(text);
-    return this.speech.say(text, prompt);
+    this.speech.say(text);
   }
 
   private remember(text: string): void {
@@ -282,7 +310,7 @@ export class Commands {
   // True if the turn is exactly how something the app said lately ended:
   // it may be the app's own voice ("…just say allow billing.").
   // Spaces don't count: Whisper writes "vo sandbox" as "vosandbox".
-  private isEcho(text: string): boolean {
+  isEcho(text: string): boolean {
     const said = normalise(text).replace(/ /g, '');
     const time = this.now();
     if (!said) return false;

@@ -51,6 +51,8 @@ export type TranscriptEntry = {
   text: string;
   // Set when the user said it rather than typed it.
   via?: 'voice';
+  // A system line about something that went wrong (shown in red).
+  tone?: 'error';
 };
 
 // The local Python voice process (speech in and out).
@@ -67,6 +69,8 @@ export type AppState = {
   voice: VoiceState;
   // The mode new agents get when neither they nor their project set one.
   globalMode: Mode;
+  // The agent the user is talking to (its card was clicked), if any.
+  target?: string;
   // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
   configError?: string;
 };
@@ -89,6 +93,8 @@ export type RendererApi = {
     confirmed?: boolean,
   ): void;
   answerApproval(project: string, id: string, allow: boolean): void;
+  // Talk to this agent instead of the orchestrator; undefined to stop.
+  setTarget(project: string | undefined): void;
   // True only when the app was started for an automated test.
   testMode: boolean;
 };

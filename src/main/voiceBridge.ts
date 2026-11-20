@@ -34,8 +34,8 @@ const MAX_ID = 64;
 export type SayOptions = { prompt?: boolean; announce?: boolean; id?: string };
 
 type Incoming =
-  | { type: 'hello'; epoch: number; session: boolean }
-  | { type: 'session'; epoch: number; up: boolean }
+  | { type: 'hello'; epoch: number; session: boolean; id?: number }
+  | { type: 'session'; epoch: number; up: boolean; id?: number }
   | { type: 'user-speaking'; epoch: number; interrupted: boolean }
   | { type: 'transcript'; text: string; epoch: number; overlap: boolean }
   | { type: 'spoken'; id: string; epoch: number };
@@ -51,10 +51,19 @@ export function parseIncoming(data: unknown): Incoming | undefined {
   if (!message || typeof message !== 'object') return undefined;
   const { type, epoch, text, interrupted } = message;
   if (typeof epoch !== 'number' || !Number.isInteger(epoch)) return undefined;
-  // Whether a voice session is attached; missing counts as none.
+  // Whether a voice session is attached; missing counts as none. The id
+  // says which session, so a new one taking over is noticed.
+  const id = (value: unknown) =>
+    typeof value === 'number' && Number.isInteger(value) ? { id: value } : {};
   if (type === 'hello')
-    return { type, epoch, session: message.session === true };
-  if (type === 'session') return { type, epoch, up: message.up === true };
+    return {
+      type,
+      epoch,
+      session: message.session === true,
+      ...id(message.sessionId),
+    };
+  if (type === 'session')
+    return { type, epoch, up: message.up === true, ...id(message.id) };
   if (type === 'user-speaking')
     return { type, epoch, interrupted: interrupted === true };
   if (
@@ -81,8 +90,10 @@ export class VoiceBridge extends EventEmitter {
   private retry?: ReturnType<typeof setTimeout>;
   // The epoch of the user's latest turn, as last reported by Python.
   latestEpoch = 0;
-  // A voice (WebRTC) session is attached, as the voice process last said.
+  // A voice (WebRTC) session is attached, as the voice process last said,
+  // and which one.
   private sessionUp = false;
+  private sessionId?: number;
 
   constructor(private WebSocketImpl: typeof WebSocket = WebSocket) {
     super();
@@ -102,11 +113,20 @@ export class VoiceBridge extends EventEmitter {
     this.drop();
   }
 
-  // Lines sent while no session was attached were never spoken.
-  private setSession(up: boolean): void {
-    const lost = this.sessionUp && !up;
-    const back = !this.sessionUp && up;
+  // Lines sent while no session was attached were never spoken. A new
+  // session taking over from one still up counts as the old one lost (its
+  // held and unplayed lines are gone) and a new one up.
+  private setSession(up: boolean, id?: number): void {
+    const replaced =
+      this.sessionUp &&
+      up &&
+      id !== undefined &&
+      this.sessionId !== undefined &&
+      id !== this.sessionId;
+    const lost = (this.sessionUp && !up) || replaced;
+    const back = (!this.sessionUp && up) || replaced;
     this.sessionUp = up;
+    this.sessionId = up ? id : undefined;
     if (lost) this.emit('session-lost');
     if (back) this.emit('session-up');
   }
@@ -169,8 +189,10 @@ export class VoiceBridge extends EventEmitter {
       const message = parseIncoming(event.data);
       if (!message) return;
       this.latestEpoch = message.epoch;
-      if (message.type === 'hello') this.setSession(message.session);
-      else if (message.type === 'session') this.setSession(message.up);
+      if (message.type === 'hello')
+        this.setSession(message.session, message.id);
+      else if (message.type === 'session')
+        this.setSession(message.up, message.id);
       if (message.type === 'user-speaking')
         this.emit('user-speaking', message.epoch, message.interrupted);
       else if (message.type === 'transcript')

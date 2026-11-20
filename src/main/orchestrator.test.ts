@@ -636,3 +636,38 @@ describe('Orchestrator, refusal and API errors', () => {
     ]);
   });
 });
+
+describe('Orchestrator, final review: the login is checked first', () => {
+  it('sends nothing to a session whose login is not the Max plan', async () => {
+    const { orchestrator, sessions, errors } = setup();
+    orchestrator.start();
+    sessions[0].account = { apiKeySource: 'ANTHROPIC_API_KEY' };
+    orchestrator.send('hello');
+    await tick();
+    await tick();
+    expect(sessions[0].prompt).toEqual([]);
+    expect(sessions[0].closed).toBe(true);
+    expect(errors.at(-1)).toContain('API key');
+    expect(orchestrator.isBusy()).toBe(false);
+    // The next message checks a new session again.
+    orchestrator.send('hello again');
+    await tick();
+    expect(sessions).toHaveLength(2);
+    expect(sessions[1].prompt).toHaveLength(1);
+  });
+
+  it('never starts while managed settings could bill a paid backend', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => 'managed-settings.json sets "apiKeyHelper"',
+    );
+    const errors: string[] = [];
+    orchestrator.on('failure', (text) => errors.push(text));
+    orchestrator.send('hello');
+    expect(sessions).toHaveLength(0);
+    expect(errors[0]).toContain('apiKeyHelper');
+  });
+});

@@ -11,7 +11,10 @@ the epoch it answers; text from an older epoch is dropped, so nothing the app
 was about to say before the user spoke can still be spoken afterwards.
 
 Control messages (JSON over the WebSocket at /ws):
-  to Electron:   {"type": "hello", "epoch": n}             when it connects
+  to Electron:   {"type": "hello", "epoch": n, "session": bool, "sessionId": n}
+                     when it connects
+                 {"type": "session", "up": bool, "epoch": n, "id": n}
+                     a voice session started or ended (id: which one)
                  {"type": "user-speaking", "epoch": n, "interrupted": bool}
                      the user started talking (interrupted: over the app's speech)
                  {"type": "transcript", "text": ..., "epoch": n, "overlap": bool}
@@ -85,10 +88,15 @@ class Control:
         self.on_say: Callable[..., Awaitable[None]] | None = None
         # A voice session is attached, so what Electron sends can be spoken.
         self.session_up = False
+        # Counts sessions: a new one taking over from another that is still
+        # up gets a new id, so Electron knows the old one's lines are gone.
+        self.session_id = 0
 
     async def set_session(self, up: bool) -> None:
         self.session_up = up
-        await self.send({"type": "session", "up": up, "epoch": self.epoch})
+        if up:
+            self.session_id += 1
+        await self.send({"type": "session", "up": up, "epoch": self.epoch, "id": self.session_id})
 
     async def send(self, message: dict) -> bool:
         ws = self._ws
@@ -110,7 +118,10 @@ class Control:
             await self._ws.close()
         self._ws = ws
         logger.info("Control channel connected")
-        await self.send({"type": "hello", "epoch": self.epoch, "session": self.session_up})
+        hello = {"type": "hello", "epoch": self.epoch, "session": self.session_up}
+        if self.session_up:
+            hello["sessionId"] = self.session_id
+        await self.send(hello)
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue

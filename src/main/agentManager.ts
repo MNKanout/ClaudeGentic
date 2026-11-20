@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type {
+  AccountInfo,
   CanUseTool,
   HookCallback,
   Options,
@@ -37,7 +38,14 @@ import {
   settingsRules,
   touchesDir,
 } from './permissions';
-import { MessageQueue, cleanEnv, userMessage } from './sdk';
+import {
+  MessageQueue,
+  checkAccount,
+  cleanEnv,
+  paidSettings,
+  settingsFiles,
+  userMessage,
+} from './sdk';
 
 export type QueryFn = (params: {
   prompt: AsyncIterable<SDKUserMessage>;
@@ -46,6 +54,7 @@ export type QueryFn = (params: {
   close(): void;
   interrupt(): Promise<unknown>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
+  accountInfo(): Promise<AccountInfo>;
 };
 
 type Session = {
@@ -71,6 +80,9 @@ type Agent = {
   // replaced. The session may report any mode up to this one (a mode change
   // can still be in flight); anything looser was not the app's doing.
   allowedRank: number;
+  // Resolves true once the session's login is confirmed as the Max plan:
+  // nothing is sent to it before.
+  ready: Promise<boolean>;
 };
 
 export type ModeSettings = {
@@ -82,6 +94,9 @@ export type ModeSettings = {
   protectedDir?: string;
   // The deny and ask rules from Claude's settings for an agent in `cwd`.
   rules?: (cwd: string) => Rules;
+  // Why Claude's settings for an agent in `cwd` could bill something other
+  // than the Max plan (undefined: they can't).
+  billing?: (cwd: string) => string | undefined;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -109,6 +124,7 @@ export class AgentManager extends EventEmitter {
   private overrides = new Map<string, Mode>();
   private protectedDir?: string;
   private rules: (cwd: string) => Rules;
+  private billing: (cwd: string) => string | undefined;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -130,6 +146,8 @@ export class AgentManager extends EventEmitter {
     );
     this.protectedDir = settings.protectedDir;
     this.rules = settings.rules ?? ((cwd) => settingsRules(cwd));
+    this.billing =
+      settings.billing ?? ((cwd) => paidSettings(settingsFiles(cwd)));
   }
 
   getGlobalMode(): Mode {
@@ -221,6 +239,7 @@ export class AgentManager extends EventEmitter {
       deniedTools: new Set(),
       pending: new Map(),
       allowedRank: sdkRank(SDK_MODE[mode]),
+      ready: Promise.resolve(false),
     };
     this.agents.set(project, agent);
     this.log(agent, `Task: ${task}`);
@@ -232,6 +251,9 @@ export class AgentManager extends EventEmitter {
     // session in that folder (the user's model, settings and CLAUDE.md).
     let session: ReturnType<QueryFn>;
     try {
+      // Never start a session whose settings could bill a paid backend.
+      const risk = this.billing(cwd);
+      if (risk) throw new Error(risk);
       const { deny, ask } = this.rules(cwd);
       session = this.queryFn({
         prompt: queue,
@@ -264,7 +286,13 @@ export class AgentManager extends EventEmitter {
       throw err;
     }
     agent.session = session;
-    queue.push(userMessage(task, false));
+    // Confirm the login before the task goes out: nothing is billed before.
+    agent.ready = checkAccount(session).then((reason) => {
+      if (!reason) return true;
+      this.stop(agent, reason);
+      return false;
+    });
+    this.push(agent, userMessage(task, false));
     void this.consume(agent, session);
     return 'started';
   }
@@ -282,9 +310,16 @@ export class AgentManager extends EventEmitter {
     if (!agent || !this.isRunning(project)) {
       throw new Error(`No agent is running for ${project}.`);
     }
-    agent.queue.push(userMessage(text, fromHuman));
+    this.push(agent, userMessage(text, fromHuman));
     agent.view.status = 'working';
     this.log(agent, `Follow-up: ${text}`);
+  }
+
+  // Messages wait until the session's login is confirmed, in order.
+  private push(agent: Agent, message: SDKUserMessage): void {
+    void agent.ready.then((ok) => {
+      if (ok) agent.queue.push(message);
+    });
   }
 
   closeAll(): void {

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentManager, fullInput, inputExtras } from './agentManager';
-import { fakeQuery, tick } from './testing';
+import { FakeSession, fakeQuery, tick } from './testing';
 
 const texts = (manager: AgentManager, project: string) =>
   manager.get(project)!.activity.map((entry) => entry.text);
@@ -1776,3 +1776,89 @@ describe('AgentManager, Phase 5 test engineer: finished events on stops', () => 
     ]);
   });
 });
+
+// --- Final security review: billing checks before anything is sent ----------
+
+describe('AgentManager, final review: the login is checked first', () => {
+  const quiet = { globalMode: 'manual' as const, projectModes: {} };
+
+  it('never starts an agent whose settings could bill a paid backend', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      ...quiet,
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => 'settings.json sets ANTHROPIC_BASE_URL in "env"',
+    });
+    expect(() => manager.start('billing', '/dev/billing', 'task')).toThrow(
+      'ANTHROPIC_BASE_URL',
+    );
+    expect(sessions).toHaveLength(0);
+    expect(manager.get('billing')).toMatchObject({ status: 'error' });
+  });
+
+  it('sends nothing until the login is confirmed, then the task first', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      ...quiet,
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    let confirm!: (info: never) => void;
+    const pending = new Promise<never>((resolve) => (confirm = resolve));
+    const original = FakeSessionAccount.replace(pending);
+    try {
+      manager.start('billing', '/dev/billing', 'the task');
+      manager.send('billing', 'a follow-up');
+      await tick();
+      expect(sessions[0].prompt).toEqual([]);
+      confirm({ subscriptionType: 'Claude Max' } as never);
+      await tick();
+      expect(
+        sessions[0].prompt.map(
+          (m) => (m.message as { content: string }).content,
+        ),
+      ).toEqual(['the task', 'a follow-up']);
+    } finally {
+      FakeSessionAccount.restore(original);
+    }
+  });
+
+  it('stops an agent whose login is not the Max plan, unsent', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      ...quiet,
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    const finished: string[] = [];
+    manager.on('finished', (_p: string, outcome: string) =>
+      finished.push(outcome),
+    );
+    const original = FakeSessionAccount.replace(
+      Promise.resolve({ apiProvider: 'vertex' } as never),
+    );
+    try {
+      manager.start('billing', '/dev/billing', 'the task');
+      await tick();
+      await tick();
+    } finally {
+      FakeSessionAccount.restore(original);
+    }
+    expect(sessions[0].prompt).toEqual([]);
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('billing')!.error).toContain('vertex');
+    expect(finished).toEqual(['error']);
+  });
+});
+
+// Swap what every new fake session's accountInfo() returns, for one test.
+const FakeSessionAccount = {
+  replace(result: Promise<never>) {
+    const original = FakeSession.prototype.accountInfo;
+    FakeSession.prototype.accountInfo = () => result;
+    return original;
+  },
+  restore(original: FakeSession['accountInfo']) {
+    FakeSession.prototype.accountInfo = original;
+  },
+};

@@ -11,7 +11,14 @@ import type {
   SDKMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from './agentManager';
-import { MessageQueue, cleanEnv, userMessage } from './sdk';
+import {
+  MessageQueue,
+  checkAccount,
+  cleanEnv,
+  paidSettings,
+  settingsFiles,
+  userMessage,
+} from './sdk';
 import { SentenceSplitter } from './sentences';
 import { TOOL_NAMES, TOOL_SERVER } from './tools';
 
@@ -32,6 +39,9 @@ Your replies will be spoken aloud, so keep each one to one to three short senten
 export class Orchestrator extends EventEmitter {
   private queue?: MessageQueue;
   private session?: ReturnType<QueryFn>;
+  // The session's login check: why it may not be used, or undefined. No
+  // message is sent before it is done.
+  private ready: Promise<string | undefined> = Promise.resolve(undefined);
   private busy = false;
   private splitter = new SentenceSplitter();
   // Set for good once the session turns out to use an API key.
@@ -50,6 +60,9 @@ export class Orchestrator extends EventEmitter {
     private queryFn: QueryFn,
     private toolServer: McpSdkServerConfigWithInstance,
     private model: string,
+    // It loads no settings files, but managed settings still apply.
+    private billing: () => string | undefined = () =>
+      paidSettings(settingsFiles()),
   ) {
     super();
   }
@@ -72,7 +85,10 @@ export class Orchestrator extends EventEmitter {
       this.emit('failure', `The orchestrator could not start: ${message(err)}`);
       return;
     }
-    this.queue!.push(userMessage(text, true));
+    const queue = this.queue!;
+    void this.ready.then((reason) => {
+      if (!reason) queue.push(userMessage(text, true));
+    });
     this.setBusy(true);
   }
 
@@ -110,6 +126,8 @@ export class Orchestrator extends EventEmitter {
   }
 
   private startSession(): void {
+    const risk = this.billing();
+    if (risk) throw new Error(risk);
     const queue = new MessageQueue();
     const session = this.queryFn({
       prompt: queue,
@@ -130,6 +148,19 @@ export class Orchestrator extends EventEmitter {
     });
     this.queue = queue;
     this.session = session;
+    // Confirm the login before anything is sent: a session that would bill
+    // something other than the Max plan is closed unused.
+    this.ready = checkAccount(session).then((reason) => {
+      if (reason && this.session === session) {
+        this.emit('failure', reason);
+        this.queue?.close();
+        session.close();
+        this.queue = undefined;
+        this.session = undefined;
+        this.setBusy(false);
+      }
+      return reason;
+    });
     // Flags about the old session's turn mean nothing to a new session.
     this.interrupted = false;
     this.apiErrorReported = false;

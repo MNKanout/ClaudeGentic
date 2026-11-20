@@ -53,6 +53,17 @@ export class FakeSession implements AsyncIterable<SDKMessage> {
     if (this.modeFailure) throw this.modeFailure;
   }
 
+  // What accountInfo() reports: a Max login unless a test changes it.
+  account: Record<string, unknown> = {
+    subscriptionType: 'Claude Max',
+    apiProvider: 'firstParty',
+  };
+  async accountInfo(): Promise<never> {
+    // Answers a moment later, like Claude Code: a test may set it first.
+    await Promise.resolve();
+    return this.account as never;
+  }
+
   close(): void {
     this.closed = true;
     this.waiting?.({ value: undefined, done: true });

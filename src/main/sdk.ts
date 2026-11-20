@@ -1,5 +1,11 @@
 // Shared helpers for running Claude Agent SDK sessions from the main process.
-import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  AccountInfo,
+  SDKUserMessage,
+} from '@anthropic-ai/claude-agent-sdk';
 
 export type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
 
@@ -72,4 +78,112 @@ export class MessageQueue implements AsyncIterable<SDKUserMessage> {
       },
     };
   }
+}
+
+// --- Billing: only the Claude Max login, never a paid backend -----------------
+//
+// cleanEnv keeps API keys out of the environment, but Claude Code's own
+// settings files can still pick a paid backend: an apiKeyHelper, cloud
+// credential helpers, or an "env" block (applied inside Claude Code, after
+// cleanEnv) that selects Bedrock, Vertex, a gateway or an API key. A session
+// whose settings do that is never started, and every session's login is
+// checked (accountInfo) before its first message is sent.
+
+export const MANAGED_SETTINGS =
+  '/Library/Application Support/ClaudeCode/managed-settings.json';
+
+// Settings keys that make Claude Code use credentials other than the login.
+const PAID_KEYS = [
+  'apiKeyHelper',
+  'awsAuthRefresh',
+  'awsCredentialExport',
+  'gcpAuthRefresh',
+];
+// "env" entries that select another backend, endpoint or key.
+const PAID_ENV = /^(ANTHROPIC_|CLAUDE_CODE_USE_|AWS_BEARER_TOKEN_BEDROCK$)/;
+
+// The settings files Claude Code reads for a session in `cwd` (or only the
+// managed one, for a session that loads no settings files).
+export function settingsFiles(cwd?: string, home = os.homedir()): string[] {
+  return [
+    MANAGED_SETTINGS,
+    ...(cwd
+      ? [
+          path.join(home, '.claude', 'settings.json'),
+          path.join(cwd, '.claude', 'settings.json'),
+          path.join(cwd, '.claude', 'settings.local.json'),
+        ]
+      : []),
+  ];
+}
+
+// Why these settings could bill something other than the Max plan, or
+// undefined if they can't. Only key names are reported, never values.
+export function paidSettings(
+  files: string[],
+  read: (file: string) => string = (file) => readFileSync(file, 'utf8'),
+): string | undefined {
+  for (const file of files) {
+    let text: string;
+    try {
+      text = read(file);
+    } catch {
+      continue; // no such file
+    }
+    const json = text.replace(/^\uFEFF/, '');
+    if (!json.trim()) continue;
+    let settings: unknown;
+    try {
+      settings = JSON.parse(json);
+    } catch {
+      return `${file} could not be read: it is not valid JSON, so the app can't check that it keeps Claude on your Max plan. Fix or remove it.`;
+    }
+    if (!settings || typeof settings !== 'object') continue;
+    const record = settings as Record<string, unknown>;
+    const key = PAID_KEYS.find((k) => record[k] !== undefined);
+    if (key)
+      return `${file} sets "${key}", which would make Claude use other credentials than your Max plan. Remove it to use this app.`;
+    const env = record.env;
+    if (env && typeof env === 'object') {
+      const name = Object.keys(env).find((k) => PAID_ENV.test(k));
+      if (name)
+        return `${file} sets ${name} in "env", which could make Claude bill something other than your Max plan. Remove it to use this app.`;
+    }
+  }
+  return undefined;
+}
+
+const ACCOUNT_TIMEOUT_MS = 30_000;
+
+// Ask the session which login it will use, before anything is sent: only
+// Anthropic's own service on a Claude plan, with no API key. Returns why not,
+// or undefined if it is fine.
+export async function checkAccount(
+  session: { accountInfo(): Promise<AccountInfo> },
+  timeoutMs = ACCOUNT_TIMEOUT_MS,
+): Promise<string | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let info: AccountInfo;
+  try {
+    info = await Promise.race([
+      session.accountInfo(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Claude Code did not answer')),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } catch (err) {
+    return `Stopped: could not confirm the Claude login (${err instanceof Error ? err.message : String(err)}).`;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (info.apiProvider && info.apiProvider !== 'firstParty')
+    return `Stopped: Claude is set up to use ${info.apiProvider}, which bills outside your Max plan.`;
+  if (info.apiKeySource && info.apiKeySource !== 'none')
+    return `Stopped: Claude would use an API key (${info.apiKeySource}), which bills the paid API.`;
+  if (!info.subscriptionType)
+    return 'Stopped: Claude Code is not signed in with a Claude plan. Sign in again in a terminal with: claude auth login';
+  return undefined;
 }

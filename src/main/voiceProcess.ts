@@ -250,6 +250,10 @@ export class VoiceProcess extends EventEmitter {
       this.readyAt = (this.opts.now ?? Date.now)();
       this.setState({ status: 'ready', port: message.port });
     } else if (message.event === 'error') {
+      // Its last lines can arrive after the exit: a problem it reported is
+      // never retried, even if a restart was already waiting.
+      clearTimeout(this.restartTimer);
+      this.restartTimer = undefined;
       this.setState({ status: 'error', text });
     }
   }

@@ -1036,3 +1036,132 @@ describe('Commands, Phase 5: prompts reported spoken', () => {
     expect(waiting(manager.get('billing'))).toBe(1);
   });
 });
+
+// --- Test engineer, Phase 5: the spoken report in more orders -----------------
+
+describe('Commands, Phase 5 test engineer: binding on the report', () => {
+  const lastId = (speech: { options: (SayOptions | undefined)[] }) =>
+    speech.options.findLast((o) => o?.id)!.id!;
+
+  // Like a request that could not be spoken (round 1 review): a newer
+  // request makes a bare yes ambiguous even while the voice process still
+  // holds its prompt, so the user's "yes" to the one they heard is met with
+  // "Which agent?" (the safe side) and nothing is approved.
+  it('a prompt held during the answer makes a bare yes ambiguous (the safe side)', () => {
+    const { commands, manager, speech, ask } = setup();
+    void ask('billing'); // spoken at once (epoch 10)
+    speech.ack = false;
+    speech.epoch = 11; // the user is now saying "yes" to it
+    void ask('web', 'git push'); // held until that turn ends
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    expect(waiting(manager.get('billing'))).toBe(1);
+    expect(waiting(manager.get('web'))).toBe(1);
+  });
+
+  it('PLAY_MS counts from the report, not from the send', () => {
+    const { commands, manager, speech, ask, later } = setup();
+    speech.ack = false;
+    void ask('billing'); // sent, held for a long turn
+    later(10_000);
+    commands.spoken(lastId(speech), 10);
+    later(500); // the user starts again before it can have played
+    commands.userSpeaking(11, false);
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+    expect(speech.said.at(-1)).toContain('Answer yes or no for billing');
+  });
+
+  it('a prompt reported long enough before the next turn counts as heard', async () => {
+    const { commands, speech, ask, later } = setup();
+    speech.ack = false;
+    const decision = ask('billing');
+    later(10_000);
+    commands.spoken(lastId(speech), 10);
+    later(2_000);
+    commands.userSpeaking(11, false);
+    commands.handle('allow billing', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('takes the turn count from the report, not from speech.epoch()', async () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    const decision = ask('billing'); // speech.epoch() is 10 here
+    commands.spoken(lastId(speech), 12); // played after turn 12 ended
+    commands.handle('allow billing', { epoch: 12, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1); // turn 12 never heard it
+    commands.handle('allow billing', { epoch: 13, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('an overlap refusal re-asks, and a bare yes after its report answers', async () => {
+    const { commands, speech, ask } = setup();
+    const decision = ask('billing');
+    speech.ack = false;
+    commands.handle('allow billing', { epoch: 11, overlap: true });
+    expect(speech.said.slice(-2)).toEqual([
+      LINES.overlap,
+      expect.stringContaining('Answer yes or no for billing'),
+    ]);
+    commands.spoken(lastId(speech), 11);
+    commands.handle('yes', { epoch: 12, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('an announcement between the send and the report keeps the binding', async () => {
+    const { commands, speech, ask } = setup();
+    speech.ack = false;
+    const decision = ask('billing');
+    commands.notify('web is done.');
+    commands.spoken(lastId(speech), 10);
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('allow');
+  });
+
+  it('a repeated report does not bind again after something else was said', () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    void ask('billing');
+    const id = lastId(speech);
+    commands.spoken(id, 10);
+    commands.spokeOther('Okay.');
+    commands.spoken(id, 10); // a duplicate
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a named no works before the prompt is reported spoken', async () => {
+    const { commands, speech, ask } = setup();
+    speech.ack = false;
+    const decision = ask('billing');
+    commands.handle('deny billing', { epoch: 11, overlap: false });
+    expect((await decision)?.behavior).toBe('deny');
+  });
+
+  it('a reply from main counts as said after the prompt: no bare yes', () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    void ask('billing');
+    // The turn the prompt waited out was a mode command: its confirmation
+    // is spoken after the prompt.
+    commands.handle('set web to manual', { epoch: 10, overlap: false });
+    commands.spoken(lastId(speech), 10);
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
+  it('a prompt the voice process refused leaves nothing waiting for a report', () => {
+    const { commands, manager, speech, ask } = setup();
+    speech.ack = false;
+    speech.connected = false;
+    void ask('billing');
+    speech.connected = true;
+    // A report for that request (a stale one, say) is ignored.
+    const id = manager.get('billing')!.approvals[0].id;
+    commands.spoken(id, 10);
+    commands.handle('yes', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+});

@@ -709,3 +709,79 @@ describe("VoiceBridge, round 3: main's wiring (voiceLost on a lost channel)", ()
     expect(left()).toEqual(['rm -rf build']);
   });
 });
+
+// --- Test engineer, Phase 5: the 'spoken' report and say options -------------
+
+describe('VoiceBridge, Phase 5 test engineer: spoken reports', () => {
+  it('parses a spoken report with a valid id and epoch only', () => {
+    expect(parseIncoming('{"type":"spoken","id":"req-1","epoch":7}')).toEqual({
+      type: 'spoken',
+      id: 'req-1',
+      epoch: 7,
+    });
+    expect(
+      parseIncoming(
+        JSON.stringify({ type: 'spoken', id: 'x'.repeat(64), epoch: 1 }),
+      ),
+    ).toEqual({ type: 'spoken', id: 'x'.repeat(64), epoch: 1 });
+    for (const bad of [
+      { type: 'spoken', epoch: 1 },
+      { type: 'spoken', id: '', epoch: 1 },
+      { type: 'spoken', id: 5, epoch: 1 },
+      { type: 'spoken', id: null, epoch: 1 },
+      { type: 'spoken', id: 'x'.repeat(65), epoch: 1 },
+      { type: 'spoken', id: 'req-1' },
+      { type: 'spoken', id: 'req-1', epoch: true },
+      { type: 'spoken', id: 'req-1', epoch: '1' },
+      { type: 'spoken', id: 'req-1', epoch: 1.5 },
+    ])
+      expect(parseIncoming(JSON.stringify(bad))).toBeUndefined();
+  });
+
+  it('emits spoken with its id and epoch, and follows its epoch', () => {
+    const bridge = makeBridge();
+    const seen: unknown[] = [];
+    bridge.on('spoken', (id, epoch) => seen.push([id, epoch]));
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 4, session: true });
+    socket.receive({ type: 'spoken', id: 'req-1', epoch: 6 });
+    socket.receive({ type: 'spoken', id: '', epoch: 9 }); // ignored
+    expect(seen).toEqual([['req-1', 6]]);
+    expect(bridge.latestEpoch).toBe(6);
+  });
+
+  it('sends prompt, announce and id only when set, and cuts the id', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 1, session: true });
+    const options: SayOptions[] = [
+      { announce: true },
+      { prompt: true, id: 'req-1' },
+      { prompt: false, announce: false, id: '' },
+      { id: 'y'.repeat(80) },
+    ];
+    for (const o of options) bridge.say('Hi.', 1, o);
+    expect(socket.sent.map((s) => JSON.parse(s))).toEqual([
+      { type: 'say', text: 'Hi.', epoch: 1, announce: true },
+      { type: 'say', text: 'Hi.', epoch: 1, prompt: true, id: 'req-1' },
+      { type: 'say', text: 'Hi.', epoch: 1 },
+      { type: 'say', text: 'Hi.', epoch: 1, id: 'y'.repeat(64) },
+    ]);
+  });
+
+  it('with no session attached a prompt is still sent but reported unspoken', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 1, session: false });
+    expect(bridge.say('Hi.', 1, { prompt: true, id: 'a' })).toBe(false);
+    expect(socket.sent).toHaveLength(1);
+    socket.receive({ type: 'session', epoch: 1, up: true });
+    expect(bridge.say('Hi.', 1, { prompt: true, id: 'b' })).toBe(true);
+  });
+});

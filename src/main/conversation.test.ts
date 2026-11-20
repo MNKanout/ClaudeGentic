@@ -696,3 +696,111 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     expect(orchestrator.interrupts).toBe(1);
   });
 });
+
+// --- Test engineer, Phase 5: the typed path to a targeted agent ---------------
+
+describe('Conversation, Phase 5 test engineer: typing to a targeted agent', () => {
+  function typedTo(running: boolean, echo = false) {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    bridge.latestEpoch = 7;
+    const sent: string[] = [];
+    const other: string[] = [];
+    const transcript: [string, string][] = [];
+    const conversation = new Conversation(
+      orchestrator,
+      bridge,
+      (s, t) => transcript.push([s, t]),
+      {
+        handle: () => false,
+        spokeOther: (text?: string) => void other.push(text ?? ''),
+        isEcho: () => echo,
+      },
+      {
+        current: () => 'billing',
+        send: (_p, text) => (running ? (sent.push(text), true) : false),
+      },
+    );
+    return { conversation, orchestrator, bridge, sent, other, transcript };
+  }
+
+  it('says the agent has stopped, at the latest epoch', () => {
+    const { conversation, orchestrator, bridge, sent } = typedTo(false);
+    conversation.typed('add a test');
+    expect(sent).toEqual([]);
+    expect(orchestrator.sent).toEqual([]);
+    expect(bridge.said).toEqual([[LINES.notRunning('billing'), 7]]);
+  });
+
+  it('typing has no echo check: what the user typed is theirs', () => {
+    const { conversation, sent, bridge } = typedTo(true, true);
+    conversation.typed('billing is done');
+    expect(sent).toEqual(['billing is done']);
+    expect(bridge.said).toEqual([[LINES.sentTo('billing'), 7]]);
+  });
+
+  it('the confirmation counts as something else said (no bare yes after it)', () => {
+    const { conversation, other, transcript } = typedTo(true);
+    conversation.typed('run the tests');
+    expect(other).toEqual([LINES.sentTo('billing')]);
+    expect(transcript).toEqual([
+      ['you', 'run the tests'],
+      ['system', LINES.sentTo('billing')],
+    ]);
+  });
+});
+
+// The "Sent to <project>" line for an answer-like project name ends in an
+// answer (permissions.test.ts, Phase 5 test engineer). Its echo, heard as a
+// turn of its own without the overlap flag, must still approve nothing.
+describe("Conversation, Phase 5 test engineer: the target line's own echo", () => {
+  function wired(target: string) {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    bridge.latestEpoch = 10;
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    const commands: Commands = new Commands(
+      manager,
+      {
+        say: (text, options) => {
+          bridge.say(text, bridge.latestEpoch);
+          if (options?.id) commands.spoken(options.id, bridge.latestEpoch);
+          return true;
+        },
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    new Conversation(orchestrator, bridge, () => {}, commands, {
+      current: () => target,
+      send: () => true,
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = () =>
+      sessions[0].options.canUseTool!('Bash', { command: 'npm install' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    const speak = (text: string) => {
+      bridge.latestEpoch++;
+      bridge.emit('transcript', text, bridge.latestEpoch, false);
+    };
+    return { bridge, manager, ask, speak };
+  }
+
+  it.each([
+    ['allow-billing', 'allow billing'],
+    ['allow', 'allow'],
+  ])('targeting %s, the echo "%s" approves nothing', (target, echo) => {
+    const { bridge, manager, ask, speak } = wired(target);
+    void ask(); // billing's prompt, heard
+    speak('run the tests'); // to the target: "Sent to …"
+    expect(bridge.said.at(-1)![0]).toBe(LINES.sentTo(target));
+    speak(echo); // its tail coming back, unflagged
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+});

@@ -1700,3 +1700,79 @@ describe('AgentManager, Phase 5: finished events', () => {
     expect(relayed).not.toHaveProperty('origin');
   });
 });
+
+// --- Test engineer, Phase 5: every stop is announced once --------------------
+
+describe('AgentManager, Phase 5 test engineer: finished events on stops', () => {
+  function watched(globalMode: 'manual' | 'auto' = 'manual') {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode,
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const finished: [string, string][] = [];
+    manager.on('finished', (project: string, outcome: string) =>
+      finished.push([project, outcome]),
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    return { manager, sessions, finished };
+  }
+
+  it('a session reporting a looser mode is announced once as an error', async () => {
+    const { sessions, finished } = watched();
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      permissionMode: 'bypassPermissions',
+    });
+    await tick();
+    sessions[0].fail(new Error('closed')); // the iterator ends badly after it
+    await tick();
+    await tick();
+    expect(finished).toEqual([['billing', 'error']]);
+  });
+
+  it('a looser mode reported later (status) is announced once too', async () => {
+    const { sessions, finished } = watched();
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'status',
+      status: null,
+      permissionMode: 'acceptEdits',
+    });
+    await tick();
+    await tick();
+    expect(finished).toEqual([['billing', 'error']]);
+  });
+
+  it('an agent it could not tighten is announced once as an error', async () => {
+    const { manager, sessions, finished } = watched('auto');
+    sessions[0].modeFailure = new Error('closed');
+    manager.setAgentMode('billing', 'manual', 'voice');
+    await tick();
+    await tick();
+    expect(finished).toEqual([['billing', 'error']]);
+  });
+
+  it('a session that dies while idle after a done turn is announced as an error', async () => {
+    const { sessions, finished } = watched();
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'ok',
+    });
+    await tick();
+    sessions[0].fail(new Error('process exited'));
+    await tick();
+    await tick();
+    expect(finished).toEqual([
+      ['billing', 'done'],
+      ['billing', 'error'],
+    ]);
+  });
+});

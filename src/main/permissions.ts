@@ -322,6 +322,15 @@ export const LINES = {
   // The global mode: what agents without a mode of their own get.
   globalSet: (mode: Mode) =>
     `Done. The global mode is now ${MODE_LABEL[mode]}.`,
+  // Announcements: the project name only, never anything an agent wrote.
+  finished: (project: string) => `${spokenName(project)} is done.`,
+  failed: (project: string) => `${spokenName(project)} stopped with an error.`,
+  // Talking to one agent (its card was clicked).
+  // The name first: a project named like an answer ("deny-billing") must
+  // not end the line in one.
+  sentTo: (project: string) => `${spokenName(project)} has your message.`,
+  notRunning: (project: string) =>
+    `${spokenName(project)} has stopped. Clear the target to talk to the orchestrator.`,
 };
 
 // --- Spoken answers and mode commands ---------------------------------------

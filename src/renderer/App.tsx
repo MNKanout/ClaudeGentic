@@ -107,13 +107,34 @@ export function App() {
             </select>
           </label>
         </header>
+        {state.target && (
+          <p className="target-bar" data-testid="target-bar">
+            Talking to <strong>{state.target}</strong>. What you say or type
+            goes to this agent.
+            <button
+              type="button"
+              onClick={() => window.api.setTarget(undefined)}
+              aria-label="Stop talking to this agent"
+              data-testid="clear-target"
+            >
+              ×
+            </button>
+          </p>
+        )}
         {state.configError && (
           <p className="error" data-testid="config-error">
             Config: {state.configError}
           </p>
         )}
         {state.voice.status === 'error' && state.voice.text && (
-          <p className="error">{state.voice.text}</p>
+          <p className="error" data-testid="voice-error">
+            {state.voice.text}
+          </p>
+        )}
+        {state.voice.status === 'starting' && state.voice.text && (
+          <p className="muted" data-testid="voice-starting">
+            {state.voice.text}
+          </p>
         )}
         {state.voice.status === 'ready' &&
           mic.status === 'error' &&
@@ -125,7 +146,11 @@ export function App() {
         ) : (
           <div className="grid">
             {state.agents.map((agent) => (
-              <AgentCard key={agent.project} agent={agent} />
+              <AgentCard
+                key={agent.project}
+                agent={agent}
+                targeted={state.target === agent.project}
+              />
             ))}
           </div>
         )}
@@ -133,6 +158,7 @@ export function App() {
       <Transcript
         entries={state.transcript}
         busy={state.orchestratorBusy}
+        target={state.target}
         onSend={(text) => window.api.send(text)}
       />
     </div>

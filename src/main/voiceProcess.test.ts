@@ -32,13 +32,15 @@ function fakeSpawn() {
   return { spawnFn, children, calls };
 }
 
-function makeProcess() {
+// No restarts unless a test asks for them: most tests look at one process.
+function makeProcess(restartDelaysMs: number[] = []) {
   const fake = fakeSpawn();
   const voice = new VoiceProcess({
     voiceDir: '/app/voice',
     allowedOrigin: 'http://localhost:5173',
     spawnFn: fake.spawnFn,
     locateUv: () => '/bin/uv',
+    restartDelaysMs,
   });
   voice.start();
   return { voice, ...fake, child: fake.children[0] };
@@ -515,3 +517,328 @@ wait
     });
   },
 );
+
+// --- Phase 5: restarts after a crash -------------------------------------------
+
+describe('VoiceProcess, Phase 5: restarts', () => {
+  // A crash now signals the child's process group too: the fake pids are
+  // made up, so the real process.kill must never run here.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function restarting(now = { t: 0 }) {
+    const fake = fakeSpawn();
+    const voice = new VoiceProcess({
+      voiceDir: '/app/voice',
+      allowedOrigin: 'null',
+      spawnFn: fake.spawnFn,
+      locateUv: () => '/bin/uv',
+      restartDelaysMs: [1000, 2000, 4000],
+      stableMs: 60_000,
+      now: () => now.t,
+    });
+    voice.start();
+    return { voice, now, ...fake };
+  }
+
+  it('starts it again after a crash, a few times, then shows the error', () => {
+    const { voice, children } = restarting();
+    children[0].emit('exit', null, 'SIGKILL');
+    expect(voice.state).toEqual({
+      status: 'starting',
+      text: 'The voice process stopped unexpectedly (SIGKILL). Restarting (1 of 3)…',
+    });
+    vi.advanceTimersByTime(999);
+    expect(children).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(children).toHaveLength(2);
+    children[1].emit('exit', 1, null);
+    vi.advanceTimersByTime(2000);
+    children[2].emit('exit', 1, null);
+    vi.advanceTimersByTime(4000);
+    expect(children).toHaveLength(4);
+    children[3].emit('exit', 1, null);
+    vi.advanceTimersByTime(60_000);
+    expect(children).toHaveLength(4);
+    expect(voice.state.status).toBe('error');
+    expect(voice.state.text).toContain('keeps stopping (exit code 1)');
+  });
+
+  it('never restarts after an error it reported itself', async () => {
+    const { voice, children } = restarting();
+    children[0].stdout.write(
+      'VO {"event":"error","text":"The speech models are missing"}\n',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    children[0].emit('exit', 1, null);
+    vi.advanceTimersByTime(10_000);
+    expect(children).toHaveLength(1);
+    expect(voice.state).toEqual({
+      status: 'error',
+      text: 'The speech models are missing',
+    });
+  });
+
+  it('counts crashes from zero again once it worked for a while', async () => {
+    const { voice, children, now } = restarting();
+    for (let i = 0; i < 5; i++) {
+      const child = children.at(-1)!;
+      child.stdout.write('VO {"event":"ready","port":5000}\n');
+      await vi.advanceTimersByTimeAsync(0);
+      now.t += 61_000; // a minute of working
+      child.emit('exit', null, 'SIGSEGV');
+      expect(voice.state.text).toContain('Restarting (1 of 3)');
+      vi.advanceTimersByTime(1000);
+    }
+    expect(children).toHaveLength(6);
+  });
+
+  it('a crash soon after it was ready still counts', async () => {
+    const { voice, children, now } = restarting();
+    children[0].stdout.write('VO {"event":"ready","port":5000}\n');
+    await vi.advanceTimersByTimeAsync(0);
+    now.t += 5_000;
+    children[0].emit('exit', 1, null);
+    vi.advanceTimersByTime(1000);
+    children[1].stdout.write('VO {"event":"ready","port":5001}\n');
+    await vi.advanceTimersByTimeAsync(0);
+    now.t += 5_000;
+    children[1].emit('exit', 1, null);
+    expect(voice.state.text).toContain('Restarting (2 of 3)');
+  });
+
+  it('stop() during the wait cancels the restart, so nothing is left running', async () => {
+    const { voice, children } = restarting();
+    children[0].emit('exit', 1, null);
+    await voice.stop();
+    vi.advanceTimersByTime(10_000);
+    expect(children).toHaveLength(1);
+    expect(voice.running).toBe(false);
+    expect(voice.state.status).toBe('stopped');
+  });
+
+  it('a stop is never mistaken for a crash', async () => {
+    const { voice, children } = restarting();
+    const stopped = voice.stop();
+    children[0].emit('exit', null, 'SIGTERM');
+    await stopped;
+    vi.advanceTimersByTime(10_000);
+    expect(children).toHaveLength(1);
+    expect(voice.state.status).toBe('stopped');
+  });
+
+  it('a missing uv is shown at once, never retried', () => {
+    const fake = fakeSpawn();
+    const voice = new VoiceProcess({
+      voiceDir: '/app/voice',
+      allowedOrigin: 'null',
+      spawnFn: fake.spawnFn,
+      locateUv: () => undefined,
+    });
+    voice.start();
+    vi.advanceTimersByTime(10_000);
+    expect(fake.children).toHaveLength(0);
+    expect(voice.state.status).toBe('error');
+  });
+
+  it('a restarted process gets the same secret (the window keeps it)', () => {
+    const { voice, children, calls } = restarting();
+    children[0].emit('exit', 1, null);
+    vi.advanceTimersByTime(1000);
+    expect(calls[1].options.env.VO_SECRET).toBe(voice.secret);
+    expect(calls[0].options.env.VO_SECRET).toBe(voice.secret);
+  });
+});
+
+// --- Test engineer, Phase 5: restarts, more orders -----------------------------
+
+describe('VoiceProcess, Phase 5 test engineer: restarts', () => {
+  // A crash now signals the child's process group too: the fake pids are
+  // made up, so the real process.kill must never run here.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function restarting(locateUv: () => string | undefined = () => '/bin/uv') {
+    const fake = fakeSpawn();
+    const voice = new VoiceProcess({
+      voiceDir: '/app/voice',
+      allowedOrigin: 'null',
+      spawnFn: fake.spawnFn,
+      locateUv,
+      restartDelaysMs: [1000, 2000, 4000],
+    });
+    voice.start();
+    return { voice, ...fake };
+  }
+
+  // Hardening (not seen with real processes: 0 of 600 runs). Node documents
+  // that stdout may still be open at 'exit', so a problem the process
+  // reported ("models are missing") could be read after the crash had
+  // scheduled a restart, which would then run anyway and hide the message
+  // behind "keeps stopping". The report now cancels a waiting restart.
+  it('an error reported just after the exit cancels the restart', async () => {
+    const { voice, children } = restarting();
+    children[0].emit('exit', 1, null);
+    expect(voice.state.status).toBe('starting'); // a restart is waiting
+    children[0].stdout.write(
+      'VO {"event":"error","text":"The speech models are missing"}\n',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(children).toHaveLength(1);
+    expect(voice.state).toEqual({
+      status: 'error',
+      text: 'The speech models are missing',
+    });
+  });
+
+  it('uv gone by the restart: shows that, and spawns nothing more', () => {
+    let found = true;
+    const { voice, children } = restarting(() =>
+      found ? '/bin/uv' : undefined,
+    );
+    found = false;
+    children[0].emit('exit', 1, null);
+    vi.advanceTimersByTime(10_000);
+    expect(children).toHaveLength(1);
+    expect(voice.state.status).toBe('error');
+    expect(voice.state.text).toContain('uv was not found');
+  });
+
+  it('a restarted process that cannot spawn is not retried, and stop() resolves', async () => {
+    const { voice, children } = restarting();
+    children[0].emit('exit', 1, null);
+    vi.advanceTimersByTime(1000);
+    expect(children).toHaveLength(2);
+    children[1].pid = undefined;
+    children[1].emit('error', new Error('spawn EACCES'));
+    vi.advanceTimersByTime(10_000);
+    expect(children).toHaveLength(2);
+    expect(voice.state.status).toBe('error');
+    expect(voice.running).toBe(false);
+    await voice.stop();
+  });
+
+  it('start() while a restart waits spawns one process, not two', () => {
+    const { voice, children } = restarting();
+    children[0].emit('exit', 1, null);
+    voice.start();
+    vi.advanceTimersByTime(10_000);
+    expect(children).toHaveLength(2);
+  });
+
+  it('a stop during the restart wait does not leave the next start stopping', () => {
+    const { voice, children } = restarting();
+    children[0].emit('exit', 1, null);
+    void voice.stop();
+    voice.start(); // started again later
+    children[1].emit('exit', 1, null); // crashes: a crash, not a stop
+    expect(voice.state.status).toBe('starting');
+    expect(voice.state.text).toContain('Restarting (');
+  });
+});
+
+// uv dying on its own while its Python lives on: the stand-in for uv starts
+// a child that, like bot.py, exits once stdin closes, then exits itself.
+// Node closes a child's stdin when it exits, so the one left behind sees the
+// app's stdin close and exits as well: a restart never runs next to it.
+describe.skipIf(process.platform === 'win32')(
+  'VoiceProcess, Phase 5 test engineer: real processes',
+  () => {
+    // An asynchronous command reads /dev/null unless told otherwise, so the
+    // child reads the app's stdin through fd 3.
+    const FAKE_UV = `#!/bin/sh
+exec 3<&0
+cat <&3 >/dev/null &
+echo "VO {\\"event\\":\\"status\\",\\"text\\":\\"$!\\"}"
+sleep 0.3
+exit 1
+`;
+    const realSetTimeout = globalThis.setTimeout;
+    const sleep = (ms: number) =>
+      new Promise((resolve) => realSetTimeout(resolve, ms));
+    function alive(pid: number): boolean {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    it('a Python left behind by a uv that died exits too (no orphan)', async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'vo-fake-uv-'));
+      const uv = path.join(dir, 'uv');
+      writeFileSync(uv, FAKE_UV);
+      chmodSync(uv, 0o755);
+      let orphan: number | undefined;
+      try {
+        const voice = new VoiceProcess({
+          voiceDir: dir,
+          allowedOrigin: 'null',
+          locateUv: () => uv,
+          restartDelaysMs: [],
+        });
+        voice.start();
+        for (
+          let i = 0;
+          i < 100 && voice.state.text?.match(/^\d+$/) == null;
+          i++
+        )
+          await sleep(20);
+        orphan = Number(voice.state.text);
+        expect(orphan).toBeGreaterThan(0);
+        expect(alive(orphan)).toBe(true); // reading stdin while uv runs
+        for (let i = 0; i < 100 && voice.running; i++) await sleep(20);
+        expect(voice.running).toBe(false); // uv is gone
+        expect(voice.state.status).toBe('error');
+        for (let i = 0; i < 50 && alive(orphan); i++) await sleep(20);
+        expect(alive(orphan)).toBe(false);
+      } finally {
+        if (orphan && alive(orphan)) process.kill(orphan, 'SIGKILL');
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  },
+);
+
+describe('VoiceProcess, Phase 5 round 1: a crash leaves no Python behind', () => {
+  let processKill: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    processKill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('kills the rest of the process group before starting another', () => {
+    const { voice, children } = makeProcess([1000]);
+    children[0].emit('exit', 1, null);
+    expect(processKill).toHaveBeenCalledWith(-4242, 'SIGKILL');
+    vi.advanceTimersByTime(1000);
+    expect(children).toHaveLength(2);
+    expect(voice.running).toBe(true);
+  });
+
+  it('a stop does not signal the group again once it exited', async () => {
+    const { voice, child } = makeProcess([1000]);
+    const stopped = voice.stop();
+    child.emit('exit', 0, null);
+    await stopped;
+    expect(processKill).not.toHaveBeenCalled();
+  });
+});

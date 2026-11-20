@@ -977,29 +977,6 @@ def test_the_app_starting_after_the_users_segment_ended_does_not_flag_it():
     ) == [False]
 
 
-def test_a_prompt_dropped_as_stale_during_the_turn_flags_it():
-    # Electron sent a prompt for the turn before (epoch 0) just as the user
-    # began a new one: it is never spoken, so this turn can't answer it.
-    control = RecordingControl()
-    processor = bridge(control)
-    processor.overlap_after_secs = 0.05
-    run_with_says(
-        control,
-        processor,
-        [(0.15, "billing wants to run npm. Answer yes or no for billing.", 0, True)],
-        [
-            SleepFrame(sleep=0.1),
-            VADUserStartedSpeakingFrame(),
-            transcript("yes"),
-            SleepFrame(sleep=0.1),
-            VADUserStoppedSpeakingFrame(),
-            SleepFrame(sleep=0.4),
-        ],
-    )
-    sent = [m for m in control.sent if m["type"] == "transcript"]
-    assert sent == [{"type": "transcript", "text": "yes", "epoch": 1, "overlap": True}]
-
-
 def test_a_stale_line_between_turns_flags_nothing():
     control = RecordingControl()
     processor = bridge(control)
@@ -1023,8 +1000,7 @@ def test_a_stale_line_between_turns_flags_nothing():
 
 
 def test_stale_reply_text_dropped_during_a_turn_flags_nothing():
-    # Text from a reply the user cut off arrives late all the time: only a
-    # dropped approval prompt makes the turn suspect.
+    # Text from a reply the user cut off arrives late all the time.
     control = RecordingControl()
     processor = bridge(control)
     processor.overlap_after_secs = 0.05
@@ -1065,84 +1041,6 @@ def test_control_passes_the_prompt_flag():
 # --- Test engineer, round 3 ---------------------------------------------------
 
 
-def test_a_stale_prompt_flags_only_the_turn_it_was_dropped_in():
-    # Turn 1 began just as Electron sent a prompt for epoch 0: turn 1 can't
-    # answer it. Turn 2 began after; nothing stale arrived during it.
-    control = RecordingControl()
-    processor = bridge(control)
-    processor.overlap_after_secs = 0.05
-    run_with_says(
-        control,
-        processor,
-        [(0.15, "billing wants to run npm. Answer yes or no for billing.", 0, True)],
-        [
-            SleepFrame(sleep=0.1),
-            VADUserStartedSpeakingFrame(),
-            transcript("what"),
-            SleepFrame(sleep=0.1),
-            VADUserStoppedSpeakingFrame(),
-            SleepFrame(sleep=0.4),
-            VADUserStartedSpeakingFrame(),
-            transcript("yes"),
-            VADUserStoppedSpeakingFrame(),
-            SleepFrame(sleep=0.4),
-        ],
-    )
-    sent = [(m["text"], m["epoch"], m["overlap"]) for m in control.sent if m["type"] == "transcript"]
-    assert sent == [("what", 1, True), ("yes", 2, False)]
-
-
-def test_a_stale_prompt_after_the_user_paused_still_flags_the_turn():
-    # The user stopped talking but the turn hasn't ended yet (the stop
-    # timeout is still running): still the same turn.
-    control = RecordingControl()
-    processor = bridge(control)
-    processor.overlap_after_secs = 0.05
-    run_with_says(
-        control,
-        processor,
-        [(0.08, "billing wants to run npm. Answer yes or no for billing.", 0, True)],
-        [
-            VADUserStartedSpeakingFrame(),
-            transcript("yes"),
-            VADUserStoppedSpeakingFrame(),
-            SleepFrame(sleep=0.4),
-        ],
-    )
-    sent = [m for m in control.sent if m["type"] == "transcript"]
-    assert sent == [{"type": "transcript", "text": "yes", "epoch": 1, "overlap": True}]
-
-
-def test_a_stale_prompt_in_a_wordless_start_stays_with_that_turn_only():
-    # A cough starts a turn that has no words yet; it stays open, and the
-    # user's next words belong to it (still epoch 1, still flagged: the
-    # prompt was dropped inside it). The turn after that is clean.
-    control = RecordingControl()
-    processor = bridge(control)
-    processor.overlap_after_secs = 0.05
-    run_with_says(
-        control,
-        processor,
-        [(0.05, "billing wants to run npm. Answer yes or no for billing.", 0, True)],
-        [
-            VADUserStartedSpeakingFrame(),  # a cough: no words
-            SleepFrame(sleep=0.1),
-            VADUserStoppedSpeakingFrame(),
-            SleepFrame(sleep=0.4),
-            VADUserStartedSpeakingFrame(),
-            transcript("yes"),
-            VADUserStoppedSpeakingFrame(),
-            SleepFrame(sleep=0.4),
-            VADUserStartedSpeakingFrame(),
-            transcript("yes"),
-            VADUserStoppedSpeakingFrame(),
-            SleepFrame(sleep=0.4),
-        ],
-    )
-    sent = [(m["text"], m["epoch"], m["overlap"]) for m in control.sent if m["type"] == "transcript"]
-    assert sent == [("yes", 1, True), ("yes", 2, False)]
-
-
 def test_a_current_line_during_a_turn_is_spoken_and_flags_nothing_by_itself():
     # Electron already knew of the turn (epoch 1): the line is current, so
     # it is queued, not dropped. Main counts it as spoken in turn 1, so
@@ -1178,3 +1076,513 @@ def test_electron_hears_when_a_voice_session_starts_and_ends():
     assert control.sessions == [True, False]
     assert control.on_say is None
     assert control.session_up is False
+
+
+# --- Phase 5: prompts and announcements never start while the user talks ---
+
+
+PROMPT = "billing wants to run npm. Answer yes or no for billing."
+
+
+def run_with_messages(control, processor, messages, frames):
+    """Run the bridge on `frames` while Electron's messages arrive through
+    the control channel at the given times: (delay in s, message dict)."""
+
+    async def electron():
+        for delay, message in messages:
+            await asyncio.sleep(delay)
+            await control._dispatch(json.dumps({"type": "say", **message}))
+
+    async def main():
+        task = asyncio.create_task(electron())
+        down, _ = await run_test(processor, frames_to_send=frames, expected_down_frames=None)
+        await task
+        return down
+
+    return asyncio.run(main())
+
+
+def spoken_texts(down):
+    return [f.text for f in down if isinstance(f, TTSSpeakFrame)]
+
+
+def played():
+    """What the output transport reports as one queued line plays."""
+    return [BotStartedSpeakingFrame(), SleepFrame(sleep=0.05), BotStoppedSpeakingFrame(), SleepFrame(sleep=0.05)]
+
+
+def test_a_prompt_while_the_user_is_quiet_is_spoken_at_once_and_acknowledged():
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [(0.05, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "req-1"})],
+        [SleepFrame(sleep=0.2)],
+    )
+    assert spoken_texts(down) == [PROMPT]
+    assert control.sent == [{"type": "spoken", "id": "req-1", "epoch": 0}]
+
+
+def test_a_prompt_sent_during_a_turn_waits_until_the_turn_ends():
+    # Electron sent it with the turn's own epoch (it knew the turn began):
+    # it must not play over the user, and its acknowledgement comes after
+    # the turn's transcript, so main counts it as heard only from then on.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    down = run_with_messages(
+        control,
+        processor,
+        [(0.1, {"text": PROMPT, "epoch": 1, "prompt": True, "id": "req-1"})],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("what is billing doing"),
+            SleepFrame(sleep=0.2),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert spoken_texts(down) == [PROMPT]
+    assert [m["type"] for m in control.sent] == ["user-speaking", "transcript", "spoken"]
+    assert control.sent[1]["overlap"] is False
+    assert control.sent[2] == {"type": "spoken", "id": "req-1", "epoch": 1}
+
+
+def test_a_prompt_tagged_with_the_turn_before_is_held_not_dropped():
+    # Electron sent it for epoch 0 just as the user began turn 1: it is no
+    # reply to a turn, so it plays once turn 1 is over.
+    control = RecordingControl()
+    processor = bridge(control)
+    down = run_with_messages(
+        control,
+        processor,
+        [(0.15, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "req-1"})],
+        [
+            SleepFrame(sleep=0.1),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            SleepFrame(sleep=0.1),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert spoken_texts(down) == [PROMPT]
+    transcripts = [m for m in control.sent if m["type"] == "transcript"]
+    # Nothing was spoken over this turn, so it is not flagged; main refuses
+    # an answer to a prompt it has no acknowledgement for.
+    assert transcripts == [{"type": "transcript", "text": "yes", "epoch": 1, "overlap": False}]
+    assert control.sent[-1] == {"type": "spoken", "id": "req-1", "epoch": 1}
+
+
+def test_an_announcement_waits_for_the_user_too():
+    control = RecordingControl()
+    processor = bridge(control)
+    down = run_with_messages(
+        control,
+        processor,
+        [(0.05, {"text": "vo-sandbox is done.", "epoch": 0, "announce": True})],
+        [
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.15),
+            transcript("start an agent"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert spoken_texts(down) == ["vo-sandbox is done."]
+    # An announcement has no id, so nothing is acknowledged.
+    assert [m["type"] for m in control.sent] == ["user-speaking", "transcript"]
+
+
+def test_held_lines_never_start_while_the_user_is_speaking():
+    # Record what was queued for speech while the user was mid-turn.
+    control = RecordingControl()
+    processor = bridge(control)
+    queued_mid_turn = []
+    original = processor._speak
+
+    async def spy(text, line_id):
+        queued_mid_turn.append(processor._user_busy() or processor._app_busy())
+        await original(text, line_id)
+
+    processor._speak = spy
+    run_with_messages(
+        control,
+        processor,
+        [
+            (0.05, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "a"}),
+            (0.05, {"text": "vo-sandbox is done.", "epoch": 0, "announce": True}),
+        ],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("hello"),
+            SleepFrame(sleep=0.2),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+            *played(),  # the prompt plays; then the announcement may go
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert queued_mid_turn == [False, False]
+
+
+def test_held_lines_play_in_order():
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [
+            (0.05, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "a"}),
+            (0.01, {"text": "vo-sandbox is done.", "epoch": 0, "announce": True}),
+            (0.01, {"text": "web wants to run git. Answer yes or no for web.", "epoch": 0, "prompt": True, "id": "b"}),
+        ],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("hello"),
+            SleepFrame(sleep=0.2),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+            *played(),
+            *played(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert spoken_texts(down) == [
+        PROMPT,
+        "vo-sandbox is done.",
+        "web wants to run git. Answer yes or no for web.",
+    ]
+    assert [m["id"] for m in control.sent if m["type"] == "spoken"] == ["a", "b"]
+
+
+def test_a_wordless_turn_releases_held_lines_at_the_stop_timeout():
+    # A cough starts a turn that never gets words; the stop timeout ends it,
+    # and what was held plays then instead of waiting for the next words.
+    control = RecordingControl()
+    processor = ElectronBridge(
+        control,
+        user_turn_strategies=UserTurnStrategies(
+            start=[VADUserTurnStartStrategy()],
+            stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.1)],
+        ),
+        user_turn_stop_timeout=0.2,
+    )
+    down = run_with_messages(
+        control,
+        processor,
+        [(0.05, {"text": "vo-sandbox is done.", "epoch": 0, "announce": True})],
+        [
+            VADUserStartedSpeakingFrame(),  # a cough: no words
+            SleepFrame(sleep=0.1),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.6),
+        ],
+    )
+    assert spoken_texts(down) == ["vo-sandbox is done."]
+
+
+def test_a_session_that_ends_drops_held_lines_unacknowledged():
+    control = RecordingControl()
+    processor = bridge(control)
+    down = run_with_messages(
+        control,
+        processor,
+        [(0.05, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "a"})],
+        [VADUserStartedSpeakingFrame(), SleepFrame(sleep=0.15)],  # ends mid-turn
+    )
+    assert spoken_texts(down) == []
+    assert not [m for m in control.sent if m["type"] == "spoken"]
+
+
+def test_replies_are_still_dropped_when_stale_and_never_held():
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [(0.15, {"text": "Old reply.", "epoch": 0})],
+        [
+            SleepFrame(sleep=0.1),
+            VADUserStartedSpeakingFrame(),
+            transcript("stop"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert spoken_texts(down) == []
+
+
+def test_control_passes_announce_and_a_valid_id_only():
+    control = Control()
+    got = []
+
+    async def on_say(text, epoch, prompt, **extra):
+        got.append((text, prompt, extra))
+
+    control.on_say = on_say
+
+    async def main():
+        send = control._dispatch
+        await send(json.dumps({"type": "say", "text": "a", "epoch": 1, "announce": True}))
+        await send(json.dumps({"type": "say", "text": "b", "epoch": 1, "prompt": True, "id": "req-1"}))
+        await send(json.dumps({"type": "say", "text": "c", "epoch": 1, "prompt": True, "id": 5}))
+        await send(json.dumps({"type": "say", "text": "d", "epoch": 1, "prompt": True, "id": "x" * 65}))
+        await send(json.dumps({"type": "say", "text": "e", "epoch": 1, "announce": "yes", "id": ""}))
+
+    asyncio.run(main())
+    assert got == [
+        ("a", False, {"announce": True}),
+        ("b", True, {"line_id": "req-1"}),
+        ("c", True, {}),
+        ("d", True, {}),
+        ("e", False, {}),
+    ]
+
+
+# --- Test engineer, Phase 5: more hold and flush orders -----------------------
+
+
+def test_a_stray_vad_stop_releases_held_lines():
+    # Speech that never becomes a turn (here the start strategy wants words
+    # that never come) still holds lines while it lasts; its VAD stop is what
+    # releases them, since no turn end will.
+    from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
+
+    control = RecordingControl()
+    processor = ElectronBridge(
+        control,
+        user_turn_strategies=UserTurnStrategies(
+            start=[MinWordsUserTurnStartStrategy(min_words=5)],
+            stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.1)],
+        ),
+    )
+    busy_at_speak = []
+    original = processor._speak
+
+    async def spy(text, line_id):
+        busy_at_speak.append(processor._user_busy())
+        await original(text, line_id)
+
+    processor._speak = spy
+    down = run_with_messages(
+        control,
+        processor,
+        [(0.05, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "a"})],
+        [
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.15),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+    )
+    assert spoken_texts(down) == [PROMPT]
+    assert busy_at_speak == [False]
+    # No turn: nothing but the acknowledgement went to Electron.
+    assert control.sent == [{"type": "spoken", "id": "a", "epoch": 0}]
+
+
+def test_the_user_starting_again_mid_flush_keeps_the_rest_held():
+    control = RecordingControl()
+    processor = bridge(control)
+    spoken = []
+    original = processor._speak
+
+    async def speak_then_user_starts(text, line_id):
+        await original(text, line_id)
+        spoken.append(text)
+        if len(spoken) == 1:
+            processor._user_speaking = True  # the user starts again here
+
+    processor._speak = speak_then_user_starts
+
+    async def main():
+        processor._in_turn = True
+        for i in range(3):
+            await processor.say(f"line {i}", 0, True, line_id=f"id-{i}")
+        assert spoken == []
+        processor._in_turn = False
+        await processor._speak_held()  # the turn ended
+        assert spoken == ["line 0"]
+        assert [line_id for _, line_id in processor._held] == ["id-1", "id-2"]
+        processor._user_speaking = False
+        for _ in range(2):  # that speech ended; each line plays in turn
+            processor._speech_queued = False
+            await processor._speak_held()
+
+    asyncio.run(main())
+    assert spoken == ["line 0", "line 1", "line 2"]
+    assert [m["id"] for m in control.sent if m["type"] == "spoken"] == ["id-0", "id-1", "id-2"]
+
+
+def test_at_most_max_held_lines_wait_and_the_rest_are_never_acknowledged():
+    from electron_bridge import MAX_HELD
+
+    control = RecordingControl()
+    extra = 5
+    messages = [
+        (0.05 if i == 0 else 0, {"text": f"line {i}.", "epoch": 0, "prompt": True, "id": f"id-{i}"})
+        for i in range(MAX_HELD + extra)
+    ]
+    down = run_with_messages(
+        control,
+        bridge(control),
+        messages,
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("hello"),
+            SleepFrame(sleep=0.2),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+            *[frame for _ in range(MAX_HELD + extra) for frame in played()],
+        ],
+    )
+    assert spoken_texts(down) == [f"line {i}." for i in range(MAX_HELD)]
+    acked = [m["id"] for m in control.sent if m["type"] == "spoken"]
+    assert acked == [f"id-{i}" for i in range(MAX_HELD)]
+
+
+def test_a_reply_with_an_id_is_spoken_but_never_acknowledged():
+    # Only prompts are reported: a reply's id (Electron never sends one) is
+    # ignored, so it can never make main count something as a heard prompt.
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [(0.05, {"text": "On it.", "epoch": 0, "id": "req-1"})],
+        [SleepFrame(sleep=0.2)],
+    )
+    assert spoken_texts(down) == ["On it."]
+    assert control.sent == []
+
+
+def test_a_held_prompt_is_acknowledged_with_the_epoch_of_the_turn_it_waited_out():
+    # Two turns: a prompt held through the first is spoken (and acknowledged
+    # with that turn's epoch) before the second begins; main binds a bare yes
+    # to the turn after it.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    run_with_messages(
+        control,
+        processor,
+        [(0.05, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "a"})],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("what is billing doing"),
+            SleepFrame(sleep=0.15),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+            VADUserStartedSpeakingFrame(),
+            transcript("yes"),
+            SleepFrame(sleep=0.1),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    kinds = [(m["type"], m.get("epoch")) for m in control.sent]
+    assert kinds == [
+        ("user-speaking", 1),
+        ("transcript", 1),
+        ("spoken", 1),
+        ("user-speaking", 2),
+        ("transcript", 2),
+    ]
+
+
+def test_a_prompt_queued_behind_a_reply_counts_as_talked_over_once_the_reply_ends():
+    # The prompt waits for the reply to finish, then goes to Kokoro (and is
+    # acknowledged): talking over it from then on counts as interrupting.
+    control = RecordingControl()
+    processor = bridge(control)
+    processor.overlap_after_secs = 0.05
+    run_with_messages(
+        control,
+        processor,
+        [(0.15, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "a"})],
+        [
+            SleepFrame(sleep=0.1),
+            BotStartedSpeakingFrame(),  # a reply plays
+            SleepFrame(sleep=0.1),  # the prompt goes to Kokoro behind it
+            BotStoppedSpeakingFrame(),  # the reply ends; the prompt isn't audible yet
+            SleepFrame(sleep=0.1),  # past the overlap window
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert control.sent[0] == {"type": "spoken", "id": "a", "epoch": 0}
+    assert control.sent[1] == {"type": "user-speaking", "epoch": 1, "interrupted": True}
+
+
+# --- Phase 5 round 1: one held line at a time, after the app is quiet ------
+
+
+def test_a_prompt_waits_for_the_reply_playing_and_is_acknowledged_when_it_ends():
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [(0.1, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "a"})],
+        [
+            BotStartedSpeakingFrame(),  # a reply is playing
+            SleepFrame(sleep=0.3),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert spoken_texts(down) == [PROMPT]
+    assert control.sent == [{"type": "spoken", "id": "a", "epoch": 0}]
+
+
+def test_a_prompt_waits_behind_a_reply_still_being_made():
+    # A reply sentence went to Kokoro but isn't audible yet: the prompt
+    # waits, so it is not acknowledged before that reply has played.
+    control = RecordingControl()
+    processor = bridge(control)
+
+    async def main():
+        await processor.say("Here is the status.", 0)
+        await processor.say(PROMPT, 0, True, line_id="a")
+        assert control.sent == []
+        assert [t for t, _ in processor._held] == [PROMPT]
+
+    asyncio.run(main())
+
+
+def test_held_lines_go_once_queued_speech_is_stale():
+    # Kokoro made no audio for a queued line, so no stop is ever reported:
+    # after QUEUED_STALE_SECS the held line goes anyway.
+    import electron_bridge
+
+    control = RecordingControl()
+    processor = bridge(control)
+    old = electron_bridge.QUEUED_STALE_SECS
+    electron_bridge.QUEUED_STALE_SECS = 0.2
+    try:
+
+        async def main():
+            await processor.say("Hmm.", 0)
+            await processor.say(PROMPT, 0, True, line_id="a")
+            assert control.sent == []
+            await asyncio.sleep(0.5)
+            assert control.sent == [{"type": "spoken", "id": "a", "epoch": 0}]
+
+        asyncio.run(main())
+    finally:
+        electron_bridge.QUEUED_STALE_SECS = old
+
+
+def test_the_acknowledgement_carries_the_epoch_from_before_the_hand_off():
+    control = RecordingControl()
+    processor = bridge(control)
+    original = processor.push_frame
+
+    async def push_then_turn_starts(frame, *args, **kwargs):
+        await original(frame, *args, **kwargs)
+        control.epoch += 1  # a turn starts while the line is handed over
+
+    processor.push_frame = push_then_turn_starts
+
+    async def main():
+        await processor.say(PROMPT, 0, True, line_id="a")
+
+    asyncio.run(main())
+    assert control.sent == [{"type": "spoken", "id": "a", "epoch": 0}]

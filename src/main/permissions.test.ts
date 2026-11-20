@@ -978,3 +978,61 @@ describe('settingsRules, round 3', () => {
     }
   });
 });
+
+// --- Test engineer, Phase 5: the new spoken lines ------------------------------
+
+describe('Phase 5 lines, test engineer', () => {
+  const tails = (text: string) => {
+    const words = normalise(text).split(' ');
+    return words.map((_, i) => words.slice(i).join(' '));
+  };
+  const phase5 = (project: string) => [
+    LINES.finished(project),
+    LINES.failed(project),
+    LINES.sentTo(project),
+    LINES.notRunning(project),
+  ];
+
+  it('no tail of an announcement or a target line is an answer or a command', () => {
+    const agents = ['billing', 'vo-sandbox', 'web'];
+    for (const project of agents)
+      for (const line of phase5(project))
+        for (const tail of tails(line)) {
+          expect(parseAnswer(tail, agents), tail).toBeUndefined();
+          expect(parseModeCommand(tail, agents), tail).toBeUndefined();
+        }
+  });
+
+  it('they say the project name only, never anything an agent wrote', () => {
+    expect(LINES.finished('vo-sandbox')).toBe('vo sandbox is done.');
+    expect(LINES.failed('vo-sandbox')).toBe(
+      'vo sandbox stopped with an error.',
+    );
+    expect(LINES.sentTo('vo-sandbox')).toBe('vo sandbox has your message.');
+  });
+
+  // Fixed in round 1: the name comes first, so a project named like an
+  // answer ("allow-billing") no longer ends the line in a named allow.
+  it('the message confirmation ends in no answer, whatever the project is called', () => {
+    const agents = ['billing', 'allow', 'allow-billing', 'deny-billing'];
+    for (const project of agents)
+      for (const tail of tails(LINES.sentTo(project))) {
+        expect(parseAnswer(tail, agents), tail).toBeUndefined();
+        expect(parseModeCommand(tail, agents), tail).toBeUndefined();
+      }
+  });
+
+  it('the other Phase 5 lines end in no answer for answer-like names', () => {
+    const agents = ['billing', 'allow', 'allow-billing', 'deny-billing'];
+    for (const project of agents)
+      for (const line of [
+        LINES.finished(project),
+        LINES.failed(project),
+        LINES.notRunning(project),
+      ])
+        for (const tail of tails(line)) {
+          expect(parseAnswer(tail, agents), tail).toBeUndefined();
+          expect(parseModeCommand(tail, agents), tail).toBeUndefined();
+        }
+  });
+});

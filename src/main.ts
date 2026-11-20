@@ -14,10 +14,11 @@ import {
   type Mode,
   type TranscriptEntry,
 } from './shared/types';
-import { AgentManager, type QueryFn } from './main/agentManager';
+import { AgentManager, type Outcome, type QueryFn } from './main/agentManager';
 import { Commands } from './main/commands';
 import { configPath, expandHome, loadConfig } from './main/config';
 import { Orchestrator } from './main/orchestrator';
+import { LINES } from './main/permissions';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, createToolHandlers } from './main/tools';
@@ -76,6 +77,9 @@ if (TEST_ECHO)
     bridge.say(text, epoch),
   );
 const transcript: TranscriptEntry[] = [];
+// The agent the user clicked: what they say or type goes to it instead of
+// the orchestrator, until they clear it.
+let target: string | undefined;
 
 function state(): AppState {
   return {
@@ -84,6 +88,7 @@ function state(): AppState {
     orchestratorBusy: orchestrator?.isBusy() ?? false,
     voice: voice?.state ?? { status: 'stopped' },
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
+    ...(target ? { target } : {}),
     ...(configError ? { configError } : {}),
   };
 }
@@ -96,8 +101,15 @@ function addTranscript(
   speaker: TranscriptEntry['speaker'],
   text: string,
   via?: TranscriptEntry['via'],
+  tone?: TranscriptEntry['tone'],
 ): void {
-  transcript.push({ time: Date.now(), speaker, text, ...(via ? { via } : {}) });
+  transcript.push({
+    time: Date.now(),
+    speaker,
+    text,
+    ...(via ? { via } : {}),
+    ...(tone ? { tone } : {}),
+  });
   if (transcript.length > MAX_TRANSCRIPT) transcript.shift();
   broadcast();
 }
@@ -121,18 +133,31 @@ async function startCore(): Promise<void> {
   commands = new Commands(
     manager,
     {
-      say: (text, prompt) => bridge.say(text, bridge.latestEpoch, prompt),
+      say: (text, options) => bridge.say(text, bridge.latestEpoch, options),
       epoch: () => bridge.latestEpoch,
     },
-    (text) => addTranscript('system', text),
+    (text, tone) => addTranscript('system', text, undefined, tone),
   );
   manager.on('approval', (project, approval) =>
     commands?.announce(project, approval),
+  );
+  // The voice process speaks prompts only once the user is quiet, and says
+  // when: only then can a prompt be answered by voice.
+  bridge.on('spoken', (id: string, epoch: number) =>
+    commands?.spoken(id, epoch),
+  );
+  // A short announcement when an agent finishes, never its own words.
+  manager.on('finished', (project: string, outcome: Outcome) =>
+    outcome === 'done'
+      ? commands?.notify(LINES.finished(project))
+      : commands?.notify(LINES.failed(project), 'error'),
   );
   // If the voice process went away, a prompt may not have been heard: a
   // bare yes must not answer it (named answers and clicks still work).
   bridge.on('disconnected', () => commands?.voiceLost());
   bridge.on('session-lost', () => commands?.voiceLost());
+  // Voice is back: ask again about requests that were never heard.
+  bridge.on('session-up', () => commands?.voiceBack());
   // Automated tests may only touch the throwaway ~/dev/vo-sandbox.
   const handlers = createToolHandlers(
     manager,
@@ -147,14 +172,25 @@ async function startCore(): Promise<void> {
   orchestrator.on('reply', (text: string) =>
     addTranscript('orchestrator', text),
   );
-  orchestrator.on('failure', (text: string) => addTranscript('system', text));
+  orchestrator.on('failure', (text: string) =>
+    addTranscript('system', text, undefined, 'error'),
+  );
   orchestrator.on('busy', broadcast);
   if (!TEST_ECHO) {
+    const agents = manager;
     conversation = new Conversation(
       orchestrator,
       bridge,
       addTranscript,
       commands,
+      {
+        current: () => target,
+        send: (project, text) => {
+          if (!agents.isRunning(project)) return false;
+          agents.send(project, text, true);
+          return true;
+        },
+      },
     );
     orchestrator.start();
   }
@@ -164,6 +200,8 @@ const coreReady = startCore().catch((err: unknown) => {
   addTranscript(
     'system',
     `Could not start: ${err instanceof Error ? err.message : String(err)}`,
+    undefined,
+    'error',
   );
 });
 
@@ -216,6 +254,17 @@ ipcMain.on(
   },
 );
 
+// A click on a card talks to that agent; null (or a click on the targeted
+// card) goes back to the orchestrator. Only the window sets it, never voice.
+ipcMain.on('set-target', (event, project: unknown) => {
+  if (!fromApp(event)) return;
+  if (project === null) target = undefined;
+  else if (typeof project === 'string' && manager?.get(project))
+    target = project;
+  else return;
+  broadcast();
+});
+
 ipcMain.on('send', async (event, text: unknown) => {
   if (!fromApp(event)) return;
   if (typeof text !== 'string' || !text.trim()) return;
@@ -224,7 +273,12 @@ ipcMain.on('send', async (event, text: unknown) => {
     conversation.typed(text.trim());
   } else {
     addTranscript('you', text.trim());
-    addTranscript('system', 'The orchestrator is not available.');
+    addTranscript(
+      'system',
+      'The orchestrator is not available.',
+      undefined,
+      'error',
+    );
   }
 });
 
@@ -319,15 +373,19 @@ app.whenReady().then(() => {
 
 // Stop every Claude session on quit, so no agent keeps working on its own,
 // and wait for the voice process to exit so no Python process is left behind.
+// stop() also cancels a restart that was waiting to run.
 let voiceStopped = false;
 app.on('before-quit', (event) => {
   bridge.disconnect();
   orchestrator?.close();
   manager?.closeAll();
-  if (voice?.running && !voiceStopped) {
+  if (!voice || voiceStopped) return;
+  voiceStopped = true;
+  const wasRunning = voice.running;
+  const stopped = voice.stop();
+  if (wasRunning) {
     event.preventDefault();
-    voiceStopped = true;
-    void voice.stop().finally(() => app.quit());
+    void stopped.finally(() => app.quit());
   }
 });
 

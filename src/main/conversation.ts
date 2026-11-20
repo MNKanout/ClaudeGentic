@@ -1,11 +1,13 @@
 // Routes the conversation: what the user types or says goes to the
 // orchestrator, unless it is an approval answer or a mode command, which main
-// handles itself (commands.ts); the orchestrator's reply sentences go to the
-// voice process to be spoken; and when the user starts talking over a reply,
-// the reply is interrupted.
+// handles itself (commands.ts), or the user clicked an agent's card, which
+// sends it to that agent instead; the orchestrator's reply sentences go to
+// the voice process to be spoken; and when the user starts talking over a
+// reply, the reply is interrupted.
 import type { EventEmitter } from 'node:events';
 import type { TranscriptEntry } from '../shared/types';
 import type { Turn } from './commands';
+import { LINES } from './permissions';
 
 export type OrchestratorLike = EventEmitter & {
   send(text: string): void;
@@ -15,13 +17,25 @@ export type OrchestratorLike = EventEmitter & {
 
 export type BridgeLike = EventEmitter & {
   latestEpoch: number;
-  say(text: string, epoch: number): boolean | void;
+  say(
+    text: string,
+    epoch: number,
+    options?: { announce?: boolean },
+  ): boolean | void;
 };
 
 export type CommandsLike = {
   handle(text: string, turn: Turn): boolean;
   spokeOther(text?: string): void;
   userSpeaking?(epoch: number, interrupted: boolean): void;
+  isEcho?(text: string): boolean;
+};
+
+// The agent the user is talking to (its card was clicked), if any.
+export type TargetLike = {
+  current(): string | undefined;
+  // Send the user's own words to it; false if it is no longer running.
+  send(project: string, text: string): boolean;
 };
 
 export type AddTranscript = (
@@ -43,6 +57,7 @@ export class Conversation {
     private bridge: BridgeLike,
     private addTranscript: AddTranscript,
     private commands?: CommandsLike,
+    private target?: TargetLike,
   ) {
     bridge.on('transcript', (text: string, epoch: number, overlap?: boolean) =>
       this.spoken(text, epoch, overlap !== false),
@@ -55,16 +70,20 @@ export class Conversation {
       this.commands?.spokeOther(sentence);
       bridge.say(sentence, this.replyEpoch);
     });
-    // Someone talking to the app may not be looking at it.
+    // Someone talking to the app may not be looking at it. A failure can
+    // come at any time, so it waits like an announcement while the user is
+    // talking instead of starting over them.
     orchestrator.on('failure', () => {
       this.commands?.spokeOther(FAILURE_LINE);
-      bridge.say(FAILURE_LINE, this.bridge.latestEpoch);
+      bridge.say(FAILURE_LINE, this.bridge.latestEpoch, { announce: true });
     });
   }
 
   typed(text: string): void {
     this.addTranscript('you', text);
     if (this.commands?.handle(text, { overlap: false })) return;
+    const target = this.target?.current();
+    if (target) return this.toAgent(target, text, this.bridge.latestEpoch);
     this.replyEpoch = this.bridge.latestEpoch;
     this.orchestrator.send(text);
   }
@@ -73,8 +92,32 @@ export class Conversation {
   private spoken(text: string, epoch: number, overlap: boolean): void {
     this.addTranscript('you', text, 'voice');
     if (this.commands?.handle(text, { epoch, overlap })) return;
+    const target = this.target?.current();
+    if (target) {
+      // A turn that may be the app's own voice coming back is never sent to
+      // an agent as the user's words.
+      if (overlap || this.commands?.isEcho?.(text))
+        return this.say(LINES.overlap, epoch);
+      return this.toAgent(target, text, epoch);
+    }
     this.replyEpoch = epoch;
     this.orchestrator.send(text);
+  }
+
+  private toAgent(project: string, text: string, epoch: number): void {
+    this.say(
+      this.target!.send(project, text)
+        ? LINES.sentTo(project)
+        : LINES.notRunning(project),
+      epoch,
+    );
+  }
+
+  // A fixed line in reply to the user's turn `epoch`.
+  private say(line: string, epoch: number): void {
+    this.addTranscript('system', line);
+    this.commands?.spokeOther(line);
+    this.bridge.say(line, epoch);
   }
 
   // The user started talking. If a reply is still being written, stop it.

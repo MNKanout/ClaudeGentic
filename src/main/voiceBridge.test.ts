@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MAX_TEXT, VoiceBridge, parseIncoming } from './voiceBridge';
+import {
+  MAX_TEXT,
+  type SayOptions,
+  VoiceBridge,
+  parseIncoming,
+} from './voiceBridge';
 
 class FakeSocket extends EventTarget {
   static made: FakeSocket[] = [];
@@ -501,6 +506,20 @@ describe('VoiceBridge, advisor: every lost channel is reported', () => {
   });
 });
 
+// As main.ts speaks through the bridge, with the voice process's report: a
+// line it speaks (connected, session attached) is reported spoken at once,
+// as when the user is quiet.
+function speakAndReport(
+  bridge: VoiceBridge,
+  commands: () => import('./commands').Commands,
+) {
+  return (text: string, options?: SayOptions) => {
+    const ok = bridge.say(text, bridge.latestEpoch, options);
+    if (ok && options?.id) commands().spoken(options.id, bridge.latestEpoch);
+    return ok;
+  };
+}
+
 // --- Test engineer, round 2 ---------------------------------------------------
 
 describe('VoiceBridge, round 2: a lost channel and a bare yes', () => {
@@ -517,10 +536,10 @@ describe('VoiceBridge, round 2: a lost channel and a bare yes', () => {
       projectModes: {},
       rules: () => ({ deny: [], ask: [] }),
     });
-    const commands = new Commands(
+    const commands: InstanceType<typeof Commands> = new Commands(
       manager,
       {
-        say: (text) => bridge.say(text, bridge.latestEpoch),
+        say: speakAndReport(bridge, () => commands),
         epoch: () => bridge.latestEpoch,
       },
       () => {},
@@ -601,12 +620,13 @@ describe("VoiceBridge, round 3: main's wiring (voiceLost on a lost channel)", ()
       rules: () => ({ deny: [], ask: [] }),
     });
     const said: string[] = [];
-    const commands = new Commands(
+    const speak = speakAndReport(bridge, () => commands);
+    const commands: InstanceType<typeof Commands> = new Commands(
       manager,
       {
-        say: (text) => {
+        say: (text, options) => {
           said.push(text);
-          return bridge.say(text, bridge.latestEpoch);
+          return speak(text, options);
         },
         epoch: () => bridge.latestEpoch,
       },
@@ -687,5 +707,99 @@ describe("VoiceBridge, round 3: main's wiring (voiceLost on a lost channel)", ()
     FakeSocket.made[1].receive({ type: 'hello', epoch: 9000, session: true });
     commands.handle('allow billing', { epoch: 9001, overlap: false });
     expect(left()).toEqual(['rm -rf build']);
+  });
+});
+
+// --- Test engineer, Phase 5: the 'spoken' report and say options -------------
+
+describe('VoiceBridge, Phase 5 test engineer: spoken reports', () => {
+  it('parses a spoken report with a valid id and epoch only', () => {
+    expect(parseIncoming('{"type":"spoken","id":"req-1","epoch":7}')).toEqual({
+      type: 'spoken',
+      id: 'req-1',
+      epoch: 7,
+    });
+    expect(
+      parseIncoming(
+        JSON.stringify({ type: 'spoken', id: 'x'.repeat(64), epoch: 1 }),
+      ),
+    ).toEqual({ type: 'spoken', id: 'x'.repeat(64), epoch: 1 });
+    for (const bad of [
+      { type: 'spoken', epoch: 1 },
+      { type: 'spoken', id: '', epoch: 1 },
+      { type: 'spoken', id: 5, epoch: 1 },
+      { type: 'spoken', id: null, epoch: 1 },
+      { type: 'spoken', id: 'x'.repeat(65), epoch: 1 },
+      { type: 'spoken', id: 'req-1' },
+      { type: 'spoken', id: 'req-1', epoch: true },
+      { type: 'spoken', id: 'req-1', epoch: '1' },
+      { type: 'spoken', id: 'req-1', epoch: 1.5 },
+    ])
+      expect(parseIncoming(JSON.stringify(bad))).toBeUndefined();
+  });
+
+  it('emits spoken with its id and epoch, and follows its epoch', () => {
+    const bridge = makeBridge();
+    const seen: unknown[] = [];
+    bridge.on('spoken', (id, epoch) => seen.push([id, epoch]));
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 4, session: true });
+    socket.receive({ type: 'spoken', id: 'req-1', epoch: 6 });
+    socket.receive({ type: 'spoken', id: '', epoch: 9 }); // ignored
+    expect(seen).toEqual([['req-1', 6]]);
+    expect(bridge.latestEpoch).toBe(6);
+  });
+
+  it('sends prompt, announce and id only when set, and cuts the id', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 1, session: true });
+    const options: SayOptions[] = [
+      { announce: true },
+      { prompt: true, id: 'req-1' },
+      { prompt: false, announce: false, id: '' },
+      { id: 'y'.repeat(80) },
+    ];
+    for (const o of options) bridge.say('Hi.', 1, o);
+    expect(socket.sent.map((s) => JSON.parse(s))).toEqual([
+      { type: 'say', text: 'Hi.', epoch: 1, announce: true },
+      { type: 'say', text: 'Hi.', epoch: 1, prompt: true, id: 'req-1' },
+      { type: 'say', text: 'Hi.', epoch: 1 },
+      { type: 'say', text: 'Hi.', epoch: 1, id: 'y'.repeat(64) },
+    ]);
+  });
+
+  it('with no session attached a prompt is still sent but reported unspoken', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 1, session: false });
+    expect(bridge.say('Hi.', 1, { prompt: true, id: 'a' })).toBe(false);
+    expect(socket.sent).toHaveLength(1);
+    socket.receive({ type: 'session', epoch: 1, up: true });
+    expect(bridge.say('Hi.', 1, { prompt: true, id: 'b' })).toBe(true);
+  });
+});
+
+describe('VoiceBridge, Phase 5 round 1: session up', () => {
+  it('says when a voice session is attached again, once per change', () => {
+    const bridge = makeBridge();
+    let ups = 0;
+    bridge.on('session-up', () => ups++);
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({ type: 'hello', epoch: 1, session: false });
+    expect(ups).toBe(0);
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: true });
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: true });
+    expect(ups).toBe(1);
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: false });
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: true });
+    expect(ups).toBe(2);
   });
 });

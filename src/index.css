@@ -147,18 +147,48 @@ h1 {
 }
 
 .message {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   line-height: 1.4;
 }
 
-.message strong {
-  display: block;
+.message p {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.message .meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   font-size: 12px;
   color: var(--muted);
 }
 
-.message.system {
+.message .meta strong {
+  font-weight: 600;
+}
+
+.message .meta time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.message.you .meta strong {
+  color: var(--accent);
+}
+
+/* The app's own lines (prompts, confirmations, announcements): quieter. */
+.message.system p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.message.system.error p {
   color: var(--bad);
+}
+
+.thinking {
+  font-style: italic;
 }
 
 form {
@@ -222,8 +252,51 @@ button {
 }
 
 .message .via {
-  font-weight: normal;
-  color: var(--muted);
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.card {
+  cursor: pointer;
+}
+
+.card.targeted {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.card .target-toggle {
+  font-size: 12px;
+  padding: 2px 8px;
+  margin-bottom: 8px;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+.card.targeted .target-toggle {
+  background: var(--accent);
+  color: var(--panel);
+}
+
+.target-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  color: var(--text);
+}
+
+.target-bar button {
+  margin-left: auto;
+  padding: 0 10px;
+  font-size: 16px;
+  line-height: 24px;
 }
 
 .mode-control {

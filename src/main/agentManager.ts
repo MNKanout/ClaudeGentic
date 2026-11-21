@@ -83,6 +83,11 @@ type Agent = {
   // Resolves true once the session's login is confirmed as the Max plan:
   // nothing is sent to it before.
   ready: Promise<boolean>;
+  // When it last finished a turn, to pick the agent idle the longest.
+  idleSince: number;
+  // Closed by the app to make room for another agent: its session ending is
+  // not a failure.
+  retired: boolean;
 };
 
 export type ModeSettings = {
@@ -97,6 +102,9 @@ export type ModeSettings = {
   // Why Claude's settings for an agent in `cwd` could bill something other
   // than the Max plan (undefined: they can't).
   billing?: (cwd: string) => string | undefined;
+  // How many agents may run at once. Read at every start, so a change in
+  // Settings applies to the next agent.
+  maxAgents?: () => number;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -105,6 +113,7 @@ export type ModeChange = 'click' | 'voice';
 export type Outcome = 'done' | 'error';
 
 const MAX_ACTIVITY = 50;
+const DEFAULT_MAX_AGENTS = 4;
 const MAX_TEXT = 300;
 
 const DENIED_MESSAGE =
@@ -125,6 +134,7 @@ export class AgentManager extends EventEmitter {
   private protectedDir?: string;
   private rules: (cwd: string) => Rules;
   private billing: (cwd: string) => string | undefined;
+  private maxAgents: () => number;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -148,6 +158,7 @@ export class AgentManager extends EventEmitter {
     this.rules = settings.rules ?? ((cwd) => settingsRules(cwd));
     this.billing =
       settings.billing ?? ((cwd) => paidSettings(settingsFiles(cwd)));
+    this.maxAgents = settings.maxAgents ?? (() => DEFAULT_MAX_AGENTS);
   }
 
   getGlobalMode(): Mode {
@@ -196,6 +207,8 @@ export class AgentManager extends EventEmitter {
         this.overrides.set(project, mode);
       this.applyMode(project);
     }
+    // So the app can save it as the mode for the next start.
+    this.emit('global-mode', mode);
   }
 
   get(project: string): AgentView | undefined {
@@ -207,12 +220,15 @@ export class AgentManager extends EventEmitter {
   }
 
   // Start an agent in `cwd` with a first task. If one is already running for
-  // this project, the task becomes a follow-up message instead.
+  // this project, the task becomes a follow-up message instead. At the limit
+  // of running agents, the one idle the longest is closed to make room; if
+  // none is idle, it throws and nothing starts.
   start(project: string, cwd: string, task: string): 'started' | 'sent' {
     if (this.isRunning(project)) {
       this.send(project, task);
       return 'sent';
     }
+    this.makeRoom();
     this.agents.get(project)?.session.close();
     this.denyAll(this.agents.get(project));
     // A click on Bypass was for that agent: a new one in the project starts
@@ -240,6 +256,8 @@ export class AgentManager extends EventEmitter {
       pending: new Map(),
       allowedRank: sdkRank(SDK_MODE[mode]),
       ready: Promise.resolve(false),
+      idleSince: 0,
+      retired: false,
     };
     this.agents.set(project, agent);
     this.log(agent, `Task: ${task}`);
@@ -295,6 +313,38 @@ export class AgentManager extends EventEmitter {
     this.push(agent, userMessage(task, false));
     void this.consume(agent, session);
     return 'started';
+  }
+
+  // Keep the number of running agents under the limit: close the agents idle
+  // the longest (a finished agent keeps its process until closed), or throw
+  // if too few are idle. Closes nothing unless that makes enough room.
+  private makeRoom(): void {
+    const max = this.maxAgents();
+    const running = [...this.agents.values()].filter((agent) =>
+      this.isRunning(agent.view.project),
+    );
+    const excess = running.length - max + 1;
+    if (excess <= 0) return;
+    const idle = running
+      .filter((agent) => agent.view.status === 'idle')
+      .sort((a, b) => a.idleSince - b.idleSince);
+    if (idle.length < excess) {
+      const names = running.map((agent) => agent.view.project).join(', ');
+      throw new Error(
+        `Already running ${running.length} agents (${names}), and the limit is ${max}. Wait for one to finish, or raise the limit in Settings.`,
+      );
+    }
+    for (const agent of idle.slice(0, excess)) this.retire(agent);
+  }
+
+  // Close a finished agent to free its slot. Its card keeps the last result.
+  private retire(agent: Agent): void {
+    agent.retired = true;
+    agent.view.status = 'stopped';
+    agent.queue.close();
+    agent.session.close();
+    this.denyAll(agent);
+    this.log(agent, 'Closed to make room for a new agent.');
   }
 
   // True while the agent's session is alive and can take messages.
@@ -528,8 +578,9 @@ export class AgentManager extends EventEmitter {
     } catch (err) {
       // The SDK reports some failures (for example an expired login) by
       // throwing from the iterator rather than with a result message.
-      // Keep an earlier, more specific error if there is one.
-      if (agent.view.status !== 'error') {
+      // Keep an earlier, more specific error if there is one. An agent the
+      // app closed to make room did not fail.
+      if (agent.view.status !== 'error' && !agent.retired) {
         this.fail(agent, err);
         this.finished(agent, 'error');
       }
@@ -611,6 +662,7 @@ export class AgentManager extends EventEmitter {
       agent.deniedTools.clear();
       if (message.subtype === 'success' && !message.is_error) {
         view.status = 'idle';
+        agent.idleSince = Date.now();
         view.lastResult = truncate(message.result);
         // The result usually repeats the agent's last message; show it once.
         const last = view.activity.at(-1);

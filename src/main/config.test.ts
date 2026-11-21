@@ -1,12 +1,21 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_CONFIG,
   KOKORO_VOICES,
+  SettingsUpdateSchema,
   expandHome,
   loadConfig,
+  saveConfig,
 } from './config';
 
 const tempFile = () =>
@@ -35,6 +44,7 @@ describe('loadConfig', () => {
       orchestratorModel: 'haiku',
       defaultPermissionMode: 'manual',
       projectsRoot: '~/dev',
+      maxAgents: 4,
       projects: {},
       kokoroVoice: 'af_heart',
       whisperModel: 'mlx-community/whisper-large-v3-turbo',
@@ -181,5 +191,55 @@ describe('loadConfig, review', () => {
       expect(loadConfig(write({ kokoroVoice: voice })).error).toContain(
         'kokoroVoice',
       );
+  });
+});
+
+describe('maxAgents', () => {
+  it.each([0, 13, 2.5, '4'])('refuses %j', (value) => {
+    const file = write({ maxAgents: value });
+    const { config, error } = loadConfig(file);
+    expect(config).toEqual(DEFAULT_CONFIG);
+    expect(error).toContain('maxAgents');
+  });
+
+  it('accepts 1 to 12', () => {
+    expect(loadConfig(write({ maxAgents: 1 })).config.maxAgents).toBe(1);
+    expect(loadConfig(write({ maxAgents: 12 })).config.maxAgents).toBe(12);
+  });
+});
+
+describe('SettingsUpdateSchema (what the Settings panel may change)', () => {
+  it('takes a valid limit', () => {
+    expect(SettingsUpdateSchema.parse({ maxAgents: 6 })).toEqual({
+      maxAgents: 6,
+    });
+  });
+
+  it.each([
+    [{ maxAgents: 0 }],
+    [{ maxAgents: 13 }],
+    [{ maxAgents: 'lots' }],
+    // Anything else in the file is out of its reach.
+    [{ projects: { billing: { permissionMode: 'bypass' } } }],
+    [{ defaultPermissionMode: 'bypass' }],
+  ])('refuses %j', (change) => {
+    expect(SettingsUpdateSchema.safeParse(change).success).toBe(false);
+  });
+});
+
+describe('saveConfig', () => {
+  it('writes the whole config, readable only by the user, with no temp file left', () => {
+    const file = tempFile();
+    const config = { ...DEFAULT_CONFIG, maxAgents: 7 };
+    saveConfig(config, file);
+    expect(loadConfig(file)).toEqual({ config });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readdirSync(path.dirname(file))).toEqual(['config.json']);
+  });
+
+  it('replaces an existing file', () => {
+    const file = write({ maxAgents: 2 });
+    saveConfig({ ...DEFAULT_CONFIG, maxAgents: 9 }, file);
+    expect(loadConfig(file).config.maxAgents).toBe(9);
   });
 });

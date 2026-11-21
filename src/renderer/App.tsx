@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppState, Mode } from '../shared/types';
-import { AgentCard, MODE_NAME } from './AgentCard';
+import type { AppState } from '../shared/types';
+import { AgentCard } from './AgentCard';
+import { Settings } from './Settings';
 import { Transcript } from './Transcript';
 import { type MicStatus, VoiceClient } from './voiceClient';
 
@@ -10,10 +11,8 @@ const EMPTY: AppState = {
   orchestratorBusy: false,
   voice: { status: 'stopped' },
   globalMode: 'manual',
+  settings: { maxAgents: 4 },
 };
-
-// Bypass is never global: it is set on one card at a time.
-const GLOBAL_MODES: Mode[] = ['manual', 'acceptEdits', 'auto'];
 
 const MIC_LABEL: Record<MicStatus, string> = {
   off: 'Voice off',
@@ -30,6 +29,7 @@ export function App() {
     status: 'off',
   });
   const [muted, setMuted] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const voice = useRef<VoiceClient>(undefined);
 
   useEffect(() => {
@@ -90,23 +90,18 @@ export function App() {
           >
             {muted ? 'Unmute' : 'Mute'}
           </button>
-          <label className="mode-control">
-            Global mode
-            <select
-              value={state.globalMode}
-              onChange={(event) =>
-                window.api.setGlobalMode(event.target.value as Mode)
-              }
-              data-testid="global-mode"
-            >
-              {GLOBAL_MODES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {MODE_NAME[mode]}
-                </option>
-              ))}
-            </select>
-          </label>
+          <button
+            type="button"
+            onClick={() => setShowSettings(!showSettings)}
+            aria-expanded={showSettings}
+            data-testid="settings-toggle"
+          >
+            Settings
+          </button>
         </header>
+        {showSettings && (
+          <Settings settings={state.settings} globalMode={state.globalMode} />
+        )}
         {state.target && (
           <p className="target-bar" data-testid="target-bar">
             Talking to <strong>{state.target}</strong>. What you say or type

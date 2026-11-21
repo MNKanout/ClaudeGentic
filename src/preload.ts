@@ -13,6 +13,7 @@ const api: RendererApi = {
   },
   getVoiceConnectInfo: () => ipcRenderer.invoke('voice-connect-info'),
   setGlobalMode: (mode) => ipcRenderer.send('set-global-mode', mode),
+  saveSettings: (change) => ipcRenderer.send('save-settings', change),
   setAgentMode: (project, mode, confirmed) =>
     ipcRenderer.send(
       'set-agent-mode',

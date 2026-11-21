@@ -69,10 +69,23 @@ export type AppState = {
   voice: VoiceState;
   // The mode new agents get when neither they nor their project set one.
   globalMode: Mode;
+  // What the Settings panel shows and changes.
+  settings: Settings;
   // The agent the user is talking to (its card was clicked), if any.
   target?: string;
   // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
   configError?: string;
+};
+
+// The most agents the Settings panel lets run at once. Each one is a Claude
+// Code process, so too many can exhaust the Mac's memory.
+export const MAX_AGENTS_LIMIT = 12;
+
+// The settings the Settings panel shows and changes (saved to the config
+// file).
+export type Settings = {
+  // How many agents may run at once.
+  maxAgents: number;
 };
 
 // Where the renderer reaches the voice process, and the secret it must send.
@@ -85,6 +98,7 @@ export type RendererApi = {
   onState(callback: (state: AppState) => void): () => void;
   getVoiceConnectInfo(): Promise<VoiceConnectInfo | undefined>;
   setGlobalMode(mode: Mode): void;
+  saveSettings(change: Partial<Settings>): void;
   // mode undefined: back to the project's or global mode. Bypass needs
   // confirmed (the user confirmed it on the card).
   setAgentMode(

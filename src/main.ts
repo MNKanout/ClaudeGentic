@@ -16,7 +16,14 @@ import {
 } from './shared/types';
 import { AgentManager, type Outcome, type QueryFn } from './main/agentManager';
 import { Commands } from './main/commands';
-import { configPath, expandHome, loadConfig } from './main/config';
+import {
+  type Config,
+  SettingsUpdateSchema,
+  configPath,
+  expandHome,
+  loadConfig,
+  saveConfig,
+} from './main/config';
 import { Orchestrator } from './main/orchestrator';
 import { LINES } from './main/permissions';
 import { loadSdk } from './main/sdk';
@@ -54,10 +61,13 @@ if (TEST_AUDIO) {
 // One switch: a second disable-features would replace the first.
 app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 
-// Read once, at startup: a change takes effect when the app restarts.
-// Automated tests may point at their own config file.
+// Read at startup. The Settings panel saves its changes back; most other
+// fields take effect when the app restarts. Automated tests may point at
+// their own config file.
 const CONFIG_FILE = (TEST_MODE && process.env.VO_TEST_CONFIG) || configPath();
-const { config, error: configError } = loadConfig(CONFIG_FILE);
+const loaded = loadConfig(CONFIG_FILE);
+let config: Config = loaded.config;
+let configError = loaded.error;
 const PROJECTS_ROOT = expandHome(config.projectsRoot);
 const MAX_TRANSCRIPT = 200;
 
@@ -88,6 +98,7 @@ function state(): AppState {
     orchestratorBusy: orchestrator?.isBusy() ?? false,
     voice: voice?.state ?? { status: 'stopped' },
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
+    settings: { maxAgents: config.maxAgents },
     ...(target ? { target } : {}),
     ...(configError ? { configError } : {}),
   };
@@ -128,8 +139,13 @@ async function startCore(): Promise<void> {
     ),
     // Agents may not touch the config file (it could give them Bypass).
     protectedDir: path.dirname(CONFIG_FILE),
+    maxAgents: () => config.maxAgents,
   });
   manager.on('change', broadcast);
+  // The global mode (from the dashboard or by voice) is the next start's.
+  manager.on('global-mode', (mode: Config['defaultPermissionMode']) =>
+    updateConfig({ defaultPermissionMode: mode }),
+  );
   commands = new Commands(
     manager,
     {
@@ -196,6 +212,30 @@ async function startCore(): Promise<void> {
   }
 }
 
+// Save a change to the config file and show it. A file that failed to load is
+// left alone: saving would replace whatever the user wrote in it.
+function updateConfig(change: Partial<Config>): void {
+  if (loaded.error) {
+    configError = `${loaded.error} Settings can't be saved until the file is fixed.`;
+    broadcast();
+    return;
+  }
+  const next = { ...config, ...change };
+  // An automated test without its own config file never touches the real one.
+  if (TEST_MODE && !process.env.VO_TEST_CONFIG) {
+    config = next;
+    broadcast();
+    return;
+  }
+  try {
+    saveConfig(next, CONFIG_FILE);
+    config = next;
+  } catch (err) {
+    configError = `Could not save ${CONFIG_FILE}: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  broadcast();
+}
+
 const coreReady = startCore().catch((err: unknown) => {
   addTranscript(
     'system',
@@ -228,6 +268,14 @@ function isMode(value: unknown): value is Mode {
 ipcMain.on('set-global-mode', (event, mode: unknown) => {
   if (!fromApp(event) || !isMode(mode) || mode === 'bypass') return;
   manager?.setGlobalMode(mode);
+});
+
+// The Settings panel. Only the fields it may change, each checked.
+ipcMain.on('save-settings', (event, change: unknown) => {
+  if (!fromApp(event)) return;
+  const parsed = SettingsUpdateSchema.safeParse(change);
+  if (!parsed.success) return;
+  updateConfig(parsed.data);
 });
 
 // A card's mode control: a mode, or null for the project's or global mode.

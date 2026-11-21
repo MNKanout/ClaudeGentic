@@ -803,3 +803,26 @@ describe('VoiceBridge, Phase 5 round 1: session up', () => {
     expect(ups).toBe(2);
   });
 });
+
+describe('VoiceBridge, final review: a session taking over from another', () => {
+  it('counts as the old one lost and a new one up', () => {
+    const bridge = makeBridge();
+    const events: string[] = [];
+    bridge.on('session-lost', () => events.push('lost'));
+    bridge.on('session-up', () => events.push('up'));
+    bridge.connect('http://127.0.0.1:1', 's');
+    FakeSocket.made[0].open();
+    FakeSocket.made[0].receive({
+      type: 'hello',
+      epoch: 1,
+      session: true,
+      sessionId: 3,
+    });
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: true, id: 3 });
+    expect(events).toEqual(['up']);
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: true, id: 4 });
+    expect(events).toEqual(['up', 'lost', 'up']);
+    FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: false, id: 4 });
+    expect(events).toEqual(['up', 'lost', 'up', 'lost']);
+  });
+});

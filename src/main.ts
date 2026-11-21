@@ -205,13 +205,16 @@ const coreReady = startCore().catch((err: unknown) => {
   );
 });
 
-ipcMain.handle('get-state', () => state());
-ipcMain.handle('voice-connect-info', () => voice?.connectInfo());
+// Only the app's own window gets the state or the voice secret.
+ipcMain.handle('get-state', (event) => (fromApp(event) ? state() : undefined));
+ipcMain.handle('voice-connect-info', (event) =>
+  fromApp(event) ? voice?.connectInfo() : undefined,
+);
 ipcMain.on('test-mode', (event) => {
   event.returnValue = TEST_MODE;
 });
 // Only the app's own window may act for the user.
-function fromApp(event: IpcMainEvent): boolean {
+function fromApp(event: { sender: IpcMainEvent['sender'] }): boolean {
   return event.sender === mainWindow?.webContents;
 }
 
@@ -235,6 +238,14 @@ ipcMain.on(
     if (!fromApp(event) || typeof project !== 'string') return;
     if (mode !== null && !isMode(mode)) return;
     if (mode === 'bypass' && confirmed !== true) return;
+    // Back to a default that is Bypass (from the config file) needs the
+    // same confirm step.
+    if (
+      mode === null &&
+      manager?.get(project)?.defaultMode === 'bypass' &&
+      confirmed !== true
+    )
+      return;
     try {
       manager?.setAgentMode(project, mode ?? undefined, 'click');
     } catch {

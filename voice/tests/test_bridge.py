@@ -1586,3 +1586,39 @@ def test_the_acknowledgement_carries_the_epoch_from_before_the_hand_off():
 
     asyncio.run(main())
     assert control.sent == [{"type": "spoken", "id": "a", "epoch": 0}]
+
+
+# --- Final security review: a new session taking over is reported ----------
+
+
+def test_each_new_session_gets_its_own_id_and_hello_names_it():
+    sent = []
+
+    class Capture(Control):
+        async def send(self, message):
+            sent.append(message)
+            return True
+
+    control = Capture()
+
+    async def main():
+        await control.set_session(True)
+        await control.set_session(True)  # a new session took over
+        await control.set_session(False)
+
+    asyncio.run(main())
+    assert [(m["up"], m["id"]) for m in sent] == [(True, 1), (True, 2), (False, 2)]
+
+
+def test_hello_carries_the_session_id_only_while_one_is_up():
+    control = Control()
+    control.session_up = True
+    control.session_id = 7
+
+    async def test(client):
+        ws = await client.ws_connect("/ws", headers=AUTH)
+        hello = json.loads((await ws.receive()).data)
+        assert hello == {"type": "hello", "epoch": 0, "session": True, "sessionId": 7}
+        await ws.close()
+
+    run_ws(test, control)

@@ -28,7 +28,11 @@ export function AgentCard({
   // The user is talking to this agent.
   targeted: boolean;
 }) {
-  const [confirmBypass, setConfirmBypass] = useState(false);
+  // Bypass waiting for the confirm step: chosen, or as the default the card
+  // would go back to (a project set to Bypass in the config file).
+  const [confirmBypass, setConfirmBypass] = useState<
+    false | 'bypass' | 'default'
+  >(false);
   const recent = agent.activity.slice(-6).reverse();
 
   // A click on the card talks to this agent; another click stops.
@@ -41,7 +45,9 @@ export function AgentCard({
   };
 
   const choose = (value: string) => {
-    if (value === 'bypass') return setConfirmBypass(true);
+    if (value === 'bypass') return setConfirmBypass('bypass');
+    if (value === INHERIT && agent.defaultMode === 'bypass')
+      return setConfirmBypass('default');
     setConfirmBypass(false);
     window.api.setAgentMode(
       agent.project,
@@ -103,7 +109,11 @@ export function AgentCard({
             className="danger"
             onClick={() => {
               setConfirmBypass(false);
-              window.api.setAgentMode(agent.project, 'bypass', true);
+              window.api.setAgentMode(
+                agent.project,
+                confirmBypass === 'bypass' ? 'bypass' : undefined,
+                true,
+              );
             }}
             data-testid="bypass-yes"
           >

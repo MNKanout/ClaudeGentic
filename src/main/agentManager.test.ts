@@ -1862,3 +1862,151 @@ const FakeSessionAccount = {
     FakeSession.prototype.accountInfo = original;
   },
 };
+
+describe('AgentManager, the limit on running agents', () => {
+  const plainRules = {
+    rules: () => ({ deny: [], ask: [] }),
+    billing: () => undefined,
+  };
+  const setup = (max: number | (() => number)) => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      ...plainRules,
+      maxAgents: typeof max === 'number' ? () => max : max,
+    });
+    return { manager, sessions };
+  };
+  const finish = async (session: FakeSession) => {
+    session.emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    session.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Done.',
+    });
+    await tick();
+  };
+
+  it('refuses a new agent when every running one is still working', async () => {
+    const { manager, sessions } = setup(2);
+    manager.start('a', '/dev/a', 'task');
+    manager.start('b', '/dev/b', 'task');
+    await tick();
+
+    expect(() => manager.start('c', '/dev/c', 'task')).toThrow(
+      'Already running 2 agents (a, b), and the limit is 2.',
+    );
+    expect(sessions).toHaveLength(2);
+    expect(manager.get('c')).toBeUndefined();
+    expect(manager.isRunning('a')).toBe(true);
+    expect(manager.isRunning('b')).toBe(true);
+  });
+
+  it('closes the agent idle the longest to make room, keeping its result', async () => {
+    const { manager, sessions } = setup(2);
+    const finished: string[] = [];
+    manager.on('finished', (project: string, outcome: string) =>
+      finished.push(`${project}:${outcome}`),
+    );
+    manager.start('a', '/dev/a', 'task');
+    manager.start('b', '/dev/b', 'task');
+    await tick();
+    await finish(sessions[1]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await finish(sessions[0]);
+
+    expect(manager.start('c', '/dev/c', 'task')).toBe('started');
+    await tick();
+
+    // b finished first, so it was idle the longest.
+    expect(sessions[1].closed).toBe(true);
+    expect(sessions[0].closed).toBe(false);
+    const b = manager.get('b')!;
+    expect(b.status).toBe('stopped');
+    expect(b.lastResult).toBe('Done.');
+    expect(b.error).toBeUndefined();
+    expect(texts(manager, 'b').at(-1)).toBe(
+      'Closed to make room for a new agent.',
+    );
+    expect(manager.isRunning('c')).toBe(true);
+    // Closing it is not announced as a failure.
+    expect(finished).toEqual(['b:done', 'a:done']);
+  });
+
+  it('does not count a follow-up to an agent that is already running', async () => {
+    const { manager, sessions } = setup(1);
+    manager.start('a', '/dev/a', 'first');
+    expect(manager.start('a', '/dev/a', 'second')).toBe('sent');
+    await tick();
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('does not count agents that stopped or failed', async () => {
+    const { manager, sessions } = setup(1);
+    manager.start('a', '/dev/a', 'task');
+    sessions[0].fail(new Error('gone'));
+    await tick();
+    expect(manager.get('a')!.status).toBe('error');
+
+    expect(manager.start('b', '/dev/b', 'task')).toBe('started');
+    // A failed agent's project can start again.
+    sessions[1].close();
+    await tick();
+    expect(manager.start('a', '/dev/a', 'again')).toBe('started');
+  });
+
+  it('reads the limit at every start, closing enough idle agents when it was lowered', async () => {
+    let max = 3;
+    const { manager, sessions } = setup(() => max);
+    manager.start('a', '/dev/a', 'task');
+    manager.start('b', '/dev/b', 'task');
+    manager.start('c', '/dev/c', 'task');
+    await tick();
+    await finish(sessions[0]);
+    await finish(sessions[1]);
+
+    max = 1;
+    // Three running, limit 1: all three would have to go for d, but c is
+    // working, so nothing is closed.
+    expect(() => manager.start('d', '/dev/d', 'task')).toThrow(
+      'Already running 3 agents (a, b, c), and the limit is 1.',
+    );
+    expect(sessions[0].closed).toBe(false);
+    expect(sessions[1].closed).toBe(false);
+
+    max = 2;
+    expect(manager.start('d', '/dev/d', 'task')).toBe('started');
+    expect(sessions[0].closed).toBe(true);
+    expect(sessions[1].closed).toBe(true);
+    expect(manager.isRunning('c')).toBe(true);
+  });
+
+  it('defaults to 4', async () => {
+    const { queryFn } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      ...plainRules,
+    });
+    for (const name of ['a', 'b', 'c', 'd'])
+      manager.start(name, `/dev/${name}`, 'task');
+    expect(() => manager.start('e', '/dev/e', 'task')).toThrow(
+      'the limit is 4',
+    );
+  });
+});
+
+describe('AgentManager, saving the global mode', () => {
+  it('reports each global mode change so the app can save it', () => {
+    const { queryFn } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    const modes: string[] = [];
+    manager.on('global-mode', (mode: string) => modes.push(mode));
+    manager.setGlobalMode('auto');
+    manager.setGlobalMode('manual');
+    expect(() => manager.setGlobalMode('bypass')).toThrow();
+    expect(modes).toEqual(['auto', 'manual']);
+  });
+});

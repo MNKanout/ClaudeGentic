@@ -1,13 +1,20 @@
 // The config file, ~/.voice-orchestrator/config.json. It sets the startup
 // permission mode, per-project modes, the orchestrator's model, where the
-// projects are, and the speech voice. It is read once, at startup. If it is
-// missing it is created with the defaults; if it is invalid, the defaults are
-// used and the error is shown on the dashboard.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// projects are, how many agents may run at once, and the speech voice. It is
+// read at startup; the Settings panel saves its own changes back to it. If it
+// is missing it is created with the defaults; if it is invalid, the defaults
+// are used and the error is shown on the dashboard.
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { MODES } from '../shared/types';
+import { MAX_AGENTS_LIMIT, MODES } from '../shared/types';
 
 // The voice process pins this exact model (voice/models.py), so it is the
 // only one the config accepts.
@@ -45,6 +52,13 @@ export const KOKORO_VOICES = [
   'bm_lewis',
 ] as const;
 
+// How many agents may run at once.
+const MaxAgents = z
+  .number()
+  .int()
+  .min(1, 'must be at least 1')
+  .max(MAX_AGENTS_LIMIT, `must be at most ${MAX_AGENTS_LIMIT}`);
+
 export const ConfigSchema = z
   .object({
     // A model name or alias such as "haiku" or "claude-sonnet-4-5".
@@ -60,6 +74,7 @@ export const ConfigSchema = z
       })
       .default('manual'),
     projectsRoot: z.string().trim().min(1).default('~/dev'),
+    maxAgents: MaxAgents.default(4),
     // Per-project permission modes, by folder name.
     projects: z
       .record(
@@ -79,6 +94,13 @@ export const ConfigSchema = z
   .strict();
 
 export type Config = z.infer<typeof ConfigSchema>;
+
+// What the Settings panel may change. Anything else stays as the file has it.
+export const SettingsUpdateSchema = z
+  .object({ maxAgents: MaxAgents.optional() })
+  .strict();
+
+export type SettingsUpdate = z.infer<typeof SettingsUpdateSchema>;
 
 export const DEFAULT_CONFIG: Config = ConfigSchema.parse({});
 
@@ -134,6 +156,15 @@ export function loadConfig(file = configPath()): {
     };
   }
   return { config: parsed.data };
+}
+
+// Write the whole config. A temporary file is renamed into place, so a crash
+// mid-write never leaves a half-written config behind.
+export function saveConfig(config: Config, file = configPath()): void {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temp, file);
 }
 
 function message(err: unknown): string {

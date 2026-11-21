@@ -45,18 +45,20 @@ macOS asks for microphone access the first time: click Allow. The app starts the
 - **Talk to one agent.** Click its card (or its "Talk to it" button). What you say or type then goes straight to that agent, as your own words, until you click the card again or the × in the "Talking to" bar.
 - **Announcements.** The app says when an agent is done, when it stopped with an error, and when it needs your approval. It never starts these while you are talking: it waits until you finish.
 - **Approvals.** In Manual mode an agent asks before anything risky, for example "billing wants to run npm. Answer yes or no for billing." Answer yes or no out loud, say "allow billing" or "deny billing", or click Allow or Deny on its card. Only your own words or clicks can approve. A reply the app may have heard while it was talking (its own voice coming back) can't approve anything; it asks again instead.
-- **Permission modes.** Manual (asks first), Accept edits (may change files in its project), and Auto (Claude's safety classifier decides). Set the global mode at the top, or one agent's mode on its card or by voice: "switch billing to accept edits", "set everything to manual". Bypass (never asks) can only be set by clicking an agent's card and confirming, or for a project in the config file. Never by voice and never globally.
+- **Permission modes.** Manual (asks first), Accept edits (may change files in its project), and Auto (Claude's safety classifier decides). Set the global mode in Settings, or one agent's mode on its card or by voice: "switch billing to accept edits", "set everything to manual". Bypass (never asks) can only be set by clicking an agent's card and confirming, or for a project in the config file. Never by voice and never globally.
+- **Settings.** The Settings button at the top opens the panel. "Agents at once" (1 to 12, 4 by default) caps how many agents run at the same time, because each one is its own Claude Code process. At the limit, the agent that finished the longest ago is closed to make room (its card keeps the last result); if every agent is still working, the new one is refused and the orchestrator says so. The global mode is set here too. Both are saved to the config file and apply to the next agent started.
 - **The transcript** on the right shows what you said (marked "spoken") or typed, the orchestrator's replies, and the app's own lines (approvals, confirmations, announcements). Errors are red.
 
 ## The config file
 
-`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read once at startup: restart the app after changing it. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
+`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
 
 ```json
 {
   "orchestratorModel": "haiku",
   "defaultPermissionMode": "manual",
   "projectsRoot": "~/dev",
+  "maxAgents": 4,
   "projects": {
     "billing": { "permissionMode": "acceptEdits" }
   },
@@ -66,8 +68,9 @@ macOS asks for microphone access the first time: click Allow. The app starts the
 ```
 
 - `orchestratorModel`: the model the orchestrator uses, such as `haiku` or `sonnet`. Agents use your normal Claude Code model.
-- `defaultPermissionMode`: the global mode at startup, `manual`, `acceptEdits` or `auto`.
+- `defaultPermissionMode`: the global mode at startup (the last one set), `manual`, `acceptEdits` or `auto`.
 - `projectsRoot`: the folder whose subfolders are your projects.
+- `maxAgents`: how many agents may run at once, 1 to 12.
 - `projects`: a mode per project folder, which wins over the global mode. This is the only place besides a card click where `bypass` is allowed.
 - `kokoroVoice`: an English Kokoro voice, such as `af_heart`, `am_michael` or `bf_emma`.
 - `whisperModel`: the speech-to-text model. Only the pinned one is supported.

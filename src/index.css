@@ -364,3 +364,47 @@ button.danger {
   color: var(--bad);
   border-color: var(--bad);
 }
+
+.settings {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.setting-name {
+  min-width: 110px;
+  font-weight: 600;
+}
+
+.setting input[type='range'] {
+  flex: 1;
+  max-width: 260px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  accent-color: var(--accent);
+}
+
+.setting-value {
+  min-width: 2ch;
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-help {
+  margin: 4px 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.setting-help:last-child {
+  margin-bottom: 0;
+}

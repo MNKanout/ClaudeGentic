@@ -11,7 +11,7 @@ const EMPTY: AppState = {
   orchestratorBusy: false,
   voice: { status: 'stopped' },
   globalMode: 'manual',
-  settings: { maxAgents: 4 },
+  settings: { maxAgents: 4, workspace: '' },
 };
 
 const MIC_LABEL: Record<MicStatus, string> = {

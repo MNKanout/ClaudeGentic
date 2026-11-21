@@ -5,12 +5,18 @@
 // by voice), then its project's mode from the config file, then the global
 // mode. Bypass can only come from the config file or a confirmed click on a
 // card: never by voice, never from the orchestrator, never globally.
-import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import type { Mode } from '../shared/types';
-import { expandHome } from './config';
+import { configDir, expandHome } from './config';
 
 export const SDK_MODE: Record<Mode, PermissionMode> = {
   manual: 'default',
@@ -212,6 +218,137 @@ export function touchesDir(
     lower.includes(path.basename(dir).toLowerCase()) ||
     /\.voice-orch/.test(lower)
   );
+}
+
+// --- Keeping agents inside their folder ----------------------------------------
+
+// System folders shell commands may name without being refused as reads
+// outside the agent's folder (programs and /dev/null). The sandbox lets
+// commands read them anyway; only the home folder is locked. Temporary
+// folders are left out on purpose: other programs' files live there, so a
+// command naming them is asked about.
+export const SYSTEM_READ_PATHS = [
+  '/dev/null',
+  '/dev/stdin',
+  '/dev/stdout',
+  '/dev/stderr',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/opt/homebrew',
+  '/etc',
+  '/private/etc',
+];
+
+// Paths in the home folder that everyday tools need to read: git's own
+// config, and programs installed for this user. Only those that exist are
+// let through, and only for reading.
+export const HOME_TOOL_PATHS = [
+  '.gitconfig',
+  '.config/git',
+  '.local/bin',
+  '.cargo/bin',
+  '.nvm',
+  '.bun/bin',
+  '.deno/bin',
+  '.pyenv',
+  '.rbenv',
+  '.volta',
+];
+
+// The SDK options that lock an agent inside `cwd`, in every permission mode,
+// Bypass included:
+// - its file tools (Read, Write, Edit, Grep, Glob) refuse paths outside
+//   `cwd` (blockReads/WritesOutsideWorkingDirectories: no allow rule, mode or
+//   answer lifts them), and a shell command that names an outside path is
+//   refused or asked about;
+// - every shell command runs in the macOS sandbox, which can't read the home
+//   folder or other disks outside `cwd`, or write anywhere outside it, whatever the command
+//   does at run time. Commands may not leave the sandbox.
+// These are SDK options, not managed settings: an IT-managed settings tier on
+// the Mac would drop managed settings, never these.
+export function boundaryOptions(
+  cwd: string,
+  protectedDir?: string,
+  home = os.homedir(),
+  exists: (p: string) => boolean = existsSync,
+): Pick<Options, 'sandbox' | 'settings'> {
+  const tools = HOME_TOOL_PATHS.map((p) => path.join(home, p)).filter(exists);
+  const protectedPaths = protectedDir ? [protectedDir] : [];
+  return {
+    sandbox: {
+      enabled: true,
+      allowUnsandboxedCommands: false,
+      filesystem: {
+        // The home folder, and other disks.
+        denyRead: [home, '/Volumes', ...protectedPaths],
+        allowRead: [cwd, ...tools],
+        allowWrite: [cwd],
+        denyWrite: protectedPaths,
+      },
+    },
+    settings: {
+      permissions: {
+        blockReadsOutsideWorkingDirectories: true,
+        blockWritesOutsideWorkingDirectories: true,
+        blockReadsExemptPaths: SYSTEM_READ_PATHS,
+        workingDirectoriesAsGiven: [cwd],
+      },
+    },
+  };
+}
+
+// True if a file tool's path (file_path, notebook_path or path) leads outside
+// `dir`, however it is spelled (~, .., symlinks). Claude Code's own folder
+// (~/.claude: the session's saved tool output, for example) is not counted:
+// the SDK's own read and write blocks decide about it.
+export function leavesDir(
+  input: Record<string, unknown>,
+  dir: string,
+  cwd: string,
+  home = os.homedir(),
+): boolean {
+  const target = realPath(dir, '/', home);
+  const claudeDir = realPath(path.join(home, '.claude'), '/', home);
+  for (const key of ['file_path', 'notebook_path', 'path']) {
+    const value = input[key];
+    if (typeof value !== 'string') continue;
+    if (value.length > 4096) return true;
+    for (const resolved of [
+      realPath(value, cwd, home),
+      osRealPath(value, cwd, home),
+    ]) {
+      if (isInside(resolved, claudeDir)) continue;
+      if (!isInside(resolved, target)) return true;
+    }
+  }
+  return false;
+}
+
+// Why a folder can't be the workspace (undefined: it can). Agents could reach
+// everything in it, so it may not be the home folder or hold it, and it may
+// not hold, or be inside, the app's own folder or Claude Code's.
+export function checkWorkspace(
+  dir: string,
+  home = os.homedir(),
+  appDir = configDir(home),
+): string | undefined {
+  let real: string;
+  try {
+    real = realpathSync(dir);
+    if (!statSync(real).isDirectory()) return `${dir} is not a folder.`;
+  } catch {
+    return `${dir} does not exist.`;
+  }
+  const folder = realPath(real, '/', home);
+  if (isInside(realPath(home, '/', home), folder))
+    return 'Pick a smaller folder, such as ~/dev: this one holds your whole home folder.';
+  for (const off of [appDir, path.join(home, '.claude')]) {
+    const offPath = realPath(off, '/', home);
+    if (isInside(folder, offPath) || isInside(offPath, folder))
+      return `Agents may not work in or around ${off.replace(home, '~')}: it holds settings that control them.`;
+  }
+  return undefined;
 }
 
 // --- Showing agent text on the card -------------------------------------------

@@ -408,3 +408,15 @@ button.danger {
 .setting-help:last-child {
   margin-bottom: 0;
 }
+
+.setting-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.setting button {
+  padding: 4px 10px;
+  font-size: 12px;
+}

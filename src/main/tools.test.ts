@@ -1,6 +1,6 @@
 import * as realSdk from '@anthropic-ai/claude-agent-sdk';
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AgentManager } from './agentManager';
@@ -27,7 +27,7 @@ describe('orchestrator tools', () => {
     const fake = fakeQuery();
     sessions = fake.sessions;
     manager = new AgentManager(fake.queryFn);
-    tools = createToolHandlers(manager, root);
+    tools = createToolHandlers(manager, () => root);
   });
 
   afterEach(async () => {
@@ -37,17 +37,81 @@ describe('orchestrator tools', () => {
 
   it('lists visible project folders', async () => {
     expect(await tools.listProjects()).toBe(
-      `Projects in ${root}: billing, website`,
+      `The workspace is ${root}. Agents can't reach anything outside it. Projects in it: billing, website\nFor a task across several projects, use project "." (the whole workspace, named "${path.basename(root)}"): one agent that can see every project.`,
     );
   });
 
   it('can be limited to some projects (automated tests)', async () => {
-    const limited = createToolHandlers(manager, root, ['website']);
-    expect(await limited.listProjects()).toBe(`Projects in ${root}: website`);
+    const limited = createToolHandlers(manager, () => root, ['website']);
+    expect(await limited.listProjects()).toBe(
+      `The workspace is ${root}. Agents can't reach anything outside it. Projects in it: website`,
+    );
     await expect(
       limited.startAgent({ project: 'billing', task: 'list files' }),
     ).rejects.toThrow('No project named "billing"');
     expect(sessions).toHaveLength(0);
+  });
+
+  it('starts one agent in the whole workspace for "." or its name', async () => {
+    const whole = path.basename(root);
+    const reply = await tools.startAgent({ project: '.', task: 'check all' });
+    expect(reply).toContain(`Started an agent in ${whole}`);
+    expect(sessions[0].options.cwd).toBe(await realpath(root));
+    expect(manager.get(whole)).toBeDefined();
+
+    // Its name reaches the same agent.
+    expect(
+      await tools.sendToAgent({
+        project: whole.toUpperCase(),
+        message: 'and?',
+      }),
+    ).toBe(`Sent to the ${whole} agent.`);
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('names the whole workspace apart from a project with the same name', async () => {
+    await mkdir(path.join(root, path.basename(root)));
+    const whole = `${path.basename(root)} (whole workspace)`;
+    expect(await tools.listProjects()).toContain(`named "${whole}"`);
+    await tools.startAgent({ project: '.', task: 'check all' });
+    await tools.startAgent({ project: path.basename(root), task: 'one' });
+    expect(sessions[0].options.cwd).toBe(await realpath(root));
+    expect(sessions[1].options.cwd).toBe(
+      await realpath(path.join(root, path.basename(root))),
+    );
+    expect(manager.get(whole)).toBeDefined();
+  });
+
+  it('never offers the whole workspace to automated tests', async () => {
+    const limited = createToolHandlers(manager, () => root, ['website']);
+    await expect(
+      limited.startAgent({ project: '.', task: 'check all' }),
+    ).rejects.toThrow('No project named "."');
+    expect(sessions).toHaveLength(0);
+  });
+
+  it('refuses a workspace that holds the home folder', async () => {
+    const home = createToolHandlers(manager, () => os.homedir());
+    await expect(home.listProjects()).rejects.toThrow(
+      'Pick another folder in Settings',
+    );
+    await expect(
+      home.startAgent({ project: '.', task: 'look around' }),
+    ).rejects.toThrow("can't be used");
+    expect(sessions).toHaveLength(0);
+  });
+
+  it('follows a change of workspace at once', async () => {
+    const other = await mkdtemp(path.join(tmpdir(), 'vo-other-'));
+    await mkdir(path.join(other, 'docs'));
+    let current = root;
+    const moving = createToolHandlers(manager, () => current);
+    current = other;
+    expect(await moving.listProjects()).toContain(`The workspace is ${other}.`);
+    await expect(
+      moving.startAgent({ project: 'billing', task: 'x' }),
+    ).rejects.toThrow('No project named "billing"');
+    await rm(other, { recursive: true, force: true });
   });
 
   it('starts an agent in the matching folder, ignoring case', async () => {
@@ -57,6 +121,7 @@ describe('orchestrator tools', () => {
     });
 
     expect(reply).toContain('Started an agent in billing');
+    expect(reply).toContain('can only reach files in that folder');
     expect(sessions[0].options.cwd).toBe(
       await realpath(path.join(root, 'billing')),
     );
@@ -158,7 +223,10 @@ describe('orchestrator tool server', () => {
         return realSdk.createSdkMcpServer(options);
       },
     } as Sdk;
-    server = buildToolServer(sdk, createToolHandlers(manager, root));
+    server = buildToolServer(
+      sdk,
+      createToolHandlers(manager, () => root),
+    );
   });
 
   afterEach(async () => {
@@ -192,7 +260,7 @@ describe('orchestrator tool server', () => {
   it('runs the handlers and returns their text', async () => {
     const listed = await call('list_projects');
     expect(listed.isError).toBeUndefined();
-    expect(listed.content[0].text).toBe(`Projects in ${root}: billing`);
+    expect(listed.content[0].text).toContain(`Projects in it: billing\n`);
 
     const started = await call('start_agent', {
       project: 'billing',

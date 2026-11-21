@@ -841,9 +841,10 @@ describe('AgentManager, review: the protected folder', () => {
       await hookDenies('MultiEdit', { file_path: `${dir}/config.json` }),
     ).toBe(true);
     expect(await hookDenies('Grep', { pattern: 'x', path: dir })).toBe(true);
+    // A look-alike name inside the agent's own folder is fine.
     expect(
       await hookDenies('Write', {
-        file_path: '/Users/me/.voice-orchestrator2/x',
+        file_path: '/Users/me/dev/billing/.voice-orchestrator2/x',
       }),
     ).toBe(false);
   });
@@ -2008,5 +2009,121 @@ describe('AgentManager, saving the global mode', () => {
     manager.setGlobalMode('manual');
     expect(() => manager.setGlobalMode('bypass')).toThrow();
     expect(modes).toEqual(['auto', 'manual']);
+  });
+});
+
+describe('AgentManager, the folder lock', () => {
+  const start = (cwd = '/Users/me/dev/billing') => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: '/Users/me/.voice-orchestrator',
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    manager.start('billing', cwd, 'task');
+    const options = sessions[0].options;
+    const matcher = options.hooks!.PreToolUse![0];
+    const hookDenies = async (tool_name: string, tool_input: unknown) =>
+      JSON.stringify(
+        await matcher.hooks[0](
+          { hook_event_name: 'PreToolUse', tool_name, tool_input } as never,
+          't',
+          { signal: new AbortController().signal },
+        ),
+      ).includes('"deny"');
+    return { manager, sessions, options, matcher, hookDenies };
+  };
+
+  it('starts every agent sandboxed and blocked outside its folder', () => {
+    const { options } = start();
+    expect(options.sandbox).toMatchObject({
+      enabled: true,
+      allowUnsandboxedCommands: false,
+      filesystem: { allowWrite: ['/Users/me/dev/billing'] },
+    });
+    expect(options.sandbox!.filesystem!.denyRead).toContain(
+      '/Users/me/.voice-orchestrator',
+    );
+    expect(options.settings).toMatchObject({
+      permissions: {
+        blockReadsOutsideWorkingDirectories: true,
+        blockWritesOutsideWorkingDirectories: true,
+        workingDirectoriesAsGiven: ['/Users/me/dev/billing'],
+      },
+    });
+    // Not in the managed tier, which an IT-managed Mac would drop.
+    expect(JSON.stringify(options.managedSettings)).not.toContain('sandbox');
+  });
+
+  it('refuses a file tool path outside the folder in every mode', async () => {
+    const { hookDenies } = start();
+    expect(
+      await hookDenies('Read', { file_path: '/Users/me/.ssh/id_rsa' }),
+    ).toBe(true);
+    expect(await hookDenies('Glob', { pattern: '*', path: '/Users/me' })).toBe(
+      true,
+    );
+    expect(
+      await hookDenies('Edit', { file_path: '../website/index.html' }),
+    ).toBe(true);
+    expect(await hookDenies('Read', { file_path: 'src/a.ts' })).toBe(false);
+    expect(await hookDenies('Bash', { command: 'ls' })).toBe(false);
+  });
+
+  it('refuses, without asking, a shell command the SDK flags as reaching outside', async () => {
+    const { manager, options } = start();
+    const announced: string[] = [];
+    manager.on('approval', (p: string) => announced.push(p));
+    const ask = (blockedPath?: string) =>
+      (
+        options.canUseTool as (
+          ...args: unknown[]
+        ) => Promise<{ behavior: string; message?: string }>
+      )(
+        'Bash',
+        { command: 'ls -la /Users/me/dev' },
+        { signal: new AbortController().signal, toolUseID: 't', blockedPath },
+      );
+
+    const refused = await ask('/Users/me/dev');
+    expect(refused.behavior).toBe('deny');
+    expect(refused.message).toContain("outside this agent's folder");
+    expect(manager.get('billing')!.approvals).toEqual([]);
+    expect(announced).toEqual([]);
+    expect(texts(manager, 'billing').at(-1)).toBe(
+      'Refused (outside its folder): Bash: ls -la /Users/me/dev',
+    );
+
+    // A path inside its own folder still goes to the user.
+    void ask('/Users/me/dev/billing/build');
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('blocks the call when the guard itself fails', () => {
+    expect(start().matcher.onFailure).toBe('block');
+  });
+
+  it('stops every running agent, without calling it a failure', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    const finished: string[] = [];
+    manager.on('finished', (p: string) => finished.push(p));
+    manager.start('a', '/dev/a', 'task');
+    manager.start('b', '/dev/b', 'task');
+    manager.stopAll('Stopped: the workspace folder changed.');
+    await tick();
+    expect(sessions.every((s) => s.closed)).toBe(true);
+    expect(manager.get('a')!.status).toBe('stopped');
+    expect(texts(manager, 'b').at(-1)).toBe(
+      'Stopped: the workspace folder changed.',
+    );
+    expect(finished).toEqual([]);
   });
 });

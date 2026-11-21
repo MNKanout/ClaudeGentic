@@ -5,7 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { AgentView } from '../shared/types';
 import type { AgentManager } from './agentManager';
-import { MODE_LABEL } from './permissions';
+import { MODE_LABEL, checkWorkspace } from './permissions';
 import type { Sdk } from './sdk';
 
 export const TOOL_SERVER = 'orchestrator';
@@ -18,15 +18,35 @@ export const TOOL_NAMES = [
 
 export type ToolHandlers = ReturnType<typeof createToolHandlers>;
 
+// The project name that means the whole workspace, for a task across every
+// project in it.
+export const WHOLE_WORKSPACE = '.';
+
+// workspace: the folder set in Settings, read on every call so a change
+// applies at once. Its subfolders are the projects, and an agent can also
+// work in the whole workspace.
 // onlyProjects: automated tests limit the orchestrator to these folders, so
-// a misheard project name can never start an agent in a real project.
+// a misheard project name can never start an agent in a real project (or in
+// the whole workspace).
 export function createToolHandlers(
   manager: AgentManager,
-  projectsRoot: string,
+  workspace: () => string,
   onlyProjects?: string[],
 ) {
+  // The workspace, if it may be one: a config file edited by hand could name
+  // the home folder itself, which would put everything in reach.
+  function root(): string {
+    const dir = workspace();
+    const problem = checkWorkspace(dir);
+    if (problem)
+      throw new Error(
+        `The workspace ${dir} can't be used: ${problem} Pick another folder in Settings.`,
+      );
+    return dir;
+  }
+
   async function listProjects(): Promise<string[]> {
-    const entries = await readdir(projectsRoot, { withFileTypes: true });
+    const entries = await readdir(root(), { withFileTypes: true });
     return entries
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
       .map((entry) => entry.name)
@@ -34,31 +54,47 @@ export function createToolHandlers(
       .sort();
   }
 
+  // The agent name for the whole workspace: its folder's name, unless a
+  // project inside it has that name too.
+  function wholeName(projects: string[]): string {
+    const name = path.basename(workspace());
+    return projects.some((p) => p.toLowerCase() === name.toLowerCase())
+      ? `${name} (whole workspace)`
+      : name;
+  }
+
   // Match a project name from the model against real folders, case-insensitively,
-  // and make sure the resolved path stays inside the projects root.
+  // and make sure the resolved path stays inside the workspace. "." (or the
+  // workspace's own name) is the whole workspace.
   async function resolveProject(
     name: string,
   ): Promise<{ project: string; cwd: string }> {
     const projects = await listProjects();
-    const project = projects.find(
-      (p) => p.toLowerCase() === name.trim().toLowerCase(),
-    );
+    const wanted = name.trim().toLowerCase();
+    const folder = await realpath(root());
+    if (!onlyProjects) {
+      const whole = wholeName(projects);
+      if (wanted === WHOLE_WORKSPACE || wanted === whole.toLowerCase())
+        return { project: whole, cwd: folder };
+    }
+    const project = projects.find((p) => p.toLowerCase() === wanted);
     if (!project) {
       throw new Error(
         `No project named "${name}". Known projects: ${projects.join(', ')}.`,
       );
     }
-    const root = await realpath(projectsRoot);
-    const cwd = await realpath(path.join(projectsRoot, project));
-    if (path.dirname(cwd) !== root)
-      throw new Error(`"${name}" is outside ${projectsRoot}.`);
+    const cwd = await realpath(path.join(folder, project));
+    if (path.dirname(cwd) !== folder)
+      throw new Error(`"${name}" is outside ${workspace()}.`);
     return { project, cwd };
   }
 
   return {
     async listProjects(): Promise<string> {
       const projects = await listProjects();
-      return `Projects in ${projectsRoot}: ${projects.join(', ')}`;
+      const list = `The workspace is ${workspace()}. Agents can't reach anything outside it. Projects in it: ${projects.join(', ')}`;
+      if (onlyProjects) return list;
+      return `${list}\nFor a task across several projects, use project "${WHOLE_WORKSPACE}" (the whole workspace, named "${wholeName(projects)}"): one agent that can see every project.`;
     },
 
     // Returns as soon as the task is queued; the agent works in the background.
@@ -66,7 +102,7 @@ export function createToolHandlers(
       const { project, cwd } = await resolveProject(args.project);
       const outcome = manager.start(project, cwd, args.task);
       return outcome === 'started'
-        ? `Started an agent in ${project}. It is working in the background.`
+        ? `Started an agent in ${project} (${cwd}). It is working in the background, and can only reach files in that folder.`
         : `An agent was already running in ${project}; sent it the task as a follow-up.`;
     },
 
@@ -144,12 +180,12 @@ export function buildToolServer(sdk: Sdk, handlers: ToolHandlers) {
       ),
       sdk.tool(
         'start_agent',
-        'Start a Claude Code agent in a project folder with a task. Returns immediately; the agent works in the background.',
+        'Start a Claude Code agent in a project folder with a task. Returns immediately; the agent works in the background. An agent can only reach its own folder. Only a few agents can run at once, so for a task across several projects start one agent with project "." (the whole workspace), never one per project.',
         {
           project: z
             .string()
             .describe(
-              'Project folder name, exactly as list_projects returns it',
+              'Project folder name, exactly as list_projects returns it, or "." for the whole workspace',
             ),
           task: z
             .string()

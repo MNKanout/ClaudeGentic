@@ -35,6 +35,8 @@ import {
   projectKey,
   sdkLabel,
   sdkRank,
+  boundaryOptions,
+  leavesDir,
   settingsRules,
   touchesDir,
 } from './permissions';
@@ -123,6 +125,8 @@ const NO_QUESTIONS_MESSAGE =
   "The user can't answer questions here. Make a sensible choice and continue, or say in your reply what you need from them.";
 const PROTECTED_MESSAGE =
   "The voice orchestrator's own settings are off limits to agents.";
+const OUTSIDE_MESSAGE =
+  "That is outside this agent's folder. Agents can only read and change files in the folder they were started in.";
 
 export class AgentManager extends EventEmitter {
   private agents = new Map<string, Agent>();
@@ -263,10 +267,11 @@ export class AgentManager extends EventEmitter {
     this.log(agent, `Task: ${task}`);
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
-      this.ask(agent, toolName, input, options.signal);
+      this.ask(agent, toolName, input, options.signal, options.blockedPath);
 
     // No `model` or `settingSources`: agents behave like a normal Claude Code
-    // session in that folder (the user's model, settings and CLAUDE.md).
+    // session in that folder (the user's model, settings and CLAUDE.md),
+    // except that they can't reach anything outside it (boundaryOptions).
     let session: ReturnType<QueryFn>;
     try {
       // Never start a session whose settings could bill a paid backend.
@@ -296,7 +301,12 @@ export class AgentManager extends EventEmitter {
               ? { permissions: { deny, ask } }
               : {}),
           },
-          hooks: { PreToolUse: [{ hooks: [this.guard(agent)] }] },
+          // Locked inside `cwd`: file tools and shell commands alike.
+          ...boundaryOptions(cwd, this.protectedDir),
+          // A guard that fails blocks the call instead of letting it through.
+          hooks: {
+            PreToolUse: [{ hooks: [this.guard(agent)], onFailure: 'block' }],
+          },
         },
       });
     } catch (err) {
@@ -334,17 +344,26 @@ export class AgentManager extends EventEmitter {
         `Already running ${running.length} agents (${names}), and the limit is ${max}. Wait for one to finish, or raise the limit in Settings.`,
       );
     }
-    for (const agent of idle.slice(0, excess)) this.retire(agent);
+    for (const agent of idle.slice(0, excess))
+      this.retire(agent, 'Closed to make room for a new agent.');
   }
 
-  // Close a finished agent to free its slot. Its card keeps the last result.
-  private retire(agent: Agent): void {
+  // Close an agent the app no longer wants running (not a failure). Its card
+  // keeps the last result.
+  private retire(agent: Agent, reason: string): void {
     agent.retired = true;
     agent.view.status = 'stopped';
     agent.queue.close();
     agent.session.close();
     this.denyAll(agent);
-    this.log(agent, 'Closed to make room for a new agent.');
+    this.log(agent, reason);
+  }
+
+  // Close every running agent, for example because the workspace changed and
+  // their folders may be outside the new one.
+  stopAll(reason: string): void {
+    for (const agent of this.agents.values())
+      if (this.isRunning(agent.view.project)) this.retire(agent, reason);
   }
 
   // True while the agent's session is alive and can take messages.
@@ -408,11 +427,15 @@ export class AgentManager extends EventEmitter {
 
   // A tool call that needs the user's yes or no. It waits on the card (and
   // is announced) until answered, cancelled, or the session ends.
+  // blockedPath: the path outside the agent's folder that made the SDK ask
+  // (a shell command naming it). That is refused without asking: no answer
+  // may take an agent outside its folder.
   private ask(
     agent: Agent,
     toolName: string,
     input: Record<string, unknown>,
     signal: AbortSignal,
+    blockedPath?: string,
   ): Promise<PermissionResult> {
     if (this.touchesProtected(input, agent.cwd)) {
       agent.deniedTools.add(toolName);
@@ -421,6 +444,14 @@ export class AgentManager extends EventEmitter {
         `Refused (app settings): ${describeTool(toolName, input)}`,
       );
       return Promise.resolve({ behavior: 'deny', message: PROTECTED_MESSAGE });
+    }
+    if (blockedPath && leavesDir({ path: blockedPath }, agent.cwd, agent.cwd)) {
+      agent.deniedTools.add(toolName);
+      this.log(
+        agent,
+        `Refused (outside its folder): ${describeTool(toolName, input)}`,
+      );
+      return Promise.resolve({ behavior: 'deny', message: OUTSIDE_MESSAGE });
     }
     if (
       signal.aborted ||
@@ -486,8 +517,9 @@ export class AgentManager extends EventEmitter {
   }
 
   // Runs before every tool call, in every mode. It refuses a call made in a
-  // looser mode than the app set (and stops the agent), and any call into
-  // the app's own folder.
+  // looser mode than the app set (and stops the agent), any call into the
+  // app's own folder, and a file tool's path outside the agent's folder (the
+  // SDK refuses those too; this is the app's own check).
   private guard(agent: Agent): HookCallback {
     const deny = (reason: string) => ({
       hookSpecificOutput: {
@@ -504,6 +536,8 @@ export class AgentManager extends EventEmitter {
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
       if (this.touchesProtected(toolInput, input.cwd || agent.cwd))
         return deny(PROTECTED_MESSAGE);
+      if (leavesDir(toolInput, agent.cwd, input.cwd || agent.cwd))
+        return deny(OUTSIDE_MESSAGE);
       return {};
     };
   }

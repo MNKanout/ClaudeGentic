@@ -1,6 +1,7 @@
 // The config file, ~/.voice-orchestrator/config.json. It sets the startup
-// permission mode, per-project modes, the orchestrator's model, where the
-// projects are, how many agents may run at once, and the speech voice. It is
+// permission mode, per-project modes, the orchestrator's model, the workspace
+// (the folder agents work in, and the only one they can reach), how many
+// agents may run at once, and the speech voice. It is
 // read at startup; the Settings panel saves its own changes back to it. If it
 // is missing it is created with the defaults; if it is invalid, the defaults
 // are used and the error is shown on the dashboard.
@@ -59,39 +60,53 @@ const MaxAgents = z
   .min(1, 'must be at least 1')
   .max(MAX_AGENTS_LIMIT, `must be at most ${MAX_AGENTS_LIMIT}`);
 
-export const ConfigSchema = z
-  .object({
-    // A model name or alias such as "haiku" or "claude-sonnet-4-5".
-    orchestratorModel: z
-      .string()
-      .regex(/^[A-Za-z0-9._\-[\]]+$/, 'must be a model name such as "haiku"')
-      .default('haiku'),
-    // Bypass is never a global mode: it is set per project or on a card.
-    defaultPermissionMode: z
-      .enum(['manual', 'acceptEdits', 'auto'], {
-        error:
-          'must be "manual", "acceptEdits" or "auto" (Bypass can only be set for one project)',
-      })
-      .default('manual'),
-    projectsRoot: z.string().trim().min(1).default('~/dev'),
-    maxAgents: MaxAgents.default(4),
-    // Per-project permission modes, by folder name.
-    projects: z
-      .record(
-        z.string().min(1),
-        z.object({ permissionMode: z.enum(MODES) }).strict(),
-      )
-      .default({}),
-    kokoroVoice: z
-      .enum(KOKORO_VOICES, {
-        error: 'must be an English Kokoro voice such as "af_heart"',
-      })
-      .default('af_heart'),
-    whisperModel: z
-      .literal(WHISPER_MODEL, { error: `must be "${WHISPER_MODEL}"` })
-      .default(WHISPER_MODEL),
-  })
-  .strict();
+// Before the workspace could be picked in Settings it was called
+// projectsRoot; a file that still says so keeps working.
+function renameProjectsRoot(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const { projectsRoot, ...rest } = raw as Record<string, unknown>;
+  if (projectsRoot === undefined || 'workspace' in rest) return raw;
+  return { ...rest, workspace: projectsRoot };
+}
+
+export const ConfigSchema = z.preprocess(
+  renameProjectsRoot,
+  z
+    .object({
+      // A model name or alias such as "haiku" or "claude-sonnet-4-5".
+      orchestratorModel: z
+        .string()
+        .regex(/^[A-Za-z0-9._\-[\]]+$/, 'must be a model name such as "haiku"')
+        .default('haiku'),
+      // Bypass is never a global mode: it is set per project or on a card.
+      defaultPermissionMode: z
+        .enum(['manual', 'acceptEdits', 'auto'], {
+          error:
+            'must be "manual", "acceptEdits" or "auto" (Bypass can only be set for one project)',
+        })
+        .default('manual'),
+      // Agents run here (or in a project folder inside it) and can't read or
+      // write anything else in the home folder.
+      workspace: z.string().trim().min(1).default('~/dev'),
+      maxAgents: MaxAgents.default(4),
+      // Per-project permission modes, by folder name.
+      projects: z
+        .record(
+          z.string().min(1),
+          z.object({ permissionMode: z.enum(MODES) }).strict(),
+        )
+        .default({}),
+      kokoroVoice: z
+        .enum(KOKORO_VOICES, {
+          error: 'must be an English Kokoro voice such as "af_heart"',
+        })
+        .default('af_heart'),
+      whisperModel: z
+        .literal(WHISPER_MODEL, { error: `must be "${WHISPER_MODEL}"` })
+        .default(WHISPER_MODEL),
+    })
+    .strict(),
+);
 
 export type Config = z.infer<typeof ConfigSchema>;
 

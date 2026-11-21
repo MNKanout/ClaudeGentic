@@ -43,7 +43,7 @@ describe('loadConfig', () => {
     expect(DEFAULT_CONFIG).toEqual({
       orchestratorModel: 'haiku',
       defaultPermissionMode: 'manual',
-      projectsRoot: '~/dev',
+      workspace: '~/dev',
       maxAgents: 4,
       projects: {},
       kokoroVoice: 'af_heart',
@@ -241,5 +241,25 @@ describe('saveConfig', () => {
     const file = write({ maxAgents: 2 });
     saveConfig({ ...DEFAULT_CONFIG, maxAgents: 9 }, file);
     expect(loadConfig(file).config.maxAgents).toBe(9);
+  });
+});
+
+describe('workspace', () => {
+  it('reads an older file that still calls it projectsRoot', () => {
+    const file = write({ projectsRoot: '~/code' });
+    expect(loadConfig(file)).toEqual({
+      config: { ...DEFAULT_CONFIG, workspace: '~/code' },
+    });
+  });
+
+  it('refuses a file that sets both names', () => {
+    const file = write({ projectsRoot: '~/code', workspace: '~/dev' });
+    expect(loadConfig(file).error).toContain('projectsRoot');
+  });
+
+  it('is not something the Settings panel can send', () => {
+    expect(SettingsUpdateSchema.safeParse({ workspace: '/' }).success).toBe(
+      false,
+    );
   });
 });

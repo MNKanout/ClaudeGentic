@@ -40,24 +40,25 @@ macOS asks for microphone access the first time: click Allow. The app starts the
 
 ## Using it
 
-- **Talk or type.** Say what you want, for example "start an agent in billing to fix the failing test" or "what is billing doing?". Your projects are the folders in `~/dev` (see `projectsRoot` below). The orchestrator says a short acknowledgement, starts the agent, and each agent gets a card on the left with its status, mode and recent activity.
+- **Talk or type.** Say what you want, for example "start an agent in billing to fix the failing test" or "what is billing doing?". Your projects are the folders in the workspace, `~/dev` unless you pick another in Settings. For a task across several projects ("check disk space in all of them"), the orchestrator starts one agent in the whole workspace rather than one per project. The orchestrator says a short acknowledgement, starts the agent, and each agent gets a card on the left with its status, mode and recent activity.
 - **Talk over it.** Speak while the app is talking and its speech stops at once; a reply still being written is cancelled. The Mute button stops the microphone.
 - **Talk to one agent.** Click its card (or its "Talk to it" button). What you say or type then goes straight to that agent, as your own words, until you click the card again or the × in the "Talking to" bar.
 - **Announcements.** The app says when an agent is done, when it stopped with an error, and when it needs your approval. It never starts these while you are talking: it waits until you finish.
 - **Approvals.** In Manual mode an agent asks before anything risky, for example "billing wants to run npm. Answer yes or no for billing." Answer yes or no out loud, say "allow billing" or "deny billing", or click Allow or Deny on its card. Only your own words or clicks can approve. A reply the app may have heard while it was talking (its own voice coming back) can't approve anything; it asks again instead.
 - **Permission modes.** Manual (asks first), Accept edits (may change files in its project), and Auto (Claude's safety classifier decides). Set the global mode in Settings, or one agent's mode on its card or by voice: "switch billing to accept edits", "set everything to manual". Bypass (never asks) can only be set by clicking an agent's card and confirming, or for a project in the config file. Never by voice and never globally.
 - **Settings.** The Settings button at the top opens the panel. "Agents at once" (1 to 12, 4 by default) caps how many agents run at the same time, because each one is its own Claude Code process. At the limit, the agent that finished the longest ago is closed to make room (its card keeps the last result); if every agent is still working, the new one is refused and the orchestrator says so. The global mode is set here too. Both are saved to the config file and apply to the next agent started.
+- **The workspace folder.** In Settings, "Change folder…" opens the Mac's folder dialog. Agents work in that folder, or in a project folder inside it, and are locked in: in every mode, Bypass included, their file tools can't read or change anything outside their own folder, and their shell commands run in the macOS sandbox, which can't read your home folder (or other disks) outside it or write anywhere outside it. System folders such as `/usr` stay readable so programs run, and so do `~/.gitconfig`, `~/.config/git` and the folders where tools are installed for you (`~/.local/bin`, `~/.nvm`, `~/.cargo/bin` and the like). A command that names a path outside is refused without asking: no answer can take an agent out of its folder. Other commands are asked about as usual, and even if you allow one, the sandbox still keeps it inside. One cost: tools that keep a cache in your home folder fail inside an agent for now, for example `npm install` (`~/.npm`) and `uv run` (`~/.cache/uv`). The home folder itself, a folder that holds it, `~/.voice-orchestrator` and `~/.claude` can't be picked. Changing the folder stops the agents that are running.
 - **The transcript** on the right shows what you said (marked "spoken") or typed, the orchestrator's replies, and the app's own lines (approvals, confirmations, announcements). Errors are red.
 
 ## The config file
 
-`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
+`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, `workspace`, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
 
 ```json
 {
   "orchestratorModel": "haiku",
   "defaultPermissionMode": "manual",
-  "projectsRoot": "~/dev",
+  "workspace": "~/dev",
   "maxAgents": 4,
   "projects": {
     "billing": { "permissionMode": "acceptEdits" }
@@ -69,7 +70,7 @@ macOS asks for microphone access the first time: click Allow. The app starts the
 
 - `orchestratorModel`: the model the orchestrator uses, such as `haiku` or `sonnet`. Agents use your normal Claude Code model.
 - `defaultPermissionMode`: the global mode at startup (the last one set), `manual`, `acceptEdits` or `auto`.
-- `projectsRoot`: the folder whose subfolders are your projects.
+- `workspace`: the folder agents work in, whose subfolders are your projects. Set it with "Change folder…" in Settings. (Older files that call it `projectsRoot` still work.)
 - `maxAgents`: how many agents may run at once, 1 to 12.
 - `projects`: a mode per project folder, which wins over the global mode. This is the only place besides a card click where `bypass` is allowed.
 - `kokoroVoice`: an English Kokoro voice, such as `af_heart`, `am_michael` or `bf_emma`.

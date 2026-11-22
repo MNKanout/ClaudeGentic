@@ -10,6 +10,7 @@ import type {
   McpSdkServerConfigWithInstance,
   SDKMessage,
 } from '@anthropic-ai/claude-agent-sdk';
+import type { Provider } from '../shared/types';
 import type { QueryFn } from './agentManager';
 import {
   MessageQueue,
@@ -22,7 +23,7 @@ import {
 import { SentenceSplitter } from './sentences';
 import { TOOL_NAMES, TOOL_SERVER } from './tools';
 
-const SYSTEM_PROMPT = `You are a voice assistant that manages Claude Code agents working in the user's software projects.
+const SYSTEM_PROMPT = `You are a voice assistant that manages coding agents working in the user's software projects.
 
 Your replies will be spoken aloud, so keep each one to one to three short sentences in plain words. No markdown, lists, code or file paths unless asked.
 
@@ -58,15 +59,24 @@ export class Orchestrator extends EventEmitter {
   // is not reported, and spoken, a second time.
   private apiErrorReported = false;
 
+  private billingFn: () => string | undefined;
+
   constructor(
     private queryFn: QueryFn,
     private toolServer: McpSdkServerConfigWithInstance,
     private model: string,
     // It loads no settings files, but managed settings still apply.
-    private billing: () => string | undefined = () =>
-      paidSettings(settingsFiles()),
+    billing?: () => string | undefined,
+    private claudeConfigDir?: string,
+    private provider: Provider = 'claude',
   ) {
     super();
+    this.billingFn =
+      billing ??
+      (() =>
+        paidSettings(
+          settingsFiles(undefined, undefined, this.claudeConfigDir),
+        ));
   }
 
   isBusy(): boolean {
@@ -128,7 +138,7 @@ export class Orchestrator extends EventEmitter {
   }
 
   private startSession(): void {
-    const risk = this.billing();
+    const risk = this.billingFn();
     if (risk) throw new Error(risk);
     const queue = new MessageQueue();
     const session = this.queryFn({
@@ -136,7 +146,12 @@ export class Orchestrator extends EventEmitter {
       options: {
         model: this.model,
         systemPrompt: SYSTEM_PROMPT,
-        env: cleanEnv(),
+        env: cleanEnv(
+          process.env,
+          this.claudeConfigDir
+            ? { claudeConfigDir: this.claudeConfigDir }
+            : undefined,
+        ),
         tools: [],
         settingSources: [],
         // Without a mode and with no settings loaded, a session starts in
@@ -151,18 +166,20 @@ export class Orchestrator extends EventEmitter {
     this.queue = queue;
     this.session = session;
     // Confirm the login before anything is sent: a session that would bill
-    // something other than the Max plan is closed unused.
-    this.ready = checkAccount(session).then((reason) => {
-      if (reason && this.session === session) {
-        this.emit('failure', reason);
-        this.queue?.close();
-        session.close();
-        this.queue = undefined;
-        this.session = undefined;
-        this.setBusy(false);
-      }
-      return reason;
-    });
+    // something other than the user's subscription is closed unused.
+    this.ready = checkAccount(session, undefined, this.provider).then(
+      (reason) => {
+        if (reason && this.session === session) {
+          this.emit('failure', reason);
+          this.queue?.close();
+          session.close();
+          this.queue = undefined;
+          this.session = undefined;
+          this.setBusy(false);
+        }
+        return reason;
+      },
+    );
     // Flags about the old session's turn mean nothing to a new session.
     this.interrupted = false;
     this.apiErrorReported = false;

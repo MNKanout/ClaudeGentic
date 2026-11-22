@@ -10,27 +10,44 @@ import {
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import {
   type AppState,
+  type AuthState,
   MODES,
   type Mode,
+  PROVIDERS,
+  type Provider,
   type TranscriptEntry,
 } from './shared/types';
 import { AgentManager, type Outcome, type QueryFn } from './main/agentManager';
+import { createAntigravityQueryFn } from './main/antigravity';
+import {
+  antigravityPaidSettings,
+  checkAntigravityAuth,
+  checkClaudeAuth,
+  signInAntigravity,
+  signInClaude,
+  signOutAntigravity,
+  signOutClaude,
+} from './main/auth';
 import { Commands } from './main/commands';
 import {
   type Config,
   SettingsUpdateSchema,
+  antigravityDataDir,
+  claudeDataDir,
   configPath,
   expandHome,
   loadConfig,
   saveConfig,
 } from './main/config';
+import { type McpHttpServer, startMcpHttpServer } from './main/mcpHttp';
 import { Orchestrator } from './main/orchestrator';
 import { LINES, checkWorkspace } from './main/permissions';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
-import { buildToolServer, createToolHandlers } from './main/tools';
+import { TOOL_SERVER, buildToolServer, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
 import { VoiceBridge } from './main/voiceBridge';
 import { VoiceProcess } from './main/voiceProcess';
@@ -67,6 +84,9 @@ app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 // fields take effect when the app restarts. Automated tests may point at
 // their own config file.
 const CONFIG_FILE = (TEST_MODE && process.env.VO_TEST_CONFIG) || configPath();
+const APP_DIR = path.dirname(CONFIG_FILE);
+const CLAUDE_DIR = claudeDataDir(APP_DIR);
+const AGY_DIR = antigravityDataDir(APP_DIR);
 const loaded = loadConfig(CONFIG_FILE);
 let config: Config = loaded.config;
 let configError = loaded.error;
@@ -77,7 +97,10 @@ const MAX_TRANSCRIPT = 200;
 let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
+let mcpHttp: McpHttpServer | undefined;
 let voice: VoiceProcess | undefined;
+let auth: AuthState = { status: 'checking' };
+let coreBridgeCleanup: (() => void) | undefined;
 // Whether the user turned voice on. It starts off: the microphone is not
 // opened and the voice process (about 2 GB of speech models) is not running
 // until they do. Automated tests start with it on, for their fake mic.
@@ -102,6 +125,7 @@ let target: string | undefined;
 
 function state(): AppState {
   return {
+    auth,
     agents: manager?.list() ?? [],
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
@@ -135,22 +159,96 @@ function addTranscript(
   broadcast();
 }
 
-// Load the SDK and build the agent manager and orchestrator.
-async function startCore(): Promise<void> {
-  const sdk = await loadSdk();
-  const queryFn = sdk.query as unknown as QueryFn;
-  manager = new AgentManager(queryFn, {
-    globalMode: config.defaultPermissionMode,
-    projectModes: Object.fromEntries(
-      Object.entries(config.projects).map(([name, p]) => [
-        name,
-        p.permissionMode,
-      ]),
-    ),
-    // Agents may not touch the config file (it could give them Bypass).
-    protectedDir: path.dirname(CONFIG_FILE),
-    maxAgents: () => config.maxAgents,
-  });
+async function stopCore(reason = 'Stopped.'): Promise<void> {
+  target = undefined;
+  conversation?.dispose();
+  conversation = undefined;
+  commands = undefined;
+  orchestrator?.close();
+  orchestrator = undefined;
+  manager?.stopAll(reason);
+  manager?.closeAll();
+  manager = undefined;
+  await mcpHttp?.close();
+  mcpHttp = undefined;
+  coreBridgeCleanup?.();
+  coreBridgeCleanup = undefined;
+}
+
+// Build the agent manager and orchestrator for the signed-in provider.
+async function startCore(provider: Provider): Promise<void> {
+  await stopCore('Stopped: restarting.');
+  const projectModes = Object.fromEntries(
+    Object.entries(config.projects).map(([name, p]) => [
+      name,
+      p.permissionMode,
+    ]),
+  );
+
+  if (provider === 'claude') {
+    const sdk = await loadSdk();
+    const queryFn = sdk.query as unknown as QueryFn;
+    manager = new AgentManager(queryFn, {
+      globalMode: config.defaultPermissionMode,
+      projectModes,
+      // Agents may not touch the app folder (config or standalone logins).
+      protectedDir: APP_DIR,
+      claudeConfigDir: CLAUDE_DIR,
+      provider: 'claude',
+      maxAgents: () => config.maxAgents,
+    });
+    const handlers = createToolHandlers(
+      manager,
+      workspace,
+      TEST_MODE ? ['vo-sandbox'] : undefined,
+    );
+    orchestrator = new Orchestrator(
+      queryFn,
+      buildToolServer(sdk, handlers),
+      config.orchestratorModel,
+      undefined,
+      CLAUDE_DIR,
+      'claude',
+    );
+  } else {
+    const workerQueryFn = createAntigravityQueryFn({
+      antigravityDir: AGY_DIR,
+      protectedDir: APP_DIR,
+    });
+    manager = new AgentManager(workerQueryFn, {
+      globalMode: config.defaultPermissionMode,
+      projectModes,
+      protectedDir: APP_DIR,
+      provider: 'antigravity',
+      billing: (cwd) => antigravityPaidSettings(AGY_DIR, cwd),
+      rules: () => ({ deny: [], ask: [] }),
+      maxAgents: () => config.maxAgents,
+    });
+    const handlers = createToolHandlers(
+      manager,
+      workspace,
+      TEST_MODE ? ['vo-sandbox'] : undefined,
+    );
+    mcpHttp = await startMcpHttpServer(handlers);
+    const orchQueryFn = createAntigravityQueryFn({
+      antigravityDir: AGY_DIR,
+      mcpServer: { url: mcpHttp.url, secret: mcpHttp.secret },
+      protectedDir: APP_DIR,
+    });
+    const dummyServer = {
+      type: 'sdk',
+      name: TOOL_SERVER,
+    } as unknown as McpSdkServerConfigWithInstance;
+    orchestrator = new Orchestrator(
+      orchQueryFn,
+      dummyServer,
+      config.antigravityOrchestratorModel,
+      () => antigravityPaidSettings(AGY_DIR),
+      undefined,
+      'antigravity',
+    );
+  }
+
   manager.on('change', broadcast);
   // The global mode (from the dashboard or by voice) is the next start's.
   manager.on('global-mode', (mode: Config['defaultPermissionMode']) =>
@@ -169,31 +267,28 @@ async function startCore(): Promise<void> {
   );
   // The voice process speaks prompts only once the user is quiet, and says
   // when: only then can a prompt be answered by voice.
-  bridge.on('spoken', (id: string, epoch: number) =>
-    commands?.spoken(id, epoch),
-  );
+  const onSpoken = (id: string, epoch: number) => commands?.spoken(id, epoch);
+  // If the voice process went away, a prompt may not have been heard: a
+  // bare yes must not answer it (named answers and clicks still work).
+  const onVoiceLost = () => commands?.voiceLost();
+  // Voice is back: ask again about requests that were never heard.
+  const onVoiceBack = () => commands?.voiceBack();
+  bridge.on('spoken', onSpoken);
+  bridge.on('disconnected', onVoiceLost);
+  bridge.on('session-lost', onVoiceLost);
+  bridge.on('session-up', onVoiceBack);
+  coreBridgeCleanup = () => {
+    bridge.off('spoken', onSpoken);
+    bridge.off('disconnected', onVoiceLost);
+    bridge.off('session-lost', onVoiceLost);
+    bridge.off('session-up', onVoiceBack);
+  };
+
   // A short announcement when an agent finishes, never its own words.
   manager.on('finished', (project: string, outcome: Outcome) =>
     outcome === 'done'
       ? commands?.notify(LINES.finished(project))
       : commands?.notify(LINES.failed(project), 'error'),
-  );
-  // If the voice process went away, a prompt may not have been heard: a
-  // bare yes must not answer it (named answers and clicks still work).
-  bridge.on('disconnected', () => commands?.voiceLost());
-  bridge.on('session-lost', () => commands?.voiceLost());
-  // Voice is back: ask again about requests that were never heard.
-  bridge.on('session-up', () => commands?.voiceBack());
-  // Automated tests may only touch the throwaway ~/dev/vo-sandbox.
-  const handlers = createToolHandlers(
-    manager,
-    workspace,
-    TEST_MODE ? ['vo-sandbox'] : undefined,
-  );
-  orchestrator = new Orchestrator(
-    queryFn,
-    buildToolServer(sdk, handlers),
-    config.orchestratorModel,
   );
   orchestrator.on('reply', (text: string) =>
     addTranscript('orchestrator', text),
@@ -220,6 +315,7 @@ async function startCore(): Promise<void> {
     );
     orchestrator.start();
   }
+  broadcast();
 }
 
 // Save a change to the config file and show it. A file that failed to load is
@@ -250,14 +346,70 @@ function updateConfig(change: Partial<Config>): boolean {
   }
 }
 
-const coreReady = startCore().catch((err: unknown) => {
-  addTranscript(
-    'system',
-    `Could not start: ${err instanceof Error ? err.message : String(err)}`,
-    undefined,
-    'error',
-  );
-});
+let authEpoch = 0;
+let coreReady: Promise<void> = Promise.resolve();
+
+// Serialize all auth and core transitions with a monotonic generation counter
+// so overlapping clicks or slow probes can never write stale state or start
+// the wrong provider.
+function enqueueAuthTransition(
+  fn: (epoch: number) => Promise<void>,
+): Promise<void> {
+  const epoch = ++authEpoch;
+  const next = coreReady.then(() => fn(epoch));
+  coreReady = next.catch(() => {});
+  return next;
+}
+
+function initAuthAndCore(): Promise<void> {
+  return enqueueAuthTransition(async (epoch) => {
+    try {
+      if (TEST_MODE) {
+        const provider = config.provider ?? 'claude';
+        if (epoch !== authEpoch) return;
+        auth = { status: 'signed-in', provider, plan: 'Test Mode' };
+        await startCore(provider);
+        return;
+      }
+      if (!config.provider) {
+        if (epoch !== authEpoch) return;
+        auth = { status: 'signed-out' };
+        broadcast();
+        return;
+      }
+      const provider = config.provider;
+      auth = { status: 'checking', provider };
+      broadcast();
+      const checked =
+        provider === 'claude'
+          ? await checkClaudeAuth({ claudeConfigDir: CLAUDE_DIR })
+          : await checkAntigravityAuth({ antigravityDir: AGY_DIR });
+      if (epoch !== authEpoch) return;
+      auth = checked;
+      if (checked.status === 'signed-in') {
+        await startCore(provider);
+      } else {
+        broadcast();
+      }
+    } catch (err) {
+      if (epoch !== authEpoch) return;
+      auth = {
+        provider: config.provider,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      };
+      broadcast();
+      addTranscript(
+        'system',
+        `Could not start: ${err instanceof Error ? err.message : String(err)}`,
+        undefined,
+        'error',
+      );
+    }
+  });
+}
+
+void initAuthAndCore();
 
 // Only the app's own window gets the state or the voice secret.
 ipcMain.handle('get-state', (event) => (fromApp(event) ? state() : undefined));
@@ -277,6 +429,107 @@ function isMode(value: unknown): value is Mode {
     typeof value === 'string' && (MODES as readonly string[]).includes(value)
   );
 }
+
+function isProvider(value: unknown): value is Provider {
+  return (
+    typeof value === 'string' &&
+    (PROVIDERS as readonly string[]).includes(value)
+  );
+}
+
+ipcMain.handle('sign-in', async (event, provider: unknown) => {
+  if (!fromApp(event) || !isProvider(provider)) return;
+  if (auth.status === 'signing-in') return;
+  await enqueueAuthTransition(async (epoch) => {
+    if (epoch !== authEpoch) return;
+    await stopCore('Stopped: signing in.');
+    if (epoch !== authEpoch) return;
+    auth = { provider, status: 'signing-in' };
+    broadcast();
+    try {
+      const res =
+        provider === 'claude'
+          ? await signInClaude({ claudeConfigDir: CLAUDE_DIR })
+          : await signInAntigravity({ antigravityDir: AGY_DIR });
+      if (epoch !== authEpoch) return;
+      auth = res;
+      if (res.status === 'signed-in') {
+        updateConfig({ provider });
+        await startCore(provider);
+      }
+    } catch (err) {
+      if (epoch !== authEpoch) return;
+      auth = {
+        provider,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      if (epoch === authEpoch) broadcast();
+    }
+  });
+});
+
+ipcMain.handle('switch-provider', async (event, provider: unknown) => {
+  if (!fromApp(event) || !isProvider(provider)) return;
+  if (auth.status === 'signing-in') return;
+  if (auth.provider === provider && auth.status === 'signed-in') return;
+  await enqueueAuthTransition(async (epoch) => {
+    if (epoch !== authEpoch) return;
+    await stopCore('Stopped: provider changed.');
+    if (epoch !== authEpoch) return;
+    auth = { provider, status: 'checking' };
+    broadcast();
+    try {
+      const checked =
+        provider === 'claude'
+          ? await checkClaudeAuth({ claudeConfigDir: CLAUDE_DIR })
+          : await checkAntigravityAuth({ antigravityDir: AGY_DIR });
+      if (epoch !== authEpoch) return;
+      auth = checked;
+      if (checked.status === 'signed-in') {
+        updateConfig({ provider });
+        await startCore(provider);
+      }
+    } catch (err) {
+      if (epoch !== authEpoch) return;
+      auth = {
+        provider,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      if (epoch === authEpoch) broadcast();
+    }
+  });
+});
+
+ipcMain.handle('sign-out', async (event) => {
+  if (!fromApp(event)) return;
+  const current = auth.provider ?? config.provider;
+  // Immediately mark signed-out so any in-flight checking/signing-in probe
+  // knows it has been superseded when authEpoch bumps.
+  auth = { status: 'signed-out' };
+  broadcast();
+  await enqueueAuthTransition(async (epoch) => {
+    if (epoch !== authEpoch) return;
+    await stopCore('Stopped: signed out.');
+    if (epoch !== authEpoch) return;
+    try {
+      if (current === 'claude') {
+        await signOutClaude({ claudeConfigDir: CLAUDE_DIR });
+      } else if (current === 'antigravity') {
+        await signOutAntigravity({ antigravityDir: AGY_DIR });
+      }
+    } catch {
+      // Best-effort sign-out; clear local provider state either way.
+    }
+    if (epoch !== authEpoch) return;
+    updateConfig({ provider: undefined });
+    auth = { status: 'signed-out' };
+    broadcast();
+  });
+});
 
 // The global switch on the dashboard. Bypass is never global.
 ipcMain.on('set-global-mode', (event, mode: unknown) => {
@@ -507,6 +760,8 @@ app.on('before-quit', (event) => {
   bridge.disconnect();
   orchestrator?.close();
   manager?.closeAll();
+  void mcpHttp?.close();
+  mcpHttp = undefined;
   if (quitting) return;
   quitting = true;
   if (!voice) return;

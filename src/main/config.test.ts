@@ -13,6 +13,8 @@ import {
   DEFAULT_CONFIG,
   KOKORO_VOICES,
   SettingsUpdateSchema,
+  antigravityDataDir,
+  claudeDataDir,
   expandHome,
   loadConfig,
   saveConfig,
@@ -42,6 +44,7 @@ describe('loadConfig', () => {
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(DEFAULT_CONFIG);
     expect(DEFAULT_CONFIG).toEqual({
       orchestratorModel: 'haiku',
+      antigravityOrchestratorModel: 'gemini-3.8-flash',
       defaultPermissionMode: 'manual',
       workspace: '~/dev',
       maxAgents: 4,
@@ -261,5 +264,51 @@ describe('workspace', () => {
     expect(SettingsUpdateSchema.safeParse({ workspace: '/' }).success).toBe(
       false,
     );
+  });
+});
+
+describe('provider config and data dirs', () => {
+  it('accepts claude or antigravity provider and rejects unknown ones', () => {
+    expect(loadConfig(write({ provider: 'claude' })).config.provider).toBe(
+      'claude',
+    );
+    expect(loadConfig(write({ provider: 'antigravity' })).config.provider).toBe(
+      'antigravity',
+    );
+    expect(loadConfig(write({ provider: 'openai' })).error).toContain(
+      'provider',
+    );
+  });
+
+  it('validates antigravityOrchestratorModel', () => {
+    expect(
+      loadConfig(write({ antigravityOrchestratorModel: 'gemini-3.8-pro' }))
+        .config.antigravityOrchestratorModel,
+    ).toBe('gemini-3.8-pro');
+    expect(
+      loadConfig(write({ antigravityOrchestratorModel: 'bad model!' })).error,
+    ).toContain('antigravityOrchestratorModel');
+  });
+
+  it('computes standalone claude and antigravity data directories inside appDir', () => {
+    expect(claudeDataDir('/tmp/vo-app')).toBe(
+      path.join('/tmp/vo-app', 'claude'),
+    );
+    expect(antigravityDataDir('/tmp/vo-app')).toBe(
+      path.join('/tmp/vo-app', 'antigravity'),
+    );
+  });
+
+  it('loads legacy config files without provider or antigravityOrchestratorModel and roundtrips provider', () => {
+    const legacy = loadConfig(write({ orchestratorModel: 'sonnet' }));
+    expect(legacy.error).toBeUndefined();
+    expect(legacy.config.provider).toBeUndefined();
+    expect(legacy.config.antigravityOrchestratorModel).toBe('gemini-3.8-flash');
+
+    const file = tempFile();
+    saveConfig({ ...DEFAULT_CONFIG, provider: 'antigravity' }, file);
+    expect(loadConfig(file).config.provider).toBe('antigravity');
+
+    expect(loadConfig(write({ provider: null })).error).toContain('provider');
   });
 });

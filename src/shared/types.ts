@@ -1,5 +1,24 @@
 // Types shared by the main process (Node) and the renderer (React).
 
+// Supported coding agent providers.
+export const PROVIDERS = ['claude', 'antigravity'] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+export type AuthStatus =
+  | 'checking'
+  | 'signed-out'
+  | 'signing-in'
+  | 'signed-in'
+  | 'error';
+
+export type AuthState = {
+  provider?: Provider;
+  status: AuthStatus;
+  account?: string;
+  plan?: string;
+  error?: string;
+};
+
 export type AgentStatus = 'starting' | 'working' | 'idle' | 'error' | 'stopped';
 
 // Permission modes, from strictest to loosest. Manual asks before anything
@@ -63,6 +82,7 @@ export type VoiceState = {
 };
 
 export type AppState = {
+  auth: AuthState;
   agents: AgentView[];
   transcript: TranscriptEntry[];
   orchestratorBusy: boolean;
@@ -123,6 +143,10 @@ export type RendererApi = {
   answerApproval(project: string, id: string, allow: boolean): void;
   // Talk to this agent instead of the orchestrator; undefined to stop.
   setTarget(project: string | undefined): void;
+  // Standalone provider authentication.
+  signIn(provider: Provider): Promise<void>;
+  signOut(): Promise<void>;
+  switchProvider(provider: Provider): Promise<void>;
   // True only when the app was started for an automated test.
   testMode: boolean;
 };

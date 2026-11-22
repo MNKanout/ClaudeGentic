@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   MANAGED_SETTINGS,
   checkAccount,
+  cleanEnv,
   paidSettings,
   settingsFiles,
 } from './sdk';
@@ -45,6 +49,8 @@ describe('paidSettings', () => {
     'CLAUDE_CODE_USE_BEDROCK',
     'CLAUDE_CODE_USE_VERTEX',
     'CLAUDE_CODE_USE_FOUNDRY',
+    'CLAUDE_CONFIG_DIR',
+    'CLAUDE_CODE_OAUTH_TOKEN',
     'AWS_BEARER_TOKEN_BEDROCK',
   ])('refuses an "env" block that sets %s', (name) => {
     const read = reader({ s: JSON.stringify({ env: { [name]: 'x-value' } }) });
@@ -69,6 +75,61 @@ describe('paidSettings', () => {
     ]);
     // The orchestrator loads no settings files: only managed ones apply.
     expect(settingsFiles(undefined, '/home/u')).toEqual([MANAGED_SETTINGS]);
+    // Standalone CLAUDE_CONFIG_DIR checks the isolated settings.json even with no cwd.
+    expect(settingsFiles(undefined, '/home/u', '/app/claude')).toEqual([
+      MANAGED_SETTINGS,
+      '/app/claude/settings.json',
+    ]);
+    expect(settingsFiles('/dev/billing', '/home/u', '/app/claude')).toEqual([
+      MANAGED_SETTINGS,
+      '/app/claude/settings.json',
+      '/dev/billing/.claude/settings.json',
+      '/dev/billing/.claude/settings.local.json',
+    ]);
+  });
+
+  it('cleanEnv strips Anthropic, Claude, Gemini and Google API keys and sets CLAUDE_CONFIG_DIR', () => {
+    const dir = path.join(
+      mkdtempSync(path.join(os.tmpdir(), 'vo-sdk-env-')),
+      'claude',
+    );
+    try {
+      const env = cleanEnv(
+        {
+          PATH: '/usr/bin',
+          ANTHROPIC_API_KEY: 'sk-ant',
+          CLAUDE_CODE_OAUTH_TOKEN: 'tok',
+          GEMINI_API_KEY: 'gem',
+          GOOGLE_API_KEY: 'goog',
+          GOOGLE_GENAI_USE_VERTEXAI: 'true',
+          AWS_BEARER_TOKEN_BEDROCK: 'bed',
+          GOOGLE_APPLICATION_CREDENTIALS: '/tmp/creds.json',
+          GOOGLE_CLOUD_PROJECT: 'proj',
+          GOOGLE_CLOUD_LOCATION: 'us-central1',
+          KEEP_ME: '1',
+        },
+        { claudeConfigDir: dir },
+      );
+      expect(env).toEqual({
+        PATH: '/usr/bin',
+        KEEP_ME: '1',
+        CLAUDE_CONFIG_DIR: dir,
+      });
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    } finally {
+      rmSync(path.dirname(dir), { recursive: true, force: true });
+    }
+  });
+
+  it('cleanEnv without claudeConfigDir strips inherited CLAUDE_CONFIG_DIR and does not set it', () => {
+    const env = cleanEnv({
+      PATH: '/usr/bin',
+      CLAUDE_CONFIG_DIR: '/Users/me/.claude',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      KEEP: 'yes',
+    });
+    expect(env).toEqual({ PATH: '/usr/bin', KEEP: 'yes' });
+    expect('CLAUDE_CONFIG_DIR' in env).toBe(false);
   });
 });
 
@@ -131,5 +192,15 @@ describe('checkAccount', () => {
     expect(
       await checkAccount({ accountInfo: () => new Promise(() => {}) }, 10),
     ).toContain('did not answer');
+  });
+
+  it('uses Google/Antigravity wording when provider is antigravity', async () => {
+    const res = await checkAccount(
+      { accountInfo: async () => ({}) as never },
+      100,
+      'antigravity',
+    );
+    expect(res).toContain('Antigravity');
+    expect(res).not.toContain('claude auth login');
   });
 });

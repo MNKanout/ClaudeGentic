@@ -15,7 +15,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { MAX_AGENTS_LIMIT, MODES } from '../shared/types';
+import { MAX_AGENTS_LIMIT, MODES, PROVIDERS } from '../shared/types';
 
 // The voice process pins this exact model (voice/models.py), so it is the
 // only one the config accepts.
@@ -73,11 +73,21 @@ export const ConfigSchema = z.preprocess(
   renameProjectsRoot,
   z
     .object({
+      // Selected provider ('claude' or 'antigravity'), undefined until user signs in.
+      provider: z.enum(PROVIDERS).optional(),
       // A model name or alias such as "haiku" or "claude-sonnet-4-5".
       orchestratorModel: z
         .string()
         .regex(/^[A-Za-z0-9._\-[\]]+$/, 'must be a model name such as "haiku"')
         .default('haiku'),
+      // Antigravity model for the orchestrator.
+      antigravityOrchestratorModel: z
+        .string()
+        .regex(
+          /^[A-Za-z0-9._\-[\]]+$/,
+          'must be a model name such as "gemini-3.8-flash"',
+        )
+        .default('gemini-3.8-flash'),
       // Bypass is never a global mode: it is set per project or on a card.
       defaultPermissionMode: z
         .enum(['manual', 'acceptEdits', 'auto'], {
@@ -125,6 +135,14 @@ export function configDir(home = os.homedir()): string {
 
 export function configPath(home = os.homedir()): string {
   return path.join(configDir(home), 'config.json');
+}
+
+export function claudeDataDir(appDir = configDir()): string {
+  return path.join(appDir, 'claude');
+}
+
+export function antigravityDataDir(appDir = configDir()): string {
+  return path.join(appDir, 'antigravity');
 }
 
 export function expandHome(p: string, home = os.homedir()): string {

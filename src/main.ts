@@ -1,11 +1,13 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   type IpcMainEvent,
   ipcMain,
   session,
   systemPreferences,
 } from 'electron';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 import {
@@ -25,7 +27,7 @@ import {
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
-import { LINES } from './main/permissions';
+import { LINES, checkWorkspace } from './main/permissions';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, createToolHandlers } from './main/tools';
@@ -68,7 +70,8 @@ const CONFIG_FILE = (TEST_MODE && process.env.VO_TEST_CONFIG) || configPath();
 const loaded = loadConfig(CONFIG_FILE);
 let config: Config = loaded.config;
 let configError = loaded.error;
-const PROJECTS_ROOT = expandHome(config.projectsRoot);
+// The folder agents work in, and the only one they can reach.
+const workspace = () => expandHome(config.workspace);
 const MAX_TRANSCRIPT = 200;
 
 let mainWindow: BrowserWindow | undefined;
@@ -98,7 +101,7 @@ function state(): AppState {
     orchestratorBusy: orchestrator?.isBusy() ?? false,
     voice: voice?.state ?? { status: 'stopped' },
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
-    settings: { maxAgents: config.maxAgents },
+    settings: { maxAgents: config.maxAgents, workspace: workspace() },
     ...(target ? { target } : {}),
     ...(configError ? { configError } : {}),
   };
@@ -177,7 +180,7 @@ async function startCore(): Promise<void> {
   // Automated tests may only touch the throwaway ~/dev/vo-sandbox.
   const handlers = createToolHandlers(
     manager,
-    PROJECTS_ROOT,
+    workspace,
     TEST_MODE ? ['vo-sandbox'] : undefined,
   );
   orchestrator = new Orchestrator(
@@ -213,27 +216,31 @@ async function startCore(): Promise<void> {
 }
 
 // Save a change to the config file and show it. A file that failed to load is
-// left alone: saving would replace whatever the user wrote in it.
-function updateConfig(change: Partial<Config>): void {
+// left alone: saving would replace whatever the user wrote in it. Returns
+// whether the change was made.
+function updateConfig(change: Partial<Config>): boolean {
   if (loaded.error) {
     configError = `${loaded.error} Settings can't be saved until the file is fixed.`;
     broadcast();
-    return;
+    return false;
   }
   const next = { ...config, ...change };
   // An automated test without its own config file never touches the real one.
   if (TEST_MODE && !process.env.VO_TEST_CONFIG) {
     config = next;
     broadcast();
-    return;
+    return true;
   }
   try {
     saveConfig(next, CONFIG_FILE);
     config = next;
+    return true;
   } catch (err) {
     configError = `Could not save ${CONFIG_FILE}: ${err instanceof Error ? err.message : String(err)}`;
+    return false;
+  } finally {
+    broadcast();
   }
-  broadcast();
 }
 
 const coreReady = startCore().catch((err: unknown) => {
@@ -276,6 +283,35 @@ ipcMain.on('save-settings', (event, change: unknown) => {
   const parsed = SettingsUpdateSchema.safeParse(change);
   if (!parsed.success) return;
   updateConfig(parsed.data);
+});
+
+function realFolder(dir: string): string | undefined {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return undefined;
+  }
+}
+
+// "Change folder…" in Settings: the user picks the workspace in the Mac's own
+// folder dialog (the window never sends a path). Running agents are stopped:
+// their folders may be outside the new one. Returns why a folder was refused.
+ipcMain.handle('pick-workspace', async (event) => {
+  if (!fromApp(event) || !mainWindow) return undefined;
+  const picked = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose the folder agents can work in',
+    defaultPath: workspace(),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  const chosen = picked.filePaths[0];
+  if (picked.canceled || !chosen) return undefined;
+  const problem = checkWorkspace(chosen, undefined, path.dirname(CONFIG_FILE));
+  if (problem) return problem;
+  const real = realpathSync(chosen);
+  if (real === realFolder(workspace())) return undefined;
+  if (updateConfig({ workspace: real }))
+    manager?.stopAll('Stopped: the workspace folder changed.');
+  return undefined;
 });
 
 // A card's mode control: a mode, or null for the project's or global mode.

@@ -86,6 +86,9 @@ export const MAX_AGENTS_LIMIT = 12;
 export type Settings = {
   // How many agents may run at once.
   maxAgents: number;
+  // The folder agents work in (the whole folder, or a project folder inside
+  // it), and the only one they can read or change.
+  workspace: string;
 };
 
 // Where the renderer reaches the voice process, and the secret it must send.
@@ -98,7 +101,12 @@ export type RendererApi = {
   onState(callback: (state: AppState) => void): () => void;
   getVoiceConnectInfo(): Promise<VoiceConnectInfo | undefined>;
   setGlobalMode(mode: Mode): void;
-  saveSettings(change: Partial<Settings>): void;
+  // The Settings panel may change only the limit; the workspace is picked in
+  // the Mac's folder dialog (pickWorkspace).
+  saveSettings(change: Pick<Partial<Settings>, 'maxAgents'>): void;
+  // Opens the folder dialog. Resolves to why the folder was refused, if it
+  // was.
+  pickWorkspace(): Promise<string | undefined>;
   // mode undefined: back to the project's or global mode. Bypass needs
   // confirmed (the user confirmed it on the card).
   setAgentMode(

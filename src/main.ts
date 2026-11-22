@@ -78,6 +78,12 @@ let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
 let voice: VoiceProcess | undefined;
+// Whether the user turned voice on. It starts off: the microphone is not
+// opened and the voice process (about 2 GB of speech models) is not running
+// until they do. Automated tests start with it on, for their fake mic.
+let voiceOn = false;
+// Set once the app is quitting: voice is never started again after that.
+let quitting = false;
 let conversation: Conversation | undefined;
 let commands: Commands | undefined;
 // The control channel to the voice process (transcripts in, speech out).
@@ -100,6 +106,7 @@ function state(): AppState {
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
     voice: voice?.state ?? { status: 'stopped' },
+    voiceOn,
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
     settings: { maxAgents: config.maxAgents, workspace: workspace() },
     ...(target ? { target } : {}),
@@ -404,22 +411,52 @@ function allowMicrophoneOnly(): void {
   );
 }
 
-function startVoice(): void {
-  voice = new VoiceProcess({
+// The voice process, made once and then started and stopped.
+function voiceProcess(): VoiceProcess {
+  if (voice) return voice;
+  const made = new VoiceProcess({
     voiceDir: path.join(app.getAppPath(), 'voice'),
     allowedOrigin: appOrigin(appPage),
     kokoroVoice: config.kokoroVoice,
   });
-  voice.on('state', () => {
+  made.on('state', () => {
     // Follow the voice process: connect the control channel once it is
-    // ready (again, after a restart), drop it when it stops.
-    const info = voice?.connectInfo();
+    // ready (again, after a restart), drop it when it stops. The window
+    // connects (and opens the microphone) only while it is ready, and
+    // releases the microphone when it stops.
+    const info = made.connectInfo();
     if (info) bridge.connect(info.url, info.secret);
     else bridge.disconnect();
     broadcast();
   });
-  voice.start();
+  voice = made;
+  return made;
 }
+
+// The voice switch. Off stops the voice process: the microphone is released,
+// nothing is spoken, and its memory is freed. Typing still works. On starts
+// it again (and retries after an error).
+let askedForMic = false;
+function setVoice(on: boolean): void {
+  if (quitting) return;
+  voiceOn = on;
+  if (on) {
+    // The macOS microphone prompt, the first time voice is turned on.
+    if (!TEST_MODE && !askedForMic && process.platform === 'darwin') {
+      askedForMic = true;
+      void systemPreferences.askForMediaAccess('microphone');
+    }
+    voiceProcess().start();
+  } else {
+    void voice?.stop();
+  }
+  broadcast();
+}
+
+ipcMain.on('set-voice', (event, on: unknown) => {
+  if (!fromApp(event) || typeof on !== 'boolean') return;
+  setVoice(on);
+});
 
 const createWindow = () => {
   mainWindow = new BrowserWindow({
@@ -450,11 +487,8 @@ const createWindow = () => {
 
 app.whenReady().then(() => {
   allowMicrophoneOnly();
-  // Shows the macOS microphone prompt on first use. Tests use a fake mic.
-  if (!TEST_MODE && process.platform === 'darwin') {
-    void systemPreferences.askForMediaAccess('microphone');
-  }
-  startVoice();
+  // Voice starts off; the user turns it on. Tests use a fake mic.
+  if (TEST_MODE) setVoice(true);
   createWindow();
 
   // On OS X it's common to re-create a window in the app when the
@@ -469,13 +503,13 @@ app.whenReady().then(() => {
 // Stop every Claude session on quit, so no agent keeps working on its own,
 // and wait for the voice process to exit so no Python process is left behind.
 // stop() also cancels a restart that was waiting to run.
-let voiceStopped = false;
 app.on('before-quit', (event) => {
   bridge.disconnect();
   orchestrator?.close();
   manager?.closeAll();
-  if (!voice || voiceStopped) return;
-  voiceStopped = true;
+  if (quitting) return;
+  quitting = true;
+  if (!voice) return;
   const wasRunning = voice.running;
   const stopped = voice.stop();
   if (wasRunning) {

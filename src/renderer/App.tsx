@@ -10,6 +10,7 @@ const EMPTY: AppState = {
   transcript: [],
   orchestratorBusy: false,
   voice: { status: 'stopped' },
+  voiceOn: false,
   globalMode: 'manual',
   settings: { maxAgents: 4, workspace: '' },
 };
@@ -28,7 +29,6 @@ export function App() {
   const [mic, setMic] = useState<{ status: MicStatus; detail?: string }>({
     status: 'off',
   });
-  const [muted, setMuted] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const voice = useRef<VoiceClient>(undefined);
 
@@ -54,11 +54,6 @@ export function App() {
     return () => void voice.current?.disconnect();
   }, [port]);
 
-  const toggleMute = () => {
-    voice.current?.setMuted(!muted);
-    setMuted(!muted);
-  };
-
   const voiceText =
     state.voice.status === 'ready'
       ? MIC_LABEL[mic.status]
@@ -76,19 +71,27 @@ export function App() {
         <header className="voice-bar">
           <h1>Agents</h1>
           <span
-            className={`voice-state voice-${muted ? 'muted' : mic.status}`}
+            className={`voice-state voice-${
+              state.voice.status === 'ready'
+                ? mic.status
+                : state.voice.status === 'error'
+                  ? 'error'
+                  : state.voice.status === 'starting'
+                    ? 'connecting'
+                    : 'off'
+            }`}
             title={voiceDetail}
             data-testid="voice-state"
           >
-            {muted ? 'Muted' : voiceText}
+            {voiceText}
           </span>
           <button
             type="button"
-            onClick={toggleMute}
-            aria-pressed={muted}
-            data-testid="mute"
+            onClick={() => window.api.setVoice(!state.voiceOn)}
+            aria-pressed={state.voiceOn}
+            data-testid="voice-toggle"
           >
-            {muted ? 'Unmute' : 'Mute'}
+            {state.voiceOn ? 'Turn voice off' : 'Turn voice on'}
           </button>
           <button
             type="button"

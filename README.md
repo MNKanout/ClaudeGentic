@@ -36,12 +36,12 @@ Then start the app:
 npm start
 ```
 
-macOS asks for microphone access the first time: click Allow. The app starts the voice process itself (`uv run` in `voice/`), and stops it when you quit, so no Python process is left behind. If the voice process crashes, the app starts it again up to three times, then shows the error on the dashboard. If the models are missing, the dashboard says how to download them.
+The app opens with voice off: the microphone isn't touched and the voice process isn't running. Click "Turn voice on" to talk (macOS asks for microphone access the first time: click Allow); the app starts the voice process itself (`uv run` in `voice/`), which takes about 10 seconds. "Turn voice off" stops it again: the microphone is released (the macOS mic indicator goes away), nothing is spoken, and its memory (about 2 GB) is freed. Typing works either way. Quitting stops it too, so no Python process is left behind. If the voice process crashes, the app starts it again up to three times, then shows the error on the dashboard. If the models are missing, the dashboard says how to download them.
 
 ## Using it
 
 - **Talk or type.** Say what you want, for example "start an agent in billing to fix the failing test" or "what is billing doing?". Your projects are the folders in the workspace, `~/dev` unless you pick another in Settings. For a task across several projects ("check disk space in all of them"), the orchestrator starts one agent in the whole workspace rather than one per project. The orchestrator says a short acknowledgement, starts the agent, and each agent gets a card on the left with its status, mode and recent activity.
-- **Talk over it.** Speak while the app is talking and its speech stops at once; a reply still being written is cancelled. The Mute button stops the microphone.
+- **Talk over it.** Speak while the app is talking and its speech stops at once; a reply still being written is cancelled. "Turn voice off" stops listening and speaking altogether.
 - **Talk to one agent.** Click its card (or its "Talk to it" button). What you say or type then goes straight to that agent, as your own words, until you click the card again or the × in the "Talking to" bar.
 - **Announcements.** The app says when an agent is done, when it stopped with an error, and when it needs your approval. It never starts these while you are talking: it waits until you finish.
 - **Approvals.** In Manual mode an agent asks before anything risky, for example "billing wants to run npm. Answer yes or no for billing." Answer yes or no out loud, say "allow billing" or "deny billing", or click Allow or Deny on its card. Only your own words or clicks can approve. A reply the app may have heard while it was talking (its own voice coming back) can't approve anything; it asks again instead.

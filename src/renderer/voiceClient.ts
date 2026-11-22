@@ -33,7 +33,6 @@ const RECONNECT_MS = 2000;
 export class VoiceClient {
   private client?: PipecatClient;
   private player = new Audio();
-  private muted = false;
   private trace?: VoiceTrace;
   private watchdog?: ReturnType<typeof setInterval>;
   private retry?: ReturnType<typeof setTimeout>;
@@ -65,7 +64,7 @@ export class VoiceClient {
     });
     const client = new PipecatClient({
       transport,
-      enableMic: !this.muted,
+      enableMic: true,
       enableCam: false,
       callbacks: {
         onTrackStarted: (track) => {
@@ -157,11 +156,6 @@ export class VoiceClient {
         );
       }
     }, 1000);
-  }
-
-  setMuted(muted: boolean): void {
-    this.muted = muted;
-    this.client?.enableMic(!muted);
   }
 
   // Stop for good (until the next connect()).

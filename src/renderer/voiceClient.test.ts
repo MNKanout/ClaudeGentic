@@ -117,15 +117,6 @@ describe('VoiceClient', () => {
     expect(player.autoplay).toBe(true);
   });
 
-  it('keeps the mute across connections', async () => {
-    const { voice } = makeClient();
-    voice.setMuted(true);
-    const { client } = await connected(voice);
-    expect(client.options.enableMic).toBe(false);
-    voice.setMuted(false);
-    expect(client.micEnabled).toEqual([true]);
-  });
-
   it('reports a failed connection', async () => {
     const { voice, statuses } = makeClient();
     const done = voice.connect(INFO);
@@ -230,8 +221,6 @@ describe('VoiceClient', () => {
     await voice.disconnect();
     expect(client.disconnected).toBe(true);
     expect(player.srcObject).toBeNull();
-    voice.setMuted(true); // no client any more: nothing to call
-    expect(client.micEnabled).toEqual([]);
   });
 
   it('shows errors from the voice process', async () => {
@@ -441,13 +430,12 @@ describe('VoiceClient reconnect loop', () => {
     callbacks.onDisconnected();
     callbacks.onDisconnected();
     expect(vi.getTimerCount()).toBe(1); // one retry, no watchdog
-    voice.setMuted(true); // a mute meanwhile applies to the next attempt
 
     await advance(1999);
     expect(made()).toHaveLength(1);
     await advance(1);
     expect(made()).toHaveLength(2);
-    expect(newest().options.enableMic).toBe(false);
+    expect(newest().options.enableMic).toBe(true);
 
     // The voice process doesn't answer: every attempt fails at once.
     for (let attempt = 3; attempt <= 7; attempt++) {

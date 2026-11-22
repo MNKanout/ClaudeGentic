@@ -67,6 +67,9 @@ export type AppState = {
   transcript: TranscriptEntry[];
   orchestratorBusy: boolean;
   voice: VoiceState;
+  // Whether the user turned voice on (it starts off). Off: no microphone, no
+  // speech, no voice process.
+  voiceOn: boolean;
   // The mode new agents get when neither they nor their project set one.
   globalMode: Mode;
   // What the Settings panel shows and changes.
@@ -101,6 +104,9 @@ export type RendererApi = {
   onState(callback: (state: AppState) => void): () => void;
   getVoiceConnectInfo(): Promise<VoiceConnectInfo | undefined>;
   setGlobalMode(mode: Mode): void;
+  // The voice switch: on starts the voice process (and the microphone),
+  // off stops it and releases the microphone.
+  setVoice(on: boolean): void;
   // The Settings panel may change only the limit; the workspace is picked in
   // the Mac's folder dialog (pickWorkspace).
   saveSettings(change: Pick<Partial<Settings>, 'maxAgents'>): void;

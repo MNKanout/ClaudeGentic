@@ -14,6 +14,7 @@
 // Usage: node scripts/voice-e2e-test.mjs
 //   VO_E2E_BARGE_AFTER=<secs>  pause after the question before talking over
 //                               the reply (default 9; 0 = don't talk over it)
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { analyse } from './barge-in-analysis.mjs';
@@ -33,6 +34,17 @@ const QUESTION =
 const BARGE = 'Wait, stop.';
 const STORY =
   'Tell me a long story about the sea, in at least ten sentences, please.';
+
+// The app's voice process (Python, run by uv in voice/), if one is running.
+function voiceProcesses() {
+  try {
+    return execFileSync('pgrep', ['-fl', '[v]oice-orchestrator/voice'], {
+      encoding: 'utf8',
+    }).trim();
+  } catch {
+    return '';
+  }
+}
 
 const work = workDir('voice-e2e');
 const parts = [4, TASK, 45, QUESTION];
@@ -151,6 +163,31 @@ try {
   report.speechEvents = events
     .filter(([, name]) => name.startsWith('bot') || name === 'user-started')
     .map(([t, name]) => [Math.round((t - start) / 100) / 10, name]);
+
+  // The voice switch: off stops the voice process (and so the microphone),
+  // on brings it back.
+  checks.voiceProcessWhileOn = voiceProcesses() !== '';
+  await evaluate('window.api.setVoice(false)');
+  checks.voiceTurnsOff = Boolean(
+    await waitFor(
+      'voice to turn off',
+      async () => {
+        const now = await evaluate('window.api.getState()');
+        return now.voice.status === 'stopped' && !now.voiceOn;
+      },
+      20_000,
+    ),
+  );
+  checks.noVoiceProcessWhenOff = voiceProcesses() === '';
+  await evaluate('window.api.setVoice(true)');
+  checks.voiceTurnsBackOn = Boolean(
+    await waitFor(
+      'voice to come back',
+      async () =>
+        (await evaluate('window.api.getState()')).voice.status === 'ready',
+      120_000,
+    ),
+  );
 } catch (err) {
   report.error = String(err);
 } finally {

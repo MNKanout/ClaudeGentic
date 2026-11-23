@@ -165,6 +165,8 @@ export type AppState = {
   settings: Settings;
   // The project or agent the chat box talks to; none: Home (the orchestrator).
   target?: ChatTarget;
+  // Why the last message to it wasn't delivered (shown in its conversation).
+  targetNotice?: string;
   // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
   configError?: string;
 };

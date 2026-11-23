@@ -72,6 +72,8 @@ export function Transcript(props: {
   targetedAgent?: AgentView;
   // The picked agent has stopped: its conversation is read-only.
   readOnly?: boolean;
+  // Why the last message to the picked project or agent wasn't delivered.
+  notice?: string;
   voice?: VoiceControls;
   availableModels: ModelOption[];
   orchestratorModel?: string;
@@ -94,7 +96,7 @@ export function Transcript(props: {
   useLayoutEffect(() => {
     const el = list.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [last?.time, count, props.busy, props.target]);
+  }, [last?.time, count, props.busy, props.target, props.notice]);
 
   // Dictation: the words the user said land in the box, to edit and send.
   useEffect(
@@ -347,6 +349,17 @@ export function Transcript(props: {
                   <span />
                 </span>
                 <span>{thread.id} is working…</span>
+              </div>
+            )}
+            {props.notice && (
+              <div
+                className="message system error"
+                data-testid="thread-notice"
+                role="status"
+              >
+                <div className="message-bubble">
+                  <p>{props.notice}</p>
+                </div>
               </div>
             )}
           </>

@@ -134,6 +134,11 @@ const transcript: TranscriptEntry[] = [];
 // The project or agent the user picked: what they say or type goes to it
 // instead of the orchestrator (Home), until they go back to Home.
 let target: ChatTarget | undefined;
+// Why the user's last message to a project or agent wasn't delivered, shown
+// in that conversation while it's the one picked.
+let targetNotice: { name: string; text: string } | undefined;
+const targetName = () =>
+  target && ('agent' in target ? target.agent : target.project);
 // The orchestrator's tools, also used for Start again on a stopped card.
 let toolHandlers: ReturnType<typeof createToolHandlers> | undefined;
 let availableModels: ModelOption[] = [];
@@ -187,6 +192,9 @@ function state(): AppState {
       ...(modelCfg.agentEffort ? { agentEffort: modelCfg.agentEffort } : {}),
     },
     ...(target ? { target } : {}),
+    ...(targetNotice && targetNotice.name === targetName()
+      ? { targetNotice: targetNotice.text }
+      : {}),
     ...(configError ? { configError } : {}),
   };
 }
@@ -355,9 +363,12 @@ async function startCore(): Promise<void> {
       addTranscript,
       commands,
       {
-        current: () =>
-          target && ('agent' in target ? target.agent : target.project),
+        current: targetName,
         send: (_name, text) => sendToTarget(agents, projects(), target, text),
+        notice: (name, text) => {
+          targetNotice = text === undefined ? undefined : { name, text };
+          broadcast();
+        },
       },
       {
         active: () => dictating,

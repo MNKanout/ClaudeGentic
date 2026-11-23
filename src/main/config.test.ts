@@ -1,9 +1,14 @@
 import {
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -17,6 +22,7 @@ import {
   applyProviderModelUpdate,
   claudeDataDir,
   expandHome,
+  linkUserClaudeMd,
   loadConfig,
   providerModelConfig,
   saveConfig,
@@ -460,5 +466,50 @@ describe('model and effort config fields', () => {
         defaultPermissionMode: 'bypass',
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('linkUserClaudeMd', () => {
+  function setup() {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'vo-claudemd-'));
+    mkdirSync(path.join(home, '.claude'));
+    const source = path.join(home, '.claude', 'CLAUDE.md');
+    const claudeDir = path.join(home, '.voice-orchestrator', 'claude');
+    const link = path.join(claudeDir, 'CLAUDE.md');
+    return { home, source, claudeDir, link };
+  }
+
+  it("links the user's CLAUDE.md into the app's Claude folder, and unlinks it when it is gone", () => {
+    const { home, source, claudeDir, link } = setup();
+    linkUserClaudeMd(claudeDir, home);
+    expect(existsSync(link)).toBe(false);
+
+    writeFileSync(source, 'Never commit to main.');
+    linkUserClaudeMd(claudeDir, home);
+    expect(readlinkSync(link)).toBe(source);
+    expect(readFileSync(link, 'utf8')).toBe('Never commit to main.');
+    linkUserClaudeMd(claudeDir, home); // again: no change
+    expect(readlinkSync(link)).toBe(source);
+
+    unlinkSync(source);
+    linkUserClaudeMd(claudeDir, home);
+    expect(() => lstatSync(link)).toThrow();
+  });
+
+  it('leaves a CLAUDE.md the user put there, or a link of their own, alone', () => {
+    const { home, source, claudeDir, link } = setup();
+    writeFileSync(source, 'global');
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(link, 'app only');
+    linkUserClaudeMd(claudeDir, home);
+    expect(lstatSync(link).isSymbolicLink()).toBe(false);
+    expect(readFileSync(link, 'utf8')).toBe('app only');
+
+    unlinkSync(link);
+    const mine = path.join(home, 'mine.md');
+    writeFileSync(mine, 'mine');
+    symlinkSync(mine, link);
+    linkUserClaudeMd(claudeDir, home);
+    expect(readlinkSync(link)).toBe(mine);
   });
 });

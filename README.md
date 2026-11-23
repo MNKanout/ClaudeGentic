@@ -13,7 +13,7 @@ A personal Mac app for talking to an orchestrator that starts and checks Claude 
 
   The app looks for it in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and your `PATH`.
 
-- Either **Claude Code** (with a Claude Pro or Max subscription) or **Antigravity** (`agy`, with a Google AI subscription). On first start, the app asks you to sign in directly using a standalone login inside `~/.voice-orchestrator` (`claude/` or `antigravity/`), so your global `~/.claude` and `~/.gemini` settings are never touched. All paid API key and cloud backend environment variables (`ANTHROPIC_*`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_*`, `AWS_BEARER_TOKEN_BEDROCK`) are stripped from every session, so usage never bills a pay-as-you-go API key.
+- Either **Claude Code** (with a Claude Pro or Max subscription) or **Antigravity** (`agy`, with a Google AI subscription). On first start, the app asks you to sign in directly using a standalone login inside `~/.voice-orchestrator` (`claude/` or `antigravity/`), so your global `~/.claude` and `~/.gemini` settings are never touched. Claude agents still follow your own setup in `~/.claude`: the deny and ask rules in `~/.claude/settings.json` apply to them, and your global `~/.claude/CLAUDE.md` is linked into the app's Claude folder so they read it. Hooks in `~/.claude` are not run, since a hook could act outside an agent's folder. All paid API key and cloud backend environment variables (`ANTHROPIC_*`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_*`, `AWS_BEARER_TOKEN_BEDROCK`) are stripped from every session, so usage never bills a pay-as-you-go API key.
 
 ## First run
 

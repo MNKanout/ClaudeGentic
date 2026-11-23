@@ -2808,3 +2808,72 @@ describe('AgentManager model and effort controls', () => {
     manager.closeAll();
   });
 });
+
+describe('AgentManager, reading its own saved tool output', () => {
+  it('lets a Claude agent Read only its own session tool-results in the app folder', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'vo-own-output-'));
+    const appDir = path.join(root, '.voice-orchestrator');
+    const claudeDir = path.join(appDir, 'claude');
+    const own = path.join(claudeDir, 'projects', '-dev-billing', 'sess-1');
+    const other = path.join(claudeDir, 'projects', '-dev-website', 'sess-2');
+    mkdirSync(path.join(own, 'tool-results'), { recursive: true });
+    mkdirSync(path.join(other, 'tool-results'), { recursive: true });
+    writeFileSync(path.join(own, 'tool-results', 'out.txt'), 'long output');
+    writeFileSync(path.join(other, 'tool-results', 'out.txt'), 'secret');
+    writeFileSync(path.join(appDir, 'config.json'), '{}');
+    const cwd = path.join(root, 'billing');
+    mkdirSync(cwd);
+
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: appDir,
+      claudeConfigDir: claudeDir,
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    manager.start('billing', cwd, 'task');
+    const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
+    const run = (tool_name: string, tool_input: unknown) =>
+      hook(
+        { hook_event_name: 'PreToolUse', tool_name, tool_input, cwd } as never,
+        't',
+        { signal: new AbortController().signal },
+      );
+    const ownFile = path.join(own, 'tool-results', 'out.txt');
+    const denied = { hookSpecificOutput: { permissionDecision: 'deny' } };
+
+    // Before the session reports its id, nothing in the app folder is open.
+    expect(await run('Read', { file_path: ownFile })).toMatchObject(denied);
+
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      session_id: 'sess-1',
+    });
+    await tick();
+
+    expect(await run('Read', { file_path: ownFile })).toEqual({});
+    const canUse = sessions[0].options.canUseTool!;
+    const opts = { signal: new AbortController().signal } as never;
+    expect((await canUse('Read', { file_path: ownFile }, opts))?.behavior).toBe(
+      'allow',
+    );
+
+    // Another agent's output, the rest of the app folder, writes, and the
+    // shell stay refused.
+    for (const [tool, input] of [
+      ['Read', { file_path: path.join(other, 'tool-results', 'out.txt') }],
+      ['Read', { file_path: path.join(appDir, 'config.json') }],
+      ['Read', { file_path: path.join(own, 'transcript.jsonl') }],
+      ['Read', { file_path: `${own}/tool-results/../../../../config.json` }],
+      ['Write', { file_path: ownFile }],
+      ['Bash', { command: `cat ${ownFile}` }],
+    ] as const) {
+      expect(await run(tool, input)).toMatchObject(denied);
+    }
+    manager.closeAll();
+  });
+});

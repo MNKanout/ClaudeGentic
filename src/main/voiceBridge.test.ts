@@ -175,6 +175,23 @@ describe('VoiceBridge', () => {
     ]);
   });
 
+  it('says nothing while the user dictates, and reports it as not spoken', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    bridge.setSpeaking(false);
+    expect(bridge.say('Billing wants to run npm.', 1, { prompt: true })).toBe(
+      false,
+    );
+    expect(socket.sent).toEqual([]);
+    bridge.setSpeaking(true);
+    bridge.say('On it.', 2);
+    expect(socket.sent.map((s) => JSON.parse(s))).toEqual([
+      { type: 'say', text: 'On it.', epoch: 2 },
+    ]);
+  });
+
   it('reconnects after the connection drops, until disconnected', () => {
     vi.useFakeTimers();
     const bridge = makeBridge();

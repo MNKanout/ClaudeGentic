@@ -19,6 +19,7 @@ import type {
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
+  ActivityKind,
   AgentView,
   ApprovalView,
   EffortLevel,
@@ -144,6 +145,9 @@ export type ModeChange = 'click' | 'voice';
 
 export type StartOptions = {
   newAgent?: boolean;
+  // The task is the user's own words (they picked the project and typed or
+  // said it), not the orchestrator's.
+  fromHuman?: boolean;
   // Start again under this exact id (a stopped agent's), never another.
   reuseId?: string;
   title?: string;
@@ -154,7 +158,8 @@ export type StartOptions = {
 // How an agent's turn ended, for the spoken announcement.
 export type Outcome = 'done' | 'error';
 
-const MAX_ACTIVITY = 50;
+// The chat pane shows this as the agent's conversation, so keep a fair amount.
+const MAX_ACTIVITY = 200;
 const DEFAULT_MAX_AGENTS = 4;
 const MAX_TEXT = 300;
 const MAX_TASK_TITLE = 80;
@@ -526,7 +531,7 @@ export class AgentManager extends EventEmitter {
       modelSwitchSeq: 0,
     };
     this.agents.set(id, agent);
-    this.log(agent, `Task: ${task}`);
+    this.log(agent, `Task: ${task}`, options?.fromHuman ? 'you' : 'task');
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
       this.ask(agent, toolName, input, options.signal, options.blockedPath);
@@ -589,7 +594,7 @@ export class AgentManager extends EventEmitter {
       this.stop(agent, reason);
       return false;
     });
-    this.push(agent, userMessage(task, false));
+    this.push(agent, userMessage(task, options?.fromHuman === true));
     void this.consume(agent, session);
     return { outcome: 'started', id };
   }
@@ -671,7 +676,7 @@ export class AgentManager extends EventEmitter {
     }
     this.push(agent, userMessage(text, fromHuman));
     agent.view.status = 'working';
-    this.log(agent, `Follow-up: ${text}`);
+    this.log(agent, `Follow-up: ${text}`, fromHuman ? 'you' : 'orchestrator');
   }
 
   // Messages wait until the session's login is confirmed, in order.
@@ -968,7 +973,7 @@ export class AgentManager extends EventEmitter {
     agent.view.error = truncate(
       err instanceof Error ? err.message : String(err),
     );
-    this.log(agent, `Error: ${agent.view.error}`);
+    this.log(agent, `Error: ${agent.view.error}`, 'error');
   }
 
   private handle(agent: Agent, message: SDKMessage): void {
@@ -1011,9 +1016,9 @@ export class AgentManager extends EventEmitter {
       view.status = 'working';
       for (const block of message.message.content) {
         if (block.type === 'text' && block.text.trim())
-          this.log(agent, block.text.trim());
+          this.log(agent, block.text.trim(), 'agent');
         if (block.type === 'tool_use')
-          this.log(agent, describeTool(block.name, block.input));
+          this.log(agent, describeTool(block.name, block.input), 'tool');
       }
     } else if (
       message.type === 'system' &&
@@ -1021,7 +1026,7 @@ export class AgentManager extends EventEmitter {
     ) {
       // Denials we made ourselves are already logged by canUseTool.
       if (!agent.deniedTools.delete(message.tool_name)) {
-        this.log(agent, `Blocked: ${message.tool_name}`);
+        this.log(agent, `Blocked: ${message.tool_name}`, 'tool');
       }
     } else if (message.type === 'result') {
       agent.deniedTools.clear();
@@ -1032,7 +1037,7 @@ export class AgentManager extends EventEmitter {
         // The result usually repeats the agent's last message; show it once.
         const last = view.activity.at(-1);
         if (last && last.text === view.lastResult) view.activity.pop();
-        this.log(agent, `Finished: ${view.lastResult}`);
+        this.log(agent, `Finished: ${view.lastResult}`, 'result');
         this.finished(agent, 'done');
       } else {
         view.status = 'error';
@@ -1041,16 +1046,17 @@ export class AgentManager extends EventEmitter {
             ? message.result
             : `Stopped early (${message.subtype})`,
         );
-        this.log(agent, `Error: ${view.error}`);
+        this.log(agent, `Error: ${view.error}`, 'error');
         this.finished(agent, 'error');
       }
     }
   }
 
-  private log(agent: Agent, text: string): void {
+  private log(agent: Agent, text: string, kind: ActivityKind = 'note'): void {
     agent.view.activity.push({
       time: Date.now(),
       text: visible(truncate(text)),
+      kind,
     });
     if (agent.view.activity.length > MAX_ACTIVITY) agent.view.activity.shift();
     this.changed();

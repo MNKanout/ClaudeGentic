@@ -153,10 +153,19 @@ export class VoiceBridge extends EventEmitter {
     return this.connected && this.sessionUp;
   }
 
+  // Off while the user dictates: the voice process only listens, and
+  // nothing is spoken (a prompt that isn't spoken isn't counted as heard).
+  speaking = true;
+
+  setSpeaking(on: boolean): void {
+    this.speaking = on;
+  }
+
   // Speak one sentence of the reply to the user's turn `epoch`. False if it
-  // can't be spoken (not connected, or no voice session attached).
+  // can't be spoken (not connected, no voice session attached, or the user
+  // is dictating).
   say(text: string, epoch: number, options: SayOptions = {}): boolean {
-    if (!this.connected || !text.trim()) return false;
+    if (!this.speaking || !this.connected || !text.trim()) return false;
     const spoken = this.sessionUp;
     const { prompt, announce, id } = options;
     this.ws!.send(

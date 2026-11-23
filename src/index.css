@@ -632,112 +632,6 @@ button.nav-empty:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.voice-cluster {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.voice-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
-  color: var(--text-muted);
-}
-
-.voice-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: currentColor;
-}
-
-.voice-listening,
-.voice-hearing-you {
-  color: var(--ok);
-  background: var(--ok-soft);
-  border-color: transparent;
-}
-
-.voice-hearing-you .voice-dot,
-.voice-connecting .voice-dot {
-  animation: pulse-dot 1.4s ease-in-out infinite;
-}
-
-.voice-speaking,
-.voice-connecting {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: transparent;
-}
-
-.voice-muted {
-  color: var(--warn);
-  background: var(--warn-soft);
-  border-color: var(--warn-border);
-}
-
-.voice-error {
-  color: var(--bad);
-  background: var(--bad-soft);
-  border-color: var(--bad-border);
-}
-
-.btn-mute {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  font-size: 12.5px;
-  font-weight: 500;
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-}
-
-.btn-mute:hover {
-  background: var(--bg-hover);
-}
-
-.btn-mute.is-muted {
-  background: var(--bad-soft);
-  border-color: var(--bad-border);
-  color: var(--bad);
-  font-weight: 600;
-}
-
-.btn-voice-toggle {
-  padding: 5px 12px;
-  font-size: 12.5px;
-  font-weight: 600;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.btn-voice-toggle:hover {
-  background: var(--accent-hover);
-}
-
-.btn-voice-toggle.is-on {
-  background: var(--bg-panel);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-strong);
-}
-
-.btn-voice-toggle.is-on:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .workspace-body {
   flex: 1;
   min-height: 0;
@@ -1799,6 +1693,80 @@ button.danger:hover:not(:disabled) {
 
 .composer-send:hover:not(:disabled) {
   background: var(--accent-hover);
+}
+
+/* Dictation (mic) and voice mode (waveform), next to Send, like Claude. */
+.composer-icon {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.composer-icon:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.composer-icon.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.composer-status {
+  margin: 6px 4px 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* An agent's conversation in the chat pane. */
+.message.agent .message-bubble {
+  border-color: var(--border-subtle);
+}
+
+.thread-tool {
+  align-self: stretch;
+  margin: 0 6px;
+  padding: 3px 8px;
+  border-left: 2px solid var(--border-strong);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-note {
+  align-self: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.thread-approval {
+  align-self: stretch;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+}
+
+.thread-approval-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.thread-approval pre {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11.5px;
 }
 
 /* ---------- Login Screen ---------- */

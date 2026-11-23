@@ -5,7 +5,7 @@ import { Login } from './Login';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { Transcript } from './Transcript';
-import { MicIcon, MicOffIcon, SparkleIcon } from './icons';
+import { SparkleIcon } from './icons';
 import { type MicStatus, VoiceClient } from './voiceClient';
 
 const EMPTY: AppState = {
@@ -16,6 +16,7 @@ const EMPTY: AppState = {
   orchestratorBusy: false,
   voice: { status: 'stopped' },
   voiceOn: false,
+  dictating: false,
   globalMode: 'manual',
   availableModels: [],
   settings: { maxAgents: 4 },
@@ -54,7 +55,6 @@ export function App() {
   const [mic, setMic] = useState<{ status: MicStatus; detail?: string }>({
     status: 'off',
   });
-  const [muted, setMuted] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const voice = useRef<VoiceClient>(undefined);
 
@@ -70,14 +70,6 @@ export function App() {
     );
   }, []);
 
-  // Reset mute whenever voice is turned off so turning it back on starts live.
-  useEffect(() => {
-    if (!state.voiceOn) {
-      setMuted(false);
-      voice.current?.setMuted(false);
-    }
-  }, [state.voiceOn]);
-
   // (Re)connect whenever the voice process becomes ready on a new port.
   const port = state.voice.status === 'ready' ? state.voice.port : undefined;
   useEffect(() => {
@@ -88,34 +80,15 @@ export function App() {
     return () => void voice.current?.disconnect();
   }, [port]);
 
-  const toggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    voice.current?.setMuted(next);
-  };
-
+  // A short status for the chat box while voice mode or dictation is on.
   const voiceText =
-    state.voiceOn && muted
-      ? 'Muted'
-      : state.voice.status === 'ready'
-        ? MIC_LABEL[mic.status]
-        : state.voice.status === 'error'
-          ? 'Voice unavailable'
-          : state.voice.status === 'starting'
-            ? 'Starting…'
-            : 'Voice off';
-  const voiceClass =
-    state.voiceOn && muted
-      ? 'muted'
-      : state.voice.status === 'ready'
-        ? mic.status
-        : state.voice.status === 'error'
-          ? 'error'
-          : state.voice.status === 'starting'
-            ? 'connecting'
-            : 'off';
-  const voiceDetail =
-    state.voice.status === 'ready' ? mic.detail : state.voice.text;
+    state.voice.status === 'ready'
+      ? MIC_LABEL[mic.status]
+      : state.voice.status === 'error'
+        ? 'Voice unavailable'
+        : state.voice.status === 'starting'
+          ? 'Starting voice…'
+          : 'Voice off';
 
   // Who the chat box talks to: an agent, a project (its latest running
   // agent, if any), or Home.
@@ -125,18 +98,24 @@ export function App() {
     target && 'project' in target
       ? target.project
       : state.agents.find((a) => a.id === targetAgentId)?.project;
+  // The conversation the chat pane shows: the picked agent's, or the picked
+  // project's latest agent (running first). A stopped agent picked on its
+  // own is read-only; a project can always start a new one.
+  const latest = (list: AgentView[]) =>
+    list.reduce<AgentView | undefined>(
+      (best, a) => (!best || a.startedAt >= best.startedAt ? a : best),
+      undefined,
+    );
+  const projectAgents = state.agents.filter((a) => a.project === targetProject);
+  const isLive = (a: AgentView) =>
+    a.status !== 'stopped' && a.status !== 'error';
   const targetedAgent = targetAgentId
     ? state.agents.find((a) => a.id === targetAgentId)
     : targetProject
-      ? state.agents
-          .filter(
-            (a) =>
-              a.project === targetProject &&
-              a.status !== 'stopped' &&
-              a.status !== 'error',
-          )
-          .sort((a, b) => b.startedAt - a.startedAt)[0]
+      ? (latest(projectAgents.filter(isLive)) ?? latest(projectAgents))
       : undefined;
+  const threadReadOnly =
+    !!targetAgentId && !!targetedAgent && !isLive(targetedAgent);
   const targetLabel = targetAgentId ?? targetProject;
 
   if (state.auth.status !== 'signed-in' && !window.api.testMode) {
@@ -179,42 +158,6 @@ export function App() {
           <div className="workspace-heading">
             <h1 className="workspace-title">{targetProject ?? 'Home'}</h1>
             <p className="workspace-subtitle">{summaryText}</p>
-          </div>
-
-          <div className="voice-cluster">
-            <span
-              className={`voice-state voice-${voiceClass}`}
-              title={voiceDetail}
-              data-testid="voice-state"
-            >
-              <span className="voice-dot" aria-hidden="true" />
-              <span>{voiceText}</span>
-            </span>
-
-            {state.voiceOn && (
-              <button
-                type="button"
-                className={`btn-mute${muted ? ' is-muted' : ''}`}
-                onClick={toggleMute}
-                aria-pressed={muted}
-                aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
-                title={muted ? 'Unmute microphone' : 'Mute microphone'}
-                data-testid="mute"
-              >
-                {muted ? <MicOffIcon size={14} /> : <MicIcon size={14} />}
-                <span>{muted ? 'Unmute' : 'Mute'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className={`btn-voice-toggle${state.voiceOn ? ' is-on' : ''}`}
-              onClick={() => window.api.setVoice(!state.voiceOn)}
-              aria-pressed={state.voiceOn}
-              data-testid="voice-toggle"
-            >
-              {state.voiceOn ? 'Turn voice off' : 'Turn voice on'}
-            </button>
           </div>
         </header>
 
@@ -290,6 +233,19 @@ export function App() {
         busy={state.orchestratorBusy}
         target={targetLabel}
         targetedAgent={targetedAgent}
+        readOnly={threadReadOnly}
+        voice={{
+          voiceOn: state.voiceOn,
+          dictating: state.dictating,
+          status:
+            state.voiceOn || state.dictating
+              ? state.dictating && state.voice.status === 'ready'
+                ? 'Dictating: your words land in the box'
+                : voiceText
+              : undefined,
+          onToggleVoice: () => window.api.setVoice(!state.voiceOn),
+          onToggleDictation: () => window.api.setDictation(!state.dictating),
+        }}
         availableModels={state.availableModels}
         orchestratorModel={state.orchestratorModel}
         orchestratorEffort={state.orchestratorEffort}

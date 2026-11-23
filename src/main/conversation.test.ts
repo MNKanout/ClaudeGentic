@@ -823,3 +823,31 @@ describe('Conversation, Phase 5 round 1', () => {
     expect(calls).toEqual([[FAILURE_LINE, 5, { announce: true }]]);
   });
 });
+
+describe('Conversation, dictation', () => {
+  it('sends what the user says to the chat box while dictating, never as a turn', () => {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    const transcript: string[] = [];
+    const dictated: string[] = [];
+    let dictating = true;
+    new Conversation(
+      orchestrator,
+      bridge,
+      (_s, t) => transcript.push(t),
+      undefined,
+      undefined,
+      { active: () => dictating, text: (t) => dictated.push(t) },
+    );
+    bridge.emit('transcript', 'start an agent in billing', 1, false);
+    expect(dictated).toEqual(['start an agent in billing']);
+    expect(orchestrator.sent).toEqual([]);
+    expect(transcript).toEqual([]);
+
+    // Dictation off: spoken turns go to the orchestrator again.
+    dictating = false;
+    bridge.emit('transcript', 'what is billing doing?', 2, false);
+    expect(orchestrator.sent).toEqual(['what is billing doing?']);
+    expect(dictated).toHaveLength(1);
+  });
+});

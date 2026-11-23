@@ -62,9 +62,14 @@ export class Conversation {
     private addTranscript: AddTranscript,
     private commands?: CommandsLike,
     private target?: TargetLike,
+    // While the user dictates, what they say goes to the chat box for them
+    // to edit and send, and is never handled as a spoken turn.
+    private dictation?: { active(): boolean; text(text: string): void },
   ) {
-    const onTranscript = (text: string, epoch: number, overlap?: boolean) =>
+    const onTranscript = (text: string, epoch: number, overlap?: boolean) => {
+      if (this.dictation?.active()) return this.dictation.text(text);
       this.spoken(text, epoch, overlap !== false);
+    };
     const onUserSpeaking = (epoch: number, interrupted: boolean) => {
       this.commands?.userSpeaking?.(epoch, interrupted);
       this.userSpeaking(interrupted);

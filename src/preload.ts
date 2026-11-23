@@ -14,6 +14,12 @@ const api: RendererApi = {
   getVoiceConnectInfo: () => ipcRenderer.invoke('voice-connect-info'),
   setGlobalMode: (mode) => ipcRenderer.send('set-global-mode', mode),
   setVoice: (on) => ipcRenderer.send('set-voice', on),
+  setDictation: (on) => ipcRenderer.send('set-dictation', on),
+  onDictation: (callback) => {
+    const listener = (_event: unknown, text: string) => callback(text);
+    ipcRenderer.on('dictation', listener);
+    return () => ipcRenderer.removeListener('dictation', listener);
+  },
   saveSettings: (change) => ipcRenderer.send('save-settings', change),
   setOrchestratorModel: (model, effort) =>
     ipcRenderer.send('set-orchestrator-model', model ?? null, effort),

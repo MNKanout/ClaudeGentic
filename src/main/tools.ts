@@ -98,32 +98,77 @@ export function createToolHandlers(
     },
 
     // Returns as soon as the task is queued; the agent works in the background.
-    async startAgent(args: { project: string; task: string }): Promise<string> {
+    async startAgent(args: {
+      project: string;
+      task: string;
+      title?: string;
+      new_agent?: boolean;
+    }): Promise<string> {
       const { project, cwd } = await resolveProject(args.project);
-      const outcome = manager.start(project, cwd, args.task);
-      return outcome === 'started'
-        ? `Started an agent in ${project} (${cwd}). It is working in the background, and can only reach files in that folder.`
-        : `An agent was already running in ${project}; sent it the task as a follow-up.`;
+      const outcome = manager.start(project, cwd, args.task, {
+        newAgent: args.new_agent,
+        title: args.title,
+      });
+      if (outcome === 'sent') {
+        return `An agent was already running in ${project}; sent it the task as a follow-up.`;
+      }
+      const created = manager
+        .list()
+        .filter(
+          (a) =>
+            a.project === project &&
+            a.status !== 'stopped' &&
+            a.status !== 'error',
+        )
+        .at(-1);
+      const id = created?.id ?? project;
+      return id !== project
+        ? `Started a new subagent ${id} in ${project} (${cwd}). It is working in the background, and can only reach files in that folder.`
+        : `Started an agent in ${project} (${cwd}). It is working in the background, and can only reach files in that folder.`;
     },
 
     async sendToAgent(args: {
       project: string;
       message: string;
     }): Promise<string> {
+      const byId = manager
+        .list()
+        .find((a) => a.id.toLowerCase() === args.project.trim().toLowerCase());
+      if (byId && byId.status !== 'stopped' && byId.status !== 'error') {
+        manager.send(byId.id, args.message);
+        return `Sent to the ${byId.id} agent.`;
+      }
       const { project } = await resolveProject(args.project);
-      if (!manager.isRunning(project)) {
+      const running = manager
+        .list()
+        .filter(
+          (a) =>
+            a.project === project &&
+            a.status !== 'stopped' &&
+            a.status !== 'error',
+        );
+      if (running.length === 0) {
         return `No agent is running in ${project}. Use start_agent to start one.`;
       }
-      manager.send(project, args.message);
-      return `Sent to the ${project} agent.`;
+      if (running.length > 1) {
+        return `Multiple agents are running in ${project} (${running.map((a) => a.id).join(', ')}). Specify the agent ID.`;
+      }
+      manager.send(running[0].id, args.message);
+      return `Sent to the ${running[0].id} agent.`;
     },
 
     async getStatus(args: { project?: string }): Promise<string> {
       if (args.project) {
+        const byId = manager
+          .list()
+          .find(
+            (a) => a.id.toLowerCase() === args.project!.trim().toLowerCase(),
+          );
+        if (byId && byId.id !== byId.project) return summarize(byId);
         const { project } = await resolveProject(args.project);
-        const view = manager.get(project);
-        return view
-          ? summarize(view)
+        const matches = manager.list().filter((a) => a.project === project);
+        return matches.length
+          ? matches.map(summarize).join('\n\n')
           : `No agent has run in ${project} since the app started.`;
       }
       const views = manager.list();
@@ -136,9 +181,12 @@ export function createToolHandlers(
 
 // Short status text for the model: kept small because it costs context and usage.
 export function summarize(view: AgentView): string {
+  const label =
+    view.id !== view.project ? `${view.id} (${view.project})` : view.project;
   const lines = [
-    `${view.project}: ${view.status}, started ${clock(view.startedAt)}, mode ${MODE_LABEL[view.mode]}.`,
+    `${label}: ${view.status}, started ${clock(view.startedAt)}, mode ${MODE_LABEL[view.mode]}.`,
   ];
+  if (view.task) lines.push(`Task: ${view.task}`);
   if (view.approvals.length)
     lines.push(
       `Waiting for the user to approve: ${view.approvals.map((a) => a.action).join('; ')}.`,
@@ -190,26 +238,41 @@ export function buildToolServer(sdk: Sdk, handlers: ToolHandlers) {
           task: z
             .string()
             .describe('What the agent should do, in clear instructions'),
+          title: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('Optional short 3-6 word task label for the UI card'),
+          new_agent: z
+            .boolean()
+            .optional()
+            .describe(
+              'Set true to start an additional parallel subagent in the same project',
+            ),
         },
         (args) => run(() => handlers.startAgent(args)),
       ),
       sdk.tool(
         'send_to_agent',
-        'Send a follow-up message to the agent already running in a project.',
+        'Send a follow-up message to a running agent by project folder name or subagent ID (such as "billing#2").',
         {
-          project: z.string().describe('Project folder name'),
+          project: z
+            .string()
+            .describe('Project folder name or subagent ID (e.g. "billing#2")'),
           message: z.string().describe('The follow-up message'),
         },
         (args) => run(() => handlers.sendToAgent(args)),
       ),
       sdk.tool(
         'get_status',
-        'Get the status and recent activity of one project agent, or of all agents when project is omitted.',
+        'Get the status and recent activity of one project or subagent, or of all agents when project is omitted.',
         {
           project: z
             .string()
             .optional()
-            .describe('Project folder name; omit for all agents'),
+            .describe(
+              'Project folder name or subagent ID; omit for all agents',
+            ),
         },
         (args) => run(() => handlers.getStatus(args)),
       ),

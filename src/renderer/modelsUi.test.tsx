@@ -19,7 +19,9 @@ const AGY_WITH_FIXED: ModelOption[] = [
 ];
 
 const baseAgent = (overrides: Partial<AgentView> = {}): AgentView => ({
+  id: 'billing',
   project: 'billing',
+  task: 'Fix the failing test',
   status: 'working',
   startedAt: 1000,
   activity: [],

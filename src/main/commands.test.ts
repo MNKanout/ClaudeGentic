@@ -1261,3 +1261,124 @@ describe('Commands, Phase 5 round 1', () => {
     ]);
   });
 });
+
+describe('Commands: multi-subagent handling', () => {
+  function setupAgents() {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    const said: string[] = [];
+    const notes: string[] = [];
+    const commands = new Commands(
+      manager,
+      {
+        say: (text, opts) => {
+          said.push(text);
+          if (opts?.id) commands.spoken(opts.id, 10);
+          return true;
+        },
+        epoch: () => 10,
+      },
+      (text) => notes.push(text),
+      () => 1_000_000,
+    );
+    manager.on('approval', (id: string, approval) =>
+      commands.announce(id, approval),
+    );
+    return {
+      manager,
+      sessions,
+      said,
+      notes,
+      commands,
+    };
+  }
+
+  it('handles approvals across multiple concurrent subagents in the same project', async () => {
+    const { commands, manager, sessions, said } = setupAgents();
+    manager.start('billing', '/dev/billing', 'task 1', { newAgent: true });
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+
+    const ask2 = sessions[1].options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 't2',
+      } as never,
+    );
+    expect(said.at(-1)).toBe(
+      'billing 2 wants to run npm. Answer yes or no for billing 2.',
+    );
+
+    // "allow billing" resolves to the subagent in billing that has a waiting approval.
+    expect(
+      commands.handle('allow billing', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect((await ask2)?.behavior).toBe('allow');
+
+    // Mode command can target billing#2 directly ("billing 2").
+    expect(
+      commands.handle('switch billing 2 to auto', {
+        epoch: 12,
+        overlap: false,
+      }),
+    ).toBe(true);
+    expect(manager.get('billing#2')!.mode).toBe('auto');
+    expect(manager.get('billing')!.mode).toBe('manual');
+    manager.closeAll();
+  });
+
+  it('routes "allow billing" to billing#2 when billing is stopped and billing#2 is waiting', async () => {
+    const { commands, manager, sessions } = setupAgents();
+    manager.start('billing', '/dev/billing', 'task 1');
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+    manager.stopAgent('billing');
+
+    const ask2 = sessions[1].options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      { signal: new AbortController().signal, toolUseID: 't2' } as never,
+    );
+    expect(
+      commands.handle('allow billing', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect((await ask2)?.behavior).toBe('allow');
+    manager.closeAll();
+  });
+
+  it('switches running billing#2 when primary billing is stopped, and switches all running subagents in a project', async () => {
+    const { commands, manager, sessions, said } = setupAgents();
+    manager.start('billing', '/dev/billing', 'task 1', { newAgent: true });
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+    manager.stopAgent('billing');
+
+    // Primary 'billing' is stopped, 'billing#2' is running -> "switch billing to auto" updates billing#2.
+    expect(
+      commands.handle('switch billing to auto', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect(manager.get('billing#2')!.mode).toBe('auto');
+    expect(sessions[1].modes).toEqual(['auto']);
+    expect(said.at(-1)).toBe(LINES.modeSet('billing', 'auto'));
+
+    // Overlapping loosen when billing#2 is manual is refused even if stopped billing was auto.
+    manager.setAgentMode('billing#2', 'manual', 'click');
+    expect(
+      commands.handle('switch billing to auto', { epoch: 12, overlap: true }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe(LINES.overlap);
+    expect(manager.get('billing#2')!.mode).toBe('manual');
+
+    // Tighten works even with overlap.
+    manager.setAgentMode('billing#2', 'auto', 'click');
+    expect(
+      commands.handle('switch billing to manual', { epoch: 13, overlap: true }),
+    ).toBe(true);
+    expect(manager.get('billing#2')!.mode).toBe('manual');
+    manager.closeAll();
+  });
+});

@@ -8,6 +8,7 @@ import { type MicStatus, VoiceClient } from './voiceClient';
 
 const EMPTY: AppState = {
   auth: { status: 'checking' },
+  projects: [],
   agents: [],
   transcript: [],
   orchestratorBusy: false,
@@ -69,7 +70,7 @@ export function App() {
     state.voice.status === 'ready' ? mic.detail : state.voice.text;
 
   const targetedAgent = state.target
-    ? state.agents.find((a) => a.project === state.target)
+    ? state.agents.find((a) => a.id === state.target)
     : undefined;
 
   if (state.auth.status !== 'signed-in' && !window.api.testMode) {
@@ -161,9 +162,9 @@ export function App() {
           <div className="grid">
             {state.agents.map((agent) => (
               <AgentCard
-                key={agent.project}
+                key={agent.id}
                 agent={agent}
-                targeted={state.target === agent.project}
+                targeted={state.target === agent.id}
                 availableModels={state.availableModels}
                 defaultModel={state.settings.agentModel}
                 defaultEffort={state.settings.agentEffort}

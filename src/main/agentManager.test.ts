@@ -2431,4 +2431,227 @@ describe('AgentManager model and effort controls', () => {
     expect(calls).toEqual(['model:sonnet', 'effort:null']);
     manager.closeAll();
   });
+
+  it('supports multiple concurrent task subagents per project with independent mode, model, approvals, maxAgents, and stopAgent', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const approvals: string[] = [];
+    const finished: string[] = [];
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: { billing: 'acceptEdits' },
+      maxAgents: () => 2,
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    manager.on('approval', (id: string) => approvals.push(id));
+    manager.on('finished', (id: string, outcome: string) =>
+      finished.push(`${id}:${outcome}`),
+    );
+
+    // 1. First subagent gets id === project ('billing'), inherits project mode, and sets task title.
+    expect(
+      manager.start('billing', '/dev/billing', 'Fix failing checkout test', {
+        newAgent: true,
+        title: 'Fix checkout test',
+      }),
+    ).toBe('started');
+    expect(manager.get('billing')).toMatchObject({
+      id: 'billing',
+      project: 'billing',
+      task: 'Fix checkout test',
+      mode: 'acceptEdits',
+      modeSource: 'project',
+    });
+
+    // 2. Default start (without newAgent) preserves backwards-compat follow-up behavior.
+    expect(manager.start('billing', '/dev/billing', 'Also check refund')).toBe(
+      'sent',
+    );
+    expect(sessions).toHaveLength(1);
+
+    // 3. Second parallel subagent in the same project gets 'billing#2'.
+    expect(
+      manager.start('billing', '/dev/billing', 'Refactor invoice PDF layout', {
+        newAgent: true,
+        model: 'opus',
+        effort: 'high',
+      }),
+    ).toBe('started');
+    expect(sessions).toHaveLength(2);
+    expect(manager.get('billing#2')).toMatchObject({
+      id: 'billing#2',
+      project: 'billing',
+      task: 'Refactor invoice PDF layout',
+      mode: 'acceptEdits',
+      model: 'opus',
+      effort: 'high',
+    });
+
+    // 4. Independent mode & model changes per subagent.
+    manager.setAgentMode('billing#2', 'auto', 'click');
+    expect(manager.get('billing')!.mode).toBe('acceptEdits');
+    expect(manager.get('billing#2')!.mode).toBe('auto');
+
+    // 5. Independent approvals emit exact subagent ID and settle independently.
+    const ask1 = sessions[0].options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 't1',
+      } as never,
+    );
+    const ask2 = sessions[1].options.canUseTool!(
+      'Bash',
+      { command: 'npm run lint' },
+      { signal: new AbortController().signal, toolUseID: 't2' } as never,
+    );
+    expect(approvals).toEqual(['billing', 'billing#2']);
+    expect(manager.waiting('billing')).toHaveLength(1);
+    expect(manager.waiting('billing#2')).toHaveLength(1);
+    expect(
+      manager.answer('billing#2', manager.waiting('billing#2')[0].id, true),
+    ).toBe(true);
+    expect((await ask2)?.behavior).toBe('allow');
+    expect(manager.waiting('billing')).toHaveLength(1);
+
+    // 6. Enforces maxAgents across parallel subagents in the same project.
+    expect(() =>
+      manager.start('billing', '/dev/billing', 'Third task', {
+        newAgent: true,
+      }),
+    ).toThrow('limit is 2');
+
+    // 7. stopAgent stops only the targeted subagent, freeing capacity and denying its pending approval.
+    expect(manager.stopAgent('billing')).toBe(true);
+    expect((await ask1)?.behavior).toBe('deny');
+    expect(manager.get('billing')!.status).toBe('stopped');
+    expect(manager.isRunning('billing#2')).toBe(true);
+    expect(manager.stopAgent('billing')).toBe(false);
+
+    // 8. Third subagent now fits under maxAgents and gets 'billing#3'.
+    expect(
+      manager.start('billing', '/dev/billing', 'Third task', {
+        newAgent: true,
+      }),
+    ).toBe('started');
+    expect(manager.get('billing#3')).toBeDefined();
+
+    // Finished events emit exact subagent ID.
+    sessions[1].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Done PDF',
+    });
+    await tick();
+    expect(finished).toEqual(['billing#2:done']);
+
+    manager.closeAll();
+  });
+
+  it('enforces project mode inheritance, bypass/voice guardrails, and boundary checks on billing#2', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: { Billing: 'auto' },
+      protectedDir: '/Users/me/.voice-orchestrator',
+      provider: 'antigravity',
+      maxAgents: () => 3,
+      rules: () => ({ deny: [], ask: [] }),
+      billing: (cwd) =>
+        cwd.endsWith('/paid') ? 'Paid API key detected' : undefined,
+    });
+
+    manager.start('billing', '/dev/billing', 'Task 1', { newAgent: true });
+    manager.start('billing', '/dev/billing', 'Task 2', { newAgent: true });
+    expect(manager.get('billing#2')).toMatchObject({
+      mode: 'auto',
+      modeSource: 'project',
+      defaultMode: 'auto',
+    });
+    expect(manager.modeOf('billing#2')).toEqual({
+      mode: 'auto',
+      source: 'project',
+    });
+
+    // Voice cannot set bypass on billing#2.
+    expect(() => manager.setAgentMode('billing#2', 'bypass', 'voice')).toThrow(
+      'clicking',
+    );
+
+    // Even in bypass (via click), protectedDir and outside-folder paths are denied on billing#2.
+    manager.setAgentMode('billing#2', 'bypass', 'click');
+    const hook = sessions[1].options.hooks!.PreToolUse![0].hooks[0];
+    const protectedRes = await hook(
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Read',
+        tool_input: { file_path: '/Users/me/.voice-orchestrator/config.json' },
+        cwd: '/dev/billing',
+        permission_mode: 'bypassPermissions',
+      } as never,
+      'id1',
+      { signal: new AbortController().signal },
+    );
+    expect(protectedRes).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny' },
+    });
+    const outsideRes = await hook(
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Read',
+        tool_input: { file_path: '/dev/secret/keys.txt' },
+        cwd: '/dev/billing',
+        permission_mode: 'bypassPermissions',
+      } as never,
+      'id2',
+      { signal: new AbortController().signal },
+    );
+    expect(outsideRes).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny' },
+    });
+
+    // Billing guardrail rejects paid project start even with newAgent: true.
+    expect(() =>
+      manager.start('paid', '/dev/paid', 'Task', { newAgent: true }),
+    ).toThrow('Paid API key detected');
+
+    manager.closeAll();
+  });
+
+  it('prefers sole running billing#2 over stopped primary billing in isRunning/resolveAgent/send/start', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+
+    manager.start('billing', '/dev/billing', 'Task 1', { newAgent: true });
+    manager.start('billing', '/dev/billing', 'Task 2', { newAgent: true });
+    manager.stopAgent('billing');
+
+    // billing is stopped, billing#2 is running: project-level queries see billing as running.
+    expect(manager.isRunning('billing')).toBe(true);
+    expect(manager.isRunning('billing#2')).toBe(true);
+    expect(manager.get('billing')?.status).toBe('stopped');
+    expect(manager.get('billing#2')?.status).toBe('starting');
+
+    // Follow-up via project name reaches billing#2.
+    expect(manager.start('billing', '/dev/billing', 'Follow-up')).toBe('sent');
+    await tick();
+    expect(sessions[1].prompt.map((m) => m.message.content)).toEqual([
+      'Task 2',
+      'Follow-up',
+    ]);
+
+    // Stopping billing#2 makes both stopped, so isRunning('billing') & isRunning('billing#2') are false.
+    expect(manager.stopAgent('billing#2')).toBe(true);
+    expect(manager.isRunning('billing#2')).toBe(false);
+    expect(manager.isRunning('billing')).toBe(false);
+
+    manager.closeAll();
+  });
 });

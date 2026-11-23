@@ -200,3 +200,23 @@ export function ChevronRightIcon(props: IconProps & { size?: number }) {
     </Icon>
   );
 }
+
+export function FileIcon(props: IconProps & { size?: number }) {
+  return (
+    <Icon {...props}>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5" />
+    </Icon>
+  );
+}
+
+export function RefreshIcon(props: IconProps & { size?: number }) {
+  return (
+    <Icon {...props}>
+      <path d="M20 11a8 8 0 0 0-14.9-3.9L4 8.5" />
+      <path d="M4 4v4.5h4.5" />
+      <path d="M4 13a8 8 0 0 0 14.9 3.9l1.1-1.4" />
+      <path d="M20 20v-4.5h-4.5" />
+    </Icon>
+  );
+}

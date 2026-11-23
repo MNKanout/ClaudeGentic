@@ -113,6 +113,28 @@ export type VoiceState = {
 // inside. name is the folder's name (with its parent's when two clash).
 export type ProjectInfo = { name: string; path: string; missing?: boolean };
 
+// The code view: a project's files and what changed since the last commit.
+export type FileEntry = {
+  name: string;
+  path: string;
+  dir: boolean;
+  heavy?: boolean;
+};
+export type ChangedFile = { path: string; status: 'M' | 'A' | 'D' };
+export type FileView = {
+  path: string;
+  // The file now ('' when deleted, too large or binary).
+  text: string;
+  // The file in the last commit, if it was there (a git project).
+  before?: string;
+  deleted?: boolean;
+  tooLarge?: boolean;
+  binary?: boolean;
+  // The file is in a git repository (it may still be ignored by git; the
+  // changed-files list says what changed).
+  inRepo?: boolean;
+};
+
 // Who the chat box talks to: nothing (Home, the orchestrator), a project
 // (its latest running agent, or a new one), or one agent.
 export type ChatTarget = { project: string } | { agent: string };
@@ -206,6 +228,13 @@ export type RendererApi = {
   addProject(): Promise<string | undefined>;
   // Stops the project's agents and removes it from the list.
   removeProject(name: string): void;
+  // The code view, read-only: a folder's entries, a file (now and in the
+  // last commit), and the files changed since the last commit.
+  listFiles(project: string, dir: string): Promise<FileEntry[]>;
+  readFile(project: string, file: string): Promise<FileView>;
+  changedFiles(
+    project: string,
+  ): Promise<{ git: boolean; files: ChangedFile[] }>;
   // mode undefined: back to the project's or global mode. Bypass needs
   // confirmed (the user confirmed it on the card).
   setAgentMode(

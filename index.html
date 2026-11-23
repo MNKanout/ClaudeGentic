@@ -3,10 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <!-- No remote code or connections: only the app itself, the Vite dev
-         server's reload socket, and the local voice process. -->
+         server's reload socket, and the local voice process. Workers (the
+         code view's diff) come from the app too; Monaco starts them from a
+         blob: URL it makes itself. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:* http://127.0.0.1:*; img-src 'self' data:"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:* http://127.0.0.1:*; img-src 'self' data:; worker-src 'self' blob:"
     />
     <title>Voice Orchestrator</title>
   </head>

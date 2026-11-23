@@ -70,6 +70,22 @@ export function projectFolder(
   return realpathSync(project.path);
 }
 
+// The folder the code view may read for a project the user added, by its
+// exact name: the same lock re-check as an agent's folder, so a folder that
+// stopped being safe (replaced by a link to home, say) isn't shown either.
+export function codeViewRoot(
+  projects: ProjectInfo[],
+  name: unknown,
+  home = os.homedir(),
+): string {
+  const project =
+    typeof name === 'string'
+      ? projects.find((p) => p.name === name && !p.missing)
+      : undefined;
+  if (!project) throw new Error('No such project.');
+  return projectFolder(project, home);
+}
+
 type AgentsLike = {
   list(): AgentView[];
   isRunning(id: string): boolean;

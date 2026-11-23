@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { AgentManager } from './agentManager';
 import {
   checkProjectFolder,
+  codeViewRoot,
   findProject,
   projectList,
   sendToTarget,
@@ -90,6 +91,24 @@ describe('checkProjectFolder', () => {
       expect(
         checkProjectFolder(again, [{ path: billing }], home, appDir),
       ).toContain('already a project');
+  });
+});
+
+describe('codeViewRoot', () => {
+  it('reads only a project the user added, by its exact name, and re-checks its folder', () => {
+    const home = tempDir('vo-home-');
+    const billing = path.join(home, 'billing');
+    mkdirSync(billing);
+    const list = [
+      { name: 'billing', path: billing },
+      { name: 'gone', path: path.join(home, 'gone'), missing: true },
+      { name: 'home', path: home },
+    ];
+    expect(codeViewRoot(list, 'billing', home)).toBe(realpathSync(billing));
+    for (const bad of ['Billing', 'gone', 'nope', 42, undefined, '../billing'])
+      expect(() => codeViewRoot(list, bad, home)).toThrow('No such project');
+    // A project whose folder became the home folder is refused.
+    expect(() => codeViewRoot(list, 'home', home)).toThrow("can't be used");
   });
 });
 

@@ -32,7 +32,7 @@ export function threadLine(entry: ActivityEntry): {
   label?: string;
   text: string;
 } {
-  const text = entry.text.replace(/^(Task|Follow-up): /, '');
+  const text = entry.text.replace(/^(Task|Follow-up|Finished): /, '');
   switch (entry.kind) {
     case 'you':
       return { role: 'you', label: 'You', text };
@@ -46,7 +46,9 @@ export function threadLine(entry: ActivityEntry): {
     case 'error':
       return { role: 'error', text };
     case 'result':
-      return { role: 'note', text: 'Done.' };
+      // The agent's answer. When it repeats the agent's last message, that
+      // message isn't kept, so this is often the only place the answer is.
+      return { role: 'agent', text };
     default:
       return { role: 'note', text: entry.text };
   }

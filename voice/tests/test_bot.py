@@ -943,3 +943,37 @@ def test_epochs_start_from_the_clock_and_survive_reconnects(monkeypatch, in_proc
     assert len(controls) == 2
     assert controls[0] is controls[1]
     assert before <= controls[0].epoch <= after
+
+
+# --- Turn ends: Smart Turn, and waiting for the last words ---------------------
+
+
+def test_turns_end_with_smart_turn_and_wait_for_the_last_words(monkeypatch, light_pipeline):
+    """A turn ends when Smart Turn judges the speech finished, not after a fixed
+    silence, and it may wait for Whisper's last piece of text: with Pipecat's
+    1 s default, a busy Mac ended turns before their last words were in."""
+    from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
+
+    made = {}
+
+    class RecordingStt(Service):
+        def __init__(self, *args, **kwargs):
+            made["stt"] = kwargs
+            super().__init__()
+
+    class RecordingBridge(Passthrough):
+        def __init__(self, control, **kwargs):
+            made["bridge"] = kwargs
+            super().__init__()
+
+    monkeypatch.setattr(bot, "WhisperSTTServiceMLX", RecordingStt)
+    monkeypatch.setattr(bot, "ElectronBridge", RecordingBridge)
+    paths = SimpleNamespace(
+        whisper_dir=Path("/w"), kokoro_model=Path("/k"), kokoro_voices=Path("/v")
+    )
+    bot.build_worker(object(), paths, "af_heart", SimpleNamespace())
+
+    assert made["stt"]["ttfs_p99_latency"] == bot.STT_WAIT_SECS >= 3.0
+    stop = made["bridge"]["user_turn_strategies"].stop
+    assert len(stop) == 1 and isinstance(stop[0], TurnAnalyzerUserTurnStopStrategy)
+    assert bot.MAX_PAUSE_SECS >= 2.0

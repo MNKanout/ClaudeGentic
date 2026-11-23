@@ -80,6 +80,12 @@ VAD_STOP_SECS = 0.2
 # a trailing-off one waits for more, up to this long. A fixed silence timer
 # (0.65 s before) cut users off whenever they paused to think.
 MAX_PAUSE_SECS = 3.0
+# How long a turn may wait for Whisper to transcribe its last piece of speech.
+# A turn ends as soon as that piece's text is in, so this costs nothing when
+# Whisper is quick. Pipecat's default (1 s) was too short when the Mac is
+# busy: the turn ended with an earlier piece's text, and the last words
+# ("... Tell me what it found.") arrived after it and were lost.
+STT_WAIT_SECS = 3.0
 
 
 def emit(event: str, **data) -> None:
@@ -102,7 +108,8 @@ def build_worker(
     stt = WhisperSTTServiceMLX(
         settings=WhisperSTTServiceMLX.Settings(
             model=str(paths.whisper_dir), language=Language.EN, temperature=0.0
-        )
+        ),
+        ttfs_p99_latency=STT_WAIT_SECS,
     )
     bridge = ElectronBridge(
         control,

@@ -10,6 +10,12 @@ import type {
   PermissionMode,
   SDKMessage,
 } from '@anthropic-ai/claude-agent-sdk';
+import {
+  EFFORT_LEVELS,
+  type EffortLevel,
+  type ModelOption,
+} from '../shared/types';
+import { sortEfforts, splitModelAndEffort } from '../shared/models';
 import { AcpClient, AcpRpcError, type SpawnFn } from './acp';
 import type { QueryFn } from './agentManager';
 import {
@@ -45,6 +51,122 @@ type AcpPermissionOption = {
   kind?: string;
 };
 
+type AcpConfigOptionEntry = {
+  value?: string;
+  name?: string;
+};
+
+type AcpConfigOption = {
+  id?: string;
+  currentValue?: string;
+  options?: AcpConfigOptionEntry[];
+};
+
+type AcpAvailableModel =
+  | string
+  | {
+      modelId?: string;
+      id?: string;
+      value?: string;
+      name?: string;
+      displayName?: string;
+    };
+
+const EFFORT_SET = new Set<string>(EFFORT_LEVELS);
+
+// Build normalized ModelOption[] from ACP session/new configOptions and
+// models.availableModels. Per-model efforts are derived from combined slugs
+// in availableModels (e.g. "gemini-4-neon-high" -> "gemini-4-neon" + "high").
+export function parseAcpModels(
+  configOptions?: AcpConfigOption[],
+  availableModels?: AcpAvailableModel[],
+): ModelOption[] {
+  const availableList: { id: string; name?: string }[] = [];
+  for (const item of availableModels ?? []) {
+    if (typeof item === 'string') {
+      if (item) availableList.push({ id: item });
+    } else if (item && typeof item === 'object') {
+      const id = item.modelId ?? item.id ?? item.value;
+      if (id) availableList.push({ id, name: item.name ?? item.displayName });
+    }
+  }
+  const availableIds = availableList.map((m) => m.id);
+
+  const modelConfig = configOptions?.find((c) => c.id === 'model');
+  const thoughtConfig = configOptions?.find((c) => c.id === 'thought_level');
+  if (modelConfig?.options?.length) {
+    const out: ModelOption[] = [];
+    for (const opt of modelConfig.options) {
+      if (!opt.value) continue;
+      let efforts: EffortLevel[];
+      if (availableIds.length > 0) {
+        const prefix = `${opt.value}-`;
+        const matched: string[] = [];
+        for (const slug of availableIds) {
+          if (!slug.startsWith(prefix)) continue;
+          const suffix = slug.slice(prefix.length);
+          if (EFFORT_SET.has(suffix)) matched.push(suffix);
+        }
+        efforts = sortEfforts(matched);
+      } else if (thoughtConfig?.options?.length) {
+        efforts = sortEfforts(
+          thoughtConfig.options
+            .map((o) => o.value)
+            .filter(
+              (v): v is string => typeof v === 'string' && EFFORT_SET.has(v),
+            ),
+        );
+      } else {
+        efforts = [];
+      }
+      out.push({
+        id: opt.value,
+        name: opt.name || opt.value,
+        efforts,
+      });
+    }
+    return out;
+  }
+
+  if (availableList.length > 0) {
+    const grouped = new Map<
+      string,
+      { name: string; efforts: Set<EffortLevel> }
+    >();
+    for (const item of availableList) {
+      const { base, effort } = splitModelAndEffort(item.id);
+      let entry = grouped.get(base);
+      if (!entry) {
+        entry = { name: item.name || base, efforts: new Set() };
+        grouped.set(base, entry);
+      }
+      if (effort) entry.efforts.add(effort);
+    }
+    return [...grouped.entries()].map(([id, info]) => ({
+      id,
+      name: info.name,
+      efforts: sortEfforts(info.efforts),
+    }));
+  }
+
+  return [];
+}
+
+function resolveAcpModel(
+  requested: string,
+  configOptions: AcpConfigOption[],
+): { model: string; impliedEffort?: EffortLevel } {
+  const modelOpt = configOptions.find((c) => c.id === 'model');
+  const values = modelOpt?.options?.map((o) => o.value).filter(Boolean) ?? [];
+  if (values.length > 0 && !values.includes(requested)) {
+    const { base, effort } = splitModelAndEffort(requested);
+    if (effort && values.includes(base)) {
+      return { model: base, impliedEffort: effort };
+    }
+  }
+  return { model: requested };
+}
+
 const ORCHESTRATOR_ALLOWED = new Set(TOOL_NAMES);
 const FORBIDDEN_ORCHESTRATOR_KINDS = new Set([
   'execute',
@@ -73,9 +195,13 @@ const SHELL_OR_FILE_INPUT_KEYS = [
 ];
 
 export function isOrchestratorTool(rawName: string): boolean {
-  const match = /^(?:(?:mcp__)?orchestrator(?:__|\/|:))?([a-z_]+)$/.exec(
-    rawName.trim(),
-  );
+  // agy acp prefixes MCP tools with single underscores (`mcp_orchestrator_list_projects`),
+  // while other ACP/MCP clients may use double underscores (`mcp__orchestrator__list_projects`),
+  // `orchestrator__`, `orchestrator/`, `orchestrator:`, or the bare tool name.
+  const match =
+    /^(?:(?:mcp_{1,2})?orchestrator(?:_{1,2}|\/|:))?([a-z_]+)$/.exec(
+      rawName.trim(),
+    );
   return Boolean(match && ORCHESTRATOR_ALLOWED.has(match[1]));
 }
 
@@ -323,6 +449,11 @@ export function createAntigravityQueryFn(config: AntigravityConfig): QueryFn {
     let currentMode: PermissionMode = options.permissionMode ?? 'default';
     let sessionId = '';
     let tierName: string | undefined;
+    let initialModel: string | undefined;
+    let initialThoughtLevel: EffortLevel | undefined;
+    let currentModelId: string | undefined;
+    let currentConfigOptions: AcpConfigOption[] = [];
+    let parsedModels: ModelOption[] = [];
     let authRequired = false;
     let closed = false;
     let turnInFlight = false;
@@ -335,6 +466,53 @@ export function createAntigravityQueryFn(config: AntigravityConfig): QueryFn {
       ...(config.protectedDir ? [config.protectedDir] : []),
       ...(options.sandbox?.filesystem?.denyWrite ?? []),
     ];
+
+    const updateConfigOptions = (
+      next: AcpConfigOption[] | undefined,
+      selectedModel?: string,
+    ) => {
+      if (Array.isArray(next)) {
+        currentConfigOptions = next;
+        const reportedModel = currentConfigOptions.find(
+          (c) => c.id === 'model',
+        )?.currentValue;
+        if (reportedModel) currentModelId = reportedModel;
+        else if (selectedModel) currentModelId = selectedModel;
+        return;
+      }
+      if (!selectedModel) return;
+      currentModelId = selectedModel;
+      const modelMatch = parsedModels.find((m) => m.id === selectedModel);
+      if (!modelMatch) return;
+      const prevModelOpt = currentConfigOptions.find((c) => c.id === 'model');
+      currentConfigOptions = [
+        {
+          id: 'model',
+          currentValue: selectedModel,
+          ...(prevModelOpt?.options ? { options: prevModelOpt.options } : {}),
+        },
+        {
+          id: 'thought_level',
+          options: (modelMatch.efforts ?? []).map((value) => ({ value })),
+        },
+      ];
+    };
+
+    const supportsEffort = (effort: EffortLevel): boolean => {
+      const thoughtOpt = currentConfigOptions.find(
+        (c) => c.id === 'thought_level',
+      );
+      if (thoughtOpt && Array.isArray(thoughtOpt.options)) {
+        return thoughtOpt.options.some((o) => o.value === effort);
+      }
+      if (currentModelId) {
+        const modelMatch = parsedModels.find((m) => m.id === currentModelId);
+        if (modelMatch) {
+          return (modelMatch.efforts ?? []).includes(effort);
+        }
+      }
+      return currentConfigOptions.length === 0 && parsedModels.length === 0;
+    };
 
     const emitMsg = (msg: Record<string, unknown>) => {
       out.push(msg as unknown as SDKMessage);
@@ -558,6 +736,8 @@ export function createAntigravityQueryFn(config: AntigravityConfig): QueryFn {
 
       let res: {
         sessionId?: string;
+        configOptions?: AcpConfigOption[];
+        models?: { availableModels?: AcpAvailableModel[] };
         _meta?: { antigravity?: { tier?: { name?: string } } };
       };
       try {
@@ -578,16 +758,56 @@ export function createAntigravityQueryFn(config: AntigravityConfig): QueryFn {
 
       sessionId = res.sessionId ?? '';
       tierName = res._meta?.antigravity?.tier?.name;
+      currentConfigOptions = Array.isArray(res.configOptions)
+        ? res.configOptions
+        : [];
+      parsedModels = parseAcpModels(
+        currentConfigOptions,
+        res.models?.availableModels,
+      );
+      initialModel = currentConfigOptions.find(
+        (c) => c.id === 'model',
+      )?.currentValue;
+      currentModelId = initialModel;
+      const rawInitialThought = currentConfigOptions.find(
+        (c) => c.id === 'thought_level',
+      )?.currentValue;
+      initialThoughtLevel =
+        rawInitialThought && EFFORT_SET.has(rawInitialThought)
+          ? (rawInitialThought as EffortLevel)
+          : undefined;
 
+      let impliedEffort: EffortLevel | undefined;
       if (options.model) {
+        const resolved = resolveAcpModel(options.model, currentConfigOptions);
+        impliedEffort = resolved.impliedEffort;
         try {
-          await client.request('session/set_config_option', {
+          const optRes = await client.request<{
+            configOptions?: AcpConfigOption[];
+          }>('session/set_config_option', {
             sessionId,
             configId: 'model',
-            value: options.model,
+            value: resolved.model,
           });
+          updateConfigOptions(optRes?.configOptions, resolved.model);
         } catch {
           // Keep server default if the configured model alias isn't accepted.
+        }
+      }
+
+      const initialEffort = options.effort ?? impliedEffort;
+      if (initialEffort && supportsEffort(initialEffort)) {
+        try {
+          const effRes = await client.request<{
+            configOptions?: AcpConfigOption[];
+          }>('session/set_config_option', {
+            sessionId,
+            configId: 'thought_level',
+            value: initialEffort,
+          });
+          updateConfigOptions(effRes?.configOptions);
+        } catch {
+          // Keep model default effort if not accepted.
         }
       }
 
@@ -740,6 +960,36 @@ export function createAntigravityQueryFn(config: AntigravityConfig): QueryFn {
           modeId: toAcpMode(mode),
         });
         currentMode = mode;
+      },
+      async setModel(model?: string) {
+        await sessionReady;
+        if (closed) return;
+        const target = model ?? initialModel;
+        if (!target) return;
+        const { model: resolved } = resolveAcpModel(
+          target,
+          currentConfigOptions,
+        );
+        const res = await client.request<{ configOptions?: AcpConfigOption[] }>(
+          'session/set_config_option',
+          { sessionId, configId: 'model', value: resolved },
+        );
+        updateConfigOptions(res?.configOptions, resolved);
+      },
+      async setEffort(effort: EffortLevel | null) {
+        await sessionReady;
+        if (closed) return;
+        const targetEffort = effort ?? initialThoughtLevel;
+        if (!targetEffort || !supportsEffort(targetEffort)) return;
+        const res = await client.request<{ configOptions?: AcpConfigOption[] }>(
+          'session/set_config_option',
+          { sessionId, configId: 'thought_level', value: targetEffort },
+        );
+        updateConfigOptions(res?.configOptions);
+      },
+      async supportedModels(): Promise<ModelOption[]> {
+        await sessionReady;
+        return parsedModels;
       },
       async accountInfo(): Promise<AccountInfo> {
         try {

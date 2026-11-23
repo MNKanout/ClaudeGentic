@@ -21,10 +21,13 @@ import type {
 import type {
   AgentView,
   ApprovalView,
+  EffortLevel,
   Mode,
   ModeSource,
+  ModelOption,
   Provider,
 } from '../shared/types';
+import type { RawModelInfo } from '../shared/models';
 import {
   MODE_LABEL,
   type Rules,
@@ -50,19 +53,32 @@ import {
   userMessage,
 } from './sdk';
 
-export type QueryFn = (params: {
-  prompt: AsyncIterable<SDKUserMessage>;
-  options: Options;
-}) => AsyncIterable<SDKMessage> & {
+export type QuerySession = AsyncIterable<SDKMessage> & {
   close(): void;
   interrupt(): Promise<unknown>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   accountInfo(): Promise<AccountInfo>;
+  setModel?(model?: string): Promise<void>;
+  setEffort?(effort: EffortLevel | null): Promise<void>;
+  applyFlagSettings?(settings: {
+    effortLevel?: EffortLevel | null;
+  }): Promise<void>;
+  supportedModels?(): Promise<Array<ModelOption | RawModelInfo>>;
 };
+
+export type QueryFn = (params: {
+  prompt: AsyncIterable<SDKUserMessage>;
+  options: Options;
+}) => QuerySession;
 
 type Session = {
   close(): void;
   setPermissionMode(mode: PermissionMode): Promise<void>;
+  setModel?(model?: string): Promise<void>;
+  setEffort?(effort: EffortLevel | null): Promise<void>;
+  applyFlagSettings?(settings: {
+    effortLevel?: EffortLevel | null;
+  }): Promise<void>;
 };
 
 type Pending = {
@@ -91,6 +107,8 @@ type Agent = {
   // Closed by the app to make room for another agent: its session ending is
   // not a failure.
   retired: boolean;
+  // Monotonic counter to fence concurrent live model/effort switches.
+  modelSwitchSeq: number;
 };
 
 export type ModeSettings = {
@@ -113,6 +131,11 @@ export type ModeSettings = {
   // How many agents may run at once. Read at every start, so a change in
   // Settings applies to the next agent.
   maxAgents?: () => number;
+  // Default model and effort for newly started agents. Read at every start.
+  agentModel?: () => string | undefined;
+  agentEffort?: () => EffortLevel | undefined;
+  // Optional lookup of supported efforts for a model (undefined = unconstrained).
+  supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -139,8 +162,10 @@ export class AgentManager extends EventEmitter {
   private globalMode: Mode;
   private projectModes: Map<string, Mode>;
   // Per-agent overrides, by project. They outlast an agent's session, so a
-  // restarted agent keeps the mode its card shows.
+  // restarted agent keeps the mode, model and effort its card shows.
   private overrides = new Map<string, Mode>();
+  private modelOverrides = new Map<string, string>();
+  private effortOverrides = new Map<string, EffortLevel>();
   private protectedDir?: string;
   private claudeConfigDir?: string;
   private provider: Provider;
@@ -148,6 +173,9 @@ export class AgentManager extends EventEmitter {
   private rules: (cwd: string) => Rules;
   private billing: (cwd: string) => string | undefined;
   private maxAgents: () => number;
+  private agentModel: () => string | undefined;
+  private agentEffort: () => EffortLevel | undefined;
+  private supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -182,6 +210,19 @@ export class AgentManager extends EventEmitter {
       ((cwd) =>
         paidSettings(settingsFiles(cwd, undefined, this.claudeConfigDir)));
     this.maxAgents = settings.maxAgents ?? (() => DEFAULT_MAX_AGENTS);
+    this.agentModel = settings.agentModel ?? (() => undefined);
+    this.agentEffort = settings.agentEffort ?? (() => undefined);
+    this.supportedEfforts = settings.supportedEfforts;
+  }
+
+  private compatibleEffort(
+    model: string | undefined,
+    effort: EffortLevel | undefined,
+  ): EffortLevel | undefined {
+    if (!effort) return undefined;
+    const supported = this.supportedEfforts?.(model);
+    if (supported && !supported.includes(effort)) return undefined;
+    return effort;
   }
 
   getGlobalMode(): Mode {
@@ -213,6 +254,135 @@ export class AgentManager extends EventEmitter {
     if (mode) this.overrides.set(project, mode);
     else this.overrides.delete(project);
     this.applyMode(project);
+  }
+
+  // Set (or clear with undefined / null) one agent's model and/or effort.
+  // Passing `effort === undefined` preserves the current effort; `null` clears
+  // the override back to the default agent effort (or undefined if incompatible
+  // with the target model).
+  setAgentModel(
+    project: string,
+    model: string | undefined,
+    effort?: EffortLevel | null,
+  ): void {
+    const agent = this.agents.get(project);
+    if (!agent) throw new Error(`No agent for ${project}.`);
+
+    const seq = ++agent.modelSwitchSeq;
+    const prevModel = agent.view.model;
+    const prevEffort = agent.view.effort;
+    const hadModelOverride = this.modelOverrides.has(project);
+    const prevModelOverride = this.modelOverrides.get(project);
+    const hadEffortOverride = this.effortOverrides.has(project);
+    const prevEffortOverride = this.effortOverrides.get(project);
+
+    const nextModel = model || this.agentModel();
+    if (model) this.modelOverrides.set(project, model);
+    else this.modelOverrides.delete(project);
+
+    let nextEffort: EffortLevel | undefined;
+    if (effort === undefined) {
+      const ov = this.effortOverrides.get(project);
+      nextEffort = this.compatibleEffort(
+        nextModel,
+        ov ?? prevEffort ?? this.agentEffort(),
+      );
+      if (ov && !nextEffort) this.effortOverrides.delete(project);
+    } else if (effort === null) {
+      this.effortOverrides.delete(project);
+      nextEffort = this.compatibleEffort(nextModel, this.agentEffort());
+    } else {
+      this.effortOverrides.set(project, effort);
+      nextEffort = effort;
+    }
+
+    agent.view.model = nextModel;
+    agent.view.effort = nextEffort;
+
+    const modelChanged = nextModel !== prevModel;
+    const effortChanged = nextEffort !== prevEffort;
+    if (modelChanged || effortChanged) {
+      const label = nextModel ?? 'default';
+      this.log(
+        agent,
+        nextEffort ? `Model: ${label} (${nextEffort})` : `Model: ${label}`,
+      );
+    } else {
+      this.changed();
+    }
+
+    if (!this.isRunning(project)) return;
+    if (!modelChanged && !effortChanged) return;
+
+    const applyModel = modelChanged && agent.session.setModel;
+    const applyEffort =
+      (effortChanged || (modelChanged && nextEffort !== undefined)) &&
+      (agent.session.setEffort || agent.session.applyFlagSettings);
+    if (!applyModel && !applyEffort) return;
+
+    const sendEffort = async (targetEffort: EffortLevel | undefined) => {
+      if (agent.session.setEffort) {
+        await agent.session.setEffort(targetEffort ?? null);
+      } else if (agent.session.applyFlagSettings) {
+        await agent.session.applyFlagSettings({
+          effortLevel: targetEffort ?? null,
+        });
+      }
+    };
+
+    void (async () => {
+      try {
+        if (applyModel) {
+          await agent.session.setModel!(nextModel);
+          if (
+            seq !== agent.modelSwitchSeq ||
+            this.agents.get(project) !== agent
+          ) {
+            const syncSeq = agent.modelSwitchSeq;
+            if (this.agents.get(project) === agent && agent.session.setModel) {
+              await agent.session.setModel(agent.view.model);
+            }
+            if (
+              syncSeq === agent.modelSwitchSeq &&
+              this.agents.get(project) === agent
+            ) {
+              await sendEffort(agent.view.effort);
+            }
+            return;
+          }
+        }
+        if (applyEffort) {
+          await sendEffort(nextEffort);
+          if (
+            seq !== agent.modelSwitchSeq ||
+            this.agents.get(project) !== agent
+          ) {
+            if (this.agents.get(project) === agent) {
+              await sendEffort(agent.view.effort);
+            }
+          }
+        }
+      } catch (err) {
+        if (
+          seq !== agent.modelSwitchSeq ||
+          this.agents.get(project) !== agent
+        ) {
+          return;
+        }
+        if (hadModelOverride)
+          this.modelOverrides.set(project, prevModelOverride!);
+        else this.modelOverrides.delete(project);
+        if (hadEffortOverride)
+          this.effortOverrides.set(project, prevEffortOverride!);
+        else this.effortOverrides.delete(project);
+        agent.view.model = prevModel;
+        agent.view.effort = prevEffort;
+        this.log(
+          agent,
+          `Could not switch model (${err instanceof Error ? err.message : String(err)}).`,
+        );
+      }
+    })();
   }
 
   // Switch the global mode. Agents that follow it change with it. Unless it
@@ -260,6 +430,11 @@ export class AgentManager extends EventEmitter {
       this.overrides.delete(project);
 
     const { mode, source } = this.modeOf(project);
+    const model = this.modelOverrides.get(project) ?? this.agentModel();
+    const effort = this.compatibleEffort(
+      model,
+      this.effortOverrides.get(project) ?? this.agentEffort(),
+    );
     const queue = new MessageQueue();
     const agent: Agent = {
       view: {
@@ -270,6 +445,8 @@ export class AgentManager extends EventEmitter {
         mode,
         modeSource: source,
         defaultMode: this.defaultModeOf(project).mode,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
         approvals: [],
       },
       queue,
@@ -281,6 +458,7 @@ export class AgentManager extends EventEmitter {
       ready: Promise.resolve(false),
       idleSince: 0,
       retired: false,
+      modelSwitchSeq: 0,
     };
     this.agents.set(project, agent);
     this.log(agent, `Task: ${task}`);
@@ -301,6 +479,8 @@ export class AgentManager extends EventEmitter {
         prompt: queue,
         options: {
           cwd,
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
           env: cleanEnv(
             process.env,
             this.claudeConfigDir

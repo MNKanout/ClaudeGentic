@@ -1,5 +1,17 @@
 import { useState } from 'react';
-import type { AgentView, Mode } from '../shared/types';
+import type {
+  AgentView,
+  EffortLevel,
+  Mode,
+  ModelOption,
+} from '../shared/types';
+import {
+  EFFORT_LABEL,
+  findModelOption,
+  modelDisplayName,
+  supportedEffortsFor,
+  withCurrentModel,
+} from '../shared/models';
 
 export const MODE_NAME: Record<Mode, string> = {
   manual: 'Manual',
@@ -23,10 +35,16 @@ const CONTROLS =
 export function AgentCard({
   agent,
   targeted,
+  availableModels,
+  defaultModel,
+  defaultEffort,
 }: {
   agent: AgentView;
   // The user is talking to this agent.
   targeted: boolean;
+  availableModels: ModelOption[];
+  defaultModel?: string;
+  defaultEffort?: EffortLevel;
 }) {
   // Bypass waiting for the confirm step: chosen, or as the default the card
   // would go back to (a project set to Bypass in the config file).
@@ -52,6 +70,49 @@ export function AgentCard({
     window.api.setAgentMode(
       agent.project,
       value === INHERIT ? undefined : (value as Mode),
+    );
+  };
+
+  const models = withCurrentModel(availableModels, agent.model);
+  const resolvedAgentModel = agent.model
+    ? (findModelOption(models, agent.model)?.id ?? agent.model)
+    : undefined;
+  const resolvedDefaultModel = defaultModel
+    ? (findModelOption(models, defaultModel)?.id ?? defaultModel)
+    : undefined;
+  const modelValue =
+    resolvedAgentModel === resolvedDefaultModel
+      ? INHERIT
+      : (resolvedAgentModel ?? INHERIT);
+  const efforts = supportedEffortsFor(models, resolvedAgentModel);
+  const usableDefaultEffort =
+    defaultEffort && efforts.includes(defaultEffort)
+      ? defaultEffort
+      : undefined;
+  const safeAgentEffort =
+    agent.effort && efforts.includes(agent.effort) ? agent.effort : undefined;
+  const effortValue =
+    safeAgentEffort === usableDefaultEffort
+      ? INHERIT
+      : (safeAgentEffort ?? INHERIT);
+
+  const changeModel = (value: string) => {
+    const nextModel = value === INHERIT ? undefined : value;
+    const effectiveModel = nextModel ?? defaultModel;
+    const nextEfforts = supportedEffortsFor(models, effectiveModel);
+    const keepEffort = agent.effort && nextEfforts.includes(agent.effort);
+    window.api.setAgentModel(
+      agent.project,
+      nextModel,
+      agent.effort && !keepEffort ? null : undefined,
+    );
+  };
+
+  const changeEffort = (value: string) => {
+    window.api.setAgentModel(
+      agent.project,
+      agent.model,
+      value === INHERIT ? null : (value as EffortLevel),
     );
   };
 
@@ -98,6 +159,47 @@ export function AgentCard({
         </select>
         {agent.mode === 'bypass' && <span className="badge">Bypass</span>}
       </label>
+      <div className="card-models">
+        <label className="mode-control">
+          Model
+          <select
+            value={modelValue}
+            onChange={(event) => changeModel(event.target.value)}
+            data-testid="agent-model"
+          >
+            <option value={INHERIT}>
+              Default ({modelDisplayName(models, defaultModel)})
+            </option>
+            {models.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {efforts.length > 0 && (
+          <label className="mode-control">
+            Thinking
+            <select
+              value={effortValue}
+              onChange={(event) => changeEffort(event.target.value)}
+              data-testid="agent-effort"
+            >
+              <option value={INHERIT}>
+                Default
+                {usableDefaultEffort
+                  ? ` (${EFFORT_LABEL[usableDefaultEffort]})`
+                  : ''}
+              </option>
+              {efforts.map((level) => (
+                <option key={level} value={level}>
+                  {EFFORT_LABEL[level]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
       {confirmBypass && (
         <div className="confirm" data-testid="bypass-confirm">
           <p>

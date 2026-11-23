@@ -12,6 +12,7 @@ import {
   createAntigravityQueryFn,
   isOrchestratorTool,
   normalizeAntigravityTool,
+  parseAcpModels,
 } from './antigravity';
 import { AGY_APP_DATA_DIR } from './auth';
 import { Orchestrator } from './orchestrator';
@@ -201,7 +202,12 @@ describe('normalizeAntigravityTool & isOrchestratorTool', () => {
       'start_agent',
       'send_to_agent',
       'get_status',
+      'mcp_orchestrator_list_projects',
+      'mcp_orchestrator_start_agent',
+      'mcp_orchestrator_send_to_agent',
+      'mcp_orchestrator_get_status',
       'mcp__orchestrator__list_projects',
+      'orchestrator_list_projects',
       'orchestrator__start_agent',
       'orchestrator/send_to_agent',
       'orchestrator:get_status',
@@ -214,6 +220,7 @@ describe('normalizeAntigravityTool & isOrchestratorTool', () => {
       'Bash',
       'view_file',
       'write_to_file',
+      'mcp_other_list_projects',
       'mcp__other__list_projects',
       'list_projects_evil',
       'approve_permission',
@@ -1000,6 +1007,466 @@ describe('createAntigravityQueryFn', () => {
     expect(() => queryFn({ prompt: q, options: { cwd: projectDir } })).toThrow(
       'gemini-api-key',
     );
+    q.close();
+  });
+
+  it('parses supportedModels from configOptions + availableModels and falls back to grouped availableModels', () => {
+    const parsed = parseAcpModels(
+      [
+        {
+          id: 'model',
+          currentValue: 'gemini-3.8-flash',
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+            { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' },
+            {
+              value: 'gemini-pro-orchestrator-neon',
+              name: 'Gemini Pro Orchestrator Neon',
+            },
+            { value: 'gpt-oss-120b-medium', name: 'GPT OSS 120B Medium' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          options: [
+            { value: 'low' },
+            { value: 'medium' },
+            { value: 'high' },
+            { value: 'xhigh' },
+          ],
+        },
+      ],
+      [
+        { modelId: 'gemini-4-neon-xhigh' },
+        { modelId: 'gemini-4-neon-high' },
+        { modelId: 'gemini-4-neon-medium' },
+        { modelId: 'gemini-4-neon-low' },
+        { modelId: 'gemini-4-argon-high' },
+        { modelId: 'gemini-4-argon-medium' },
+        { modelId: 'gemini-4-argon-low' },
+        { modelId: 'gemini-3.8-flash-low' },
+        { modelId: 'gemini-pro-orchestrator-neon' },
+        { modelId: 'gpt-oss-120b-medium' },
+      ],
+    );
+    expect(parsed).toEqual([
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        id: 'gemini-4-argon',
+        name: 'Gemini 4 Argon',
+        efforts: ['low', 'medium', 'high'],
+      },
+      {
+        id: 'gemini-3.8-flash',
+        name: 'Gemini 3.8 Flash',
+        efforts: ['low'],
+      },
+      {
+        id: 'gemini-pro-orchestrator-neon',
+        name: 'Gemini Pro Orchestrator Neon',
+        efforts: [],
+      },
+      {
+        id: 'gpt-oss-120b-medium',
+        name: 'GPT OSS 120B Medium',
+        efforts: [],
+      },
+    ]);
+
+    // Fallback when configOptions is absent.
+    const grouped = parseAcpModels(undefined, [
+      { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon' },
+      { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon' },
+      {
+        modelId: 'gemini-pro-orchestrator-neon',
+        name: 'Gemini Pro Orchestrator',
+      },
+    ]);
+    expect(grouped).toEqual([
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        efforts: ['low', 'high'],
+      },
+      {
+        id: 'gemini-pro-orchestrator-neon',
+        name: 'Gemini Pro Orchestrator',
+        efforts: [],
+      },
+    ]);
+  });
+
+  it('applies initial model and effort, skips unsupported effort on fixed-budget models, and switches live via setModel/setEffort', async () => {
+    const antigravityDir = path.join(tempDir(), 'antigravity');
+    const { spawnFn, spawned } = createFakeAgySpawn((msg) => {
+      if (msg.method === 'initialize')
+        return { result: { protocolVersion: 1 } };
+      if (msg.method === 'session/new') {
+        return {
+          result: {
+            sessionId: 'sess-models',
+            configOptions: [
+              {
+                id: 'model',
+                currentValue: 'gemini-3.8-flash',
+                options: [
+                  { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' },
+                  { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+                  {
+                    value: 'gemini-pro-orchestrator-neon',
+                    name: 'Gemini Pro Orchestrator Neon',
+                  },
+                ],
+              },
+              {
+                id: 'thought_level',
+                currentValue: 'low',
+                options: [{ value: 'low' }],
+              },
+            ],
+            models: {
+              availableModels: [
+                { modelId: 'gemini-3.8-flash-low' },
+                { modelId: 'gemini-4-neon-low' },
+                { modelId: 'gemini-4-neon-high' },
+                { modelId: 'gemini-pro-orchestrator-neon' },
+              ],
+            },
+          },
+        };
+      }
+      if (msg.method === 'session/set_config_option') {
+        const p = msg.params as { configId: string; value: string };
+        if (p.configId === 'model' && p.value === 'gemini-4-neon') {
+          return {
+            result: {
+              configOptions: [
+                { id: 'model', currentValue: 'gemini-4-neon' },
+                {
+                  id: 'thought_level',
+                  options: [{ value: 'low' }, { value: 'high' }],
+                },
+              ],
+            },
+          };
+        }
+        if (
+          p.configId === 'model' &&
+          p.value === 'gemini-pro-orchestrator-neon'
+        ) {
+          return {
+            result: {
+              configOptions: [
+                { id: 'model', currentValue: 'gemini-pro-orchestrator-neon' },
+                { id: 'thought_level', options: [] },
+              ],
+            },
+          };
+        }
+        return { result: {} };
+      }
+      return { result: {} };
+    });
+
+    const queryFn = createAntigravityQueryFn({
+      antigravityDir,
+      binaryPath: '/opt/homebrew/bin/agy',
+      spawnFn,
+    });
+
+    // 1. Combined slug 'gemini-3.8-flash-low' splits into model + thought_level,
+    // and live setModel + setEffort updates configOptions.
+    const q1 = new MessageQueue();
+    const s1 = queryFn({
+      prompt: q1,
+      options: { cwd: antigravityDir, model: 'gemini-3.8-flash-low' },
+    });
+    const models = await s1.supportedModels!();
+    expect(models).toEqual([
+      {
+        id: 'gemini-3.8-flash',
+        name: 'Gemini 3.8 Flash',
+        efforts: ['low'],
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        efforts: ['low', 'high'],
+      },
+      {
+        id: 'gemini-pro-orchestrator-neon',
+        name: 'Gemini Pro Orchestrator Neon',
+        efforts: [],
+      },
+    ]);
+    await s1.setModel!('gemini-4-neon');
+    await s1.setEffort!('high');
+    await s1.setEffort!(null); // resets to initialThoughtLevel ('low') when supported
+
+    expect(
+      spawned[0].requests
+        .filter((r) => r.method === 'session/set_config_option')
+        .map((r) => r.params),
+    ).toEqual([
+      {
+        sessionId: 'sess-models',
+        configId: 'model',
+        value: 'gemini-3.8-flash',
+      },
+      { sessionId: 'sess-models', configId: 'thought_level', value: 'low' },
+      { sessionId: 'sess-models', configId: 'model', value: 'gemini-4-neon' },
+      { sessionId: 'sess-models', configId: 'thought_level', value: 'high' },
+      { sessionId: 'sess-models', configId: 'thought_level', value: 'low' },
+    ]);
+    s1.close();
+    q1.close();
+
+    // 2. Fixed-budget model skips unsupported initial effort.
+    const q2 = new MessageQueue();
+    const s2 = queryFn({
+      prompt: q2,
+      options: {
+        cwd: antigravityDir,
+        model: 'gemini-pro-orchestrator-neon',
+        effort: 'high',
+      },
+    });
+    await s2.supportedModels!();
+    expect(
+      spawned[1].requests
+        .filter((r) => r.method === 'session/set_config_option')
+        .map((r) => r.params),
+    ).toEqual([
+      {
+        sessionId: 'sess-models',
+        configId: 'model',
+        value: 'gemini-pro-orchestrator-neon',
+      },
+    ]);
+    s2.close();
+    q2.close();
+  });
+
+  it('handles parseAcpModels edge cases: string availableModels, thought_level fallback, and claude-opus-5-5-high', () => {
+    // Plain string availableModels + configOptions with claude-opus-5-5-high as fixed vs base+effort.
+    expect(
+      parseAcpModels(
+        [
+          {
+            id: 'model',
+            options: [
+              { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+              { value: 'gpt-oss-120b-medium', name: 'GPT OSS 120B Medium' },
+              { value: '', name: 'Blank' },
+            ],
+          },
+        ],
+        [
+          'claude-opus-5-5-high',
+          'claude-opus-5-5-low',
+          'gpt-oss-120b-medium',
+          '',
+        ],
+      ),
+    ).toEqual([
+      {
+        id: 'claude-opus-5-5',
+        name: 'Claude Opus 5.5',
+        efforts: ['low', 'high'],
+      },
+      {
+        id: 'gpt-oss-120b-medium',
+        name: 'GPT OSS 120B Medium',
+        efforts: [],
+      },
+    ]);
+
+    // When availableModels is absent, falls back to thought_level options.
+    expect(
+      parseAcpModels([
+        {
+          id: 'model',
+          options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+        },
+        {
+          id: 'thought_level',
+          options: [{ value: 'high' }, { value: 'low' }, { value: 'bogus' }],
+        },
+      ]),
+    ).toEqual([
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        efforts: ['low', 'high'],
+      },
+    ]);
+
+    expect(parseAcpModels(undefined, undefined)).toEqual([]);
+  });
+
+  it('restores initialModel on setModel(undefined), honors explicit effort over slug, and never leaks model into CLI args', async () => {
+    const antigravityDir = path.join(tempDir(), 'antigravity');
+    const { spawnFn, spawned } = createFakeAgySpawn((msg) => {
+      if (msg.method === 'initialize')
+        return { result: { protocolVersion: 1 } };
+      if (msg.method === 'session/new') {
+        return {
+          result: {
+            sessionId: 'sess-init',
+            configOptions: [
+              {
+                id: 'model',
+                currentValue: 'gemini-3.8-flash',
+                options: [
+                  { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' },
+                  { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+                ],
+              },
+              {
+                id: 'thought_level',
+                currentValue: 'low',
+                options: [
+                  { value: 'low' },
+                  { value: 'medium' },
+                  { value: 'high' },
+                  { value: 'xhigh' },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { result: {} };
+    });
+
+    const queryFn = createAntigravityQueryFn({
+      antigravityDir,
+      binaryPath: '/opt/homebrew/bin/agy',
+      spawnFn,
+    });
+    const q = new MessageQueue();
+    const s = queryFn({
+      prompt: q,
+      options: {
+        cwd: antigravityDir,
+        model: 'gemini-4-neon-low',
+        effort: 'xhigh',
+      },
+    });
+    // Call setModel while session/new is still in flight; it must wait for sessionReady.
+    await s.setModel!(undefined);
+
+    // Model/effort must never be passed as CLI flags to `agy`.
+    expect(spawned[0].args).not.toContain('gemini-4-neon-low');
+    expect(spawned[0].args).not.toContain('xhigh');
+    expect(
+      spawned[0].requests
+        .filter((r) => r.method === 'session/set_config_option')
+        .map((r) => r.params),
+    ).toEqual([
+      { sessionId: 'sess-init', configId: 'model', value: 'gemini-4-neon' },
+      {
+        sessionId: 'sess-init',
+        configId: 'thought_level',
+        value: 'xhigh',
+      },
+      {
+        sessionId: 'sess-init',
+        configId: 'model',
+        value: 'gemini-3.8-flash',
+      },
+    ]);
+    s.close();
+    q.close();
+  });
+
+  it('skips unsupported thought_level in setEffort when switched to a restricted or fixed-budget model', async () => {
+    const antigravityDir = path.join(tempDir(), 'antigravity');
+    const { spawnFn, spawned } = createFakeAgySpawn((msg) => {
+      if (msg.method === 'initialize')
+        return { result: { protocolVersion: 1 } };
+      if (msg.method === 'session/new') {
+        return {
+          result: {
+            sessionId: 'sess-switch',
+            configOptions: [
+              {
+                id: 'model',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  { value: 'gemini-4-neon' },
+                  { value: 'gemini-4-argon' },
+                  { value: 'gemini-pro-orchestrator-neon' },
+                ],
+              },
+              {
+                id: 'thought_level',
+                currentValue: 'xhigh',
+                options: [
+                  { value: 'low' },
+                  { value: 'medium' },
+                  { value: 'high' },
+                  { value: 'xhigh' },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      if (msg.method === 'session/set_config_option') {
+        const p = msg.params as { configId?: string; value?: string };
+        if (p.configId === 'model' && p.value === 'gemini-4-argon') {
+          return {
+            result: {
+              configOptions: [
+                { id: 'model', currentValue: 'gemini-4-argon' },
+                {
+                  id: 'thought_level',
+                  currentValue: 'high',
+                  options: [
+                    { value: 'low' },
+                    { value: 'medium' },
+                    { value: 'high' },
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        if (p.configId === 'thought_level' && p.value === 'xhigh') {
+          return {
+            error: { code: -32602, message: 'xhigh not supported on argon' },
+          };
+        }
+      }
+      return { result: {} };
+    });
+
+    const queryFn = createAntigravityQueryFn({
+      antigravityDir,
+      binaryPath: '/opt/homebrew/bin/agy',
+      spawnFn,
+    });
+    const q = new MessageQueue();
+    const s = queryFn({ prompt: q, options: { cwd: antigravityDir } });
+    await s.supportedModels!();
+    await s.setModel!('gemini-4-argon');
+    await expect(s.setEffort!('xhigh')).resolves.toBeUndefined();
+    expect(
+      spawned[0].requests.some(
+        (r) =>
+          r.method === 'session/set_config_option' &&
+          (r.params as { configId?: string; value?: string }).configId ===
+            'thought_level' &&
+          (r.params as { value?: string }).value === 'xhigh',
+      ),
+    ).toBe(false);
+    s.close();
     q.close();
   });
 });

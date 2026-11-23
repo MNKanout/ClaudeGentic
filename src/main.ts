@@ -14,12 +14,20 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import {
   type AppState,
   type AuthState,
+  EFFORT_LEVELS,
+  type EffortLevel,
   MODES,
   type Mode,
+  type ModelOption,
   PROVIDERS,
   type Provider,
   type TranscriptEntry,
 } from './shared/types';
+import {
+  fallbackModels,
+  findModelOption,
+  supportedEffortsFor,
+} from './shared/models';
 import { AgentManager, type Outcome, type QueryFn } from './main/agentManager';
 import { createAntigravityQueryFn } from './main/antigravity';
 import {
@@ -34,12 +42,15 @@ import {
 import { Commands } from './main/commands';
 import {
   type Config,
+  ModelName,
   SettingsUpdateSchema,
   antigravityDataDir,
+  applyProviderModelUpdate,
   claudeDataDir,
   configPath,
   expandHome,
   loadConfig,
+  providerModelConfig,
   saveConfig,
 } from './main/config';
 import { type McpHttpServer, startMcpHttpServer } from './main/mcpHttp';
@@ -122,8 +133,15 @@ const transcript: TranscriptEntry[] = [];
 // The agent the user clicked: what they say or type goes to it instead of
 // the orchestrator, until they clear it.
 let target: string | undefined;
+let availableModels: ModelOption[] = [];
+
+function activeProvider(): Provider {
+  return auth.provider ?? config.provider ?? 'claude';
+}
 
 function state(): AppState {
+  const provider = activeProvider();
+  const modelCfg = providerModelConfig(config, provider);
   return {
     auth,
     agents: manager?.list() ?? [],
@@ -132,7 +150,24 @@ function state(): AppState {
     voice: voice?.state ?? { status: 'stopped' },
     voiceOn,
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
-    settings: { maxAgents: config.maxAgents, workspace: workspace() },
+    availableModels:
+      availableModels.length > 0 ? availableModels : fallbackModels(provider),
+    orchestratorModel: orchestrator
+      ? orchestrator.getModel()
+      : modelCfg.orchestratorModel,
+    orchestratorEffort: orchestrator
+      ? orchestrator.getEffort()
+      : modelCfg.orchestratorEffort,
+    settings: {
+      maxAgents: config.maxAgents,
+      workspace: workspace(),
+      orchestratorModel: modelCfg.orchestratorModel,
+      ...(modelCfg.orchestratorEffort
+        ? { orchestratorEffort: modelCfg.orchestratorEffort }
+        : {}),
+      ...(modelCfg.agentModel ? { agentModel: modelCfg.agentModel } : {}),
+      ...(modelCfg.agentEffort ? { agentEffort: modelCfg.agentEffort } : {}),
+    },
     ...(target ? { target } : {}),
     ...(configError ? { configError } : {}),
   };
@@ -161,6 +196,7 @@ function addTranscript(
 
 async function stopCore(reason = 'Stopped.'): Promise<void> {
   target = undefined;
+  availableModels = [];
   conversation?.dispose();
   conversation = undefined;
   commands = undefined;
@@ -185,6 +221,18 @@ async function startCore(provider: Provider): Promise<void> {
     ]),
   );
 
+  const modelCfg = providerModelConfig(config, provider);
+  const agentModel = () => providerModelConfig(config, provider).agentModel;
+  const agentEffort = () => providerModelConfig(config, provider).agentEffort;
+  const supportedEfforts = (model?: string) => {
+    const models =
+      availableModels.length > 0 ? availableModels : fallbackModels(provider);
+    if (!model) return supportedEffortsFor(models, undefined);
+    return findModelOption(models, model)
+      ? supportedEffortsFor(models, model)
+      : undefined;
+  };
+
   if (provider === 'claude') {
     const sdk = await loadSdk();
     const queryFn = sdk.query as unknown as QueryFn;
@@ -196,6 +244,9 @@ async function startCore(provider: Provider): Promise<void> {
       claudeConfigDir: CLAUDE_DIR,
       provider: 'claude',
       maxAgents: () => config.maxAgents,
+      agentModel,
+      agentEffort,
+      supportedEfforts,
     });
     const handlers = createToolHandlers(
       manager,
@@ -205,10 +256,11 @@ async function startCore(provider: Provider): Promise<void> {
     orchestrator = new Orchestrator(
       queryFn,
       buildToolServer(sdk, handlers),
-      config.orchestratorModel,
+      modelCfg.orchestratorModel,
       undefined,
       CLAUDE_DIR,
       'claude',
+      modelCfg.orchestratorEffort,
     );
   } else {
     const workerQueryFn = createAntigravityQueryFn({
@@ -223,6 +275,9 @@ async function startCore(provider: Provider): Promise<void> {
       billing: (cwd) => antigravityPaidSettings(AGY_DIR, cwd),
       rules: () => ({ deny: [], ask: [] }),
       maxAgents: () => config.maxAgents,
+      agentModel,
+      agentEffort,
+      supportedEfforts,
     });
     const handlers = createToolHandlers(
       manager,
@@ -242,10 +297,11 @@ async function startCore(provider: Provider): Promise<void> {
     orchestrator = new Orchestrator(
       orchQueryFn,
       dummyServer,
-      config.antigravityOrchestratorModel,
+      modelCfg.orchestratorModel,
       () => antigravityPaidSettings(AGY_DIR),
       undefined,
       'antigravity',
+      modelCfg.orchestratorEffort,
     );
   }
 
@@ -297,6 +353,11 @@ async function startCore(provider: Provider): Promise<void> {
     addTranscript('system', text, undefined, 'error'),
   );
   orchestrator.on('busy', broadcast);
+  orchestrator.on('models', (models: ModelOption[]) => {
+    availableModels = models;
+    broadcast();
+  });
+  orchestrator.on('model-change', broadcast);
   if (!TEST_ECHO) {
     const agents = manager;
     conversation = new Conversation(
@@ -437,6 +498,24 @@ function isProvider(value: unknown): value is Provider {
   );
 }
 
+function isEffort(value: unknown): value is EffortLevel {
+  return (
+    typeof value === 'string' &&
+    (EFFORT_LEVELS as readonly string[]).includes(value)
+  );
+}
+
+function isValidModelInput(value: unknown): value is string | null | undefined {
+  if (value === null || value === undefined || value === '') return true;
+  return ModelName.safeParse(value).success;
+}
+
+function isValidEffortInput(
+  value: unknown,
+): value is EffortLevel | null | undefined {
+  return value === null || value === undefined || isEffort(value);
+}
+
 ipcMain.handle('sign-in', async (event, provider: unknown) => {
   if (!fromApp(event) || !isProvider(provider)) return;
   if (auth.status === 'signing-in') return;
@@ -542,8 +621,57 @@ ipcMain.on('save-settings', (event, change: unknown) => {
   if (!fromApp(event)) return;
   const parsed = SettingsUpdateSchema.safeParse(change);
   if (!parsed.success) return;
-  updateConfig(parsed.data);
+  const provider = activeProvider();
+  const patch = applyProviderModelUpdate(provider, parsed.data);
+  if (!updateConfig(patch)) return;
+  if (
+    parsed.data.orchestratorModel !== undefined ||
+    parsed.data.orchestratorEffort !== undefined
+  ) {
+    const modelCfg = providerModelConfig(config, provider);
+    const nextModel =
+      parsed.data.orchestratorModel !== undefined
+        ? modelCfg.orchestratorModel
+        : (orchestrator?.getModel() ?? modelCfg.orchestratorModel);
+    const nextEffort =
+      parsed.data.orchestratorEffort !== undefined
+        ? (modelCfg.orchestratorEffort ?? null)
+        : undefined;
+    void orchestrator?.setModel(nextModel, nextEffort);
+  }
 });
+
+// Live orchestrator model/effort switch from the chat bar.
+ipcMain.on(
+  'set-orchestrator-model',
+  (event, model: unknown, effort: unknown) => {
+    if (!fromApp(event)) return;
+    if (!isValidModelInput(model) || !isValidEffortInput(effort)) return;
+    const resolvedModel =
+      typeof model === 'string' && model
+        ? model
+        : providerModelConfig(config, activeProvider()).orchestratorModel;
+    void orchestrator?.setModel(resolvedModel, effort);
+  },
+);
+
+// Live agent model/effort switch from an agent card or the chat bar.
+ipcMain.on(
+  'set-agent-model',
+  (event, project: unknown, model: unknown, effort: unknown) => {
+    if (!fromApp(event) || typeof project !== 'string') return;
+    if (!isValidModelInput(model) || !isValidEffortInput(effort)) return;
+    try {
+      manager?.setAgentModel(
+        project,
+        typeof model === 'string' && model ? model : undefined,
+        effort,
+      );
+    } catch {
+      // The card is gone; nothing to change.
+    }
+  },
+);
 
 function realFolder(dir: string): string | undefined {
   try {

@@ -21,22 +21,29 @@ export type McpHttpServer = {
   close(): Promise<void>;
 };
 
-const ListProjectsArgs = z.object({}).strict();
+// agy acp may attach a descriptive `toolSummary` field to MCP tool calls;
+// allow it optionally while still rejecting any other unexpected properties.
+const OptionalSummary = { toolSummary: z.string().optional() };
+
+const ListProjectsArgs = z.object({ ...OptionalSummary }).strict();
 const StartAgentArgs = z
   .object({
     project: z.string().min(1),
     task: z.string().min(1),
+    ...OptionalSummary,
   })
   .strict();
 const SendToAgentArgs = z
   .object({
     project: z.string().min(1),
     message: z.string().min(1),
+    ...OptionalSummary,
   })
   .strict();
 const GetStatusArgs = z
   .object({
     project: z.string().min(1).optional(),
+    ...OptionalSummary,
   })
   .strict();
 

@@ -83,6 +83,9 @@ export function AgentCard({
 
   const hasApproval = agent.approvals.length > 0;
   const isRunning = agent.status === 'working' || agent.status === 'starting';
+  // A stopped card is read-only, like an archived session: its result and
+  // log stay, and Start again is the only action.
+  const stopped = agent.status === 'stopped' || agent.status === 'error';
   const suffix =
     agent.id !== agent.project
       ? agent.id.startsWith(`${agent.project}#`)
@@ -94,6 +97,7 @@ export function AgentCard({
   const toggleTarget = () =>
     window.api.setTarget(targeted ? undefined : agent.id);
   const onCardClick = (event: React.MouseEvent) => {
+    if (stopped) return;
     if ((event.target as Element).closest(CONTROLS)) return;
     if (window.getSelection()?.toString()) return;
     toggleTarget();
@@ -166,13 +170,15 @@ export function AgentCard({
     <article
       className={`card${targeted ? ' targeted' : ''}${
         hasApproval ? ' needs-approval' : ''
-      }`}
+      }${stopped ? ' stopped' : ''}`}
       data-testid={`card-${agent.id}`}
       onClick={onCardClick}
       title={
-        targeted
-          ? 'Talking to this agent. Click to go back to the orchestrator.'
-          : 'Click to talk to this agent directly.'
+        stopped
+          ? 'This agent has stopped. Start it again to give it more work.'
+          : targeted
+            ? 'Talking to this agent. Click to go back to the orchestrator.'
+            : 'Click to talk to this agent directly.'
       }
     >
       <header className="card-header">
@@ -191,16 +197,18 @@ export function AgentCard({
             <span className="status-dot" />
             {statusLabel(agent.status, Boolean(agent.lastResult))}
           </span>
-          <button
-            type="button"
-            className={`target-toggle${targeted ? ' active' : ''}`}
-            aria-pressed={targeted}
-            onClick={toggleTarget}
-            data-testid="target"
-          >
-            <MessageIcon size={12} />
-            <span>{targeted ? 'Talking' : 'Talk to it'}</span>
-          </button>
+          {!stopped && (
+            <button
+              type="button"
+              className={`target-toggle${targeted ? ' active' : ''}`}
+              aria-pressed={targeted}
+              onClick={toggleTarget}
+              data-testid="target"
+            >
+              <MessageIcon size={12} />
+              <span>{targeted ? 'Talking' : 'Talk to it'}</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -276,16 +284,27 @@ export function AgentCard({
       ))}
 
       <footer className="card-footer">
-        <button
-          type="button"
-          className={`card-footer-btn${showControls ? ' active' : ''}`}
-          aria-expanded={showControls}
-          onClick={() => setShowControls((v) => !v)}
-          data-testid="toggle-controls"
-        >
-          <SlidersIcon size={13} />
-          <span>Controls</span>
-        </button>
+        {stopped ? (
+          <button
+            type="button"
+            className="card-footer-btn"
+            onClick={() => window.api.restartAgent(agent.id)}
+            data-testid="restart-agent"
+          >
+            <span>Start again</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`card-footer-btn${showControls ? ' active' : ''}`}
+            aria-expanded={showControls}
+            onClick={() => setShowControls((v) => !v)}
+            data-testid="toggle-controls"
+          >
+            <SlidersIcon size={13} />
+            <span>Controls</span>
+          </button>
+        )}
         <button
           type="button"
           className={`card-footer-btn${showLogs ? ' active' : ''}`}
@@ -298,7 +317,7 @@ export function AgentCard({
         </button>
       </footer>
 
-      {showControls && (
+      {showControls && !stopped && (
         <div className="card-drawer card-controls-drawer">
           <div className="drawer-grid">
             <label className="mode-control">

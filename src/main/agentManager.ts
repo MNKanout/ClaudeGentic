@@ -93,6 +93,8 @@ type Agent = {
   queue: MessageQueue;
   session: Session;
   cwd: string;
+  // The first task in full (the card shows a short title), for Start again.
+  task: string;
   deniedTools: Set<string>;
   pending: Map<string, Pending>;
   // The loosest SDK mode the app has set for this session and not yet
@@ -142,6 +144,8 @@ export type ModeChange = 'click' | 'voice';
 
 export type StartOptions = {
   newAgent?: boolean;
+  // Start again under this exact id (a stopped agent's), never another.
+  reuseId?: string;
   title?: string;
   model?: string;
   effort?: EffortLevel;
@@ -243,27 +247,26 @@ export class AgentManager extends EventEmitter {
     return status !== undefined && status !== 'error' && status !== 'stopped';
   }
 
-  private resolveAgent(idOrProject: string): Agent | undefined {
-    const exact = this.agents.get(idOrProject);
-    if (exact && this.isAgentRunning(exact)) return exact;
-    if (exact && exact.view.id !== exact.view.project) return exact;
-    const byProject = [...this.agents.values()].filter(
-      (a) => a.view.project === idOrProject,
-    );
-    const running = byProject.filter((a) => this.isAgentRunning(a));
-    if (running.length === 1) return running[0];
-    if (exact) return exact;
-    if (byProject.length === 1) return byProject[0];
-    return undefined;
+  // Every call that acts on one agent names it by its exact id ("billing",
+  // "billing#2"). There is no fallback to another agent of the same project:
+  // a click on a stopped card must never reach its running sibling.
+  private byId(id: string): Agent | undefined {
+    return this.agents.get(id);
   }
 
-  private resolveRunningForProject(project: string): Agent | undefined {
-    const direct = this.agents.get(project);
-    if (direct && this.isAgentRunning(direct)) return direct;
-    const running = [...this.agents.values()].filter(
+  // A running agent that can still be changed, or an error that says why not.
+  private live(id: string): Agent {
+    const agent = this.byId(id);
+    if (!agent) throw new Error(`No agent for ${id}.`);
+    if (!this.isAgentRunning(agent))
+      throw new Error(`${agent.view.id} has stopped.`);
+    return agent;
+  }
+
+  private runningInProject(project: string): Agent[] {
+    return [...this.agents.values()].filter(
       (a) => a.view.project === project && this.isAgentRunning(a),
     );
-    return running.length === 1 ? running[0] : undefined;
   }
 
   private allocateId(project: string, newAgent: boolean): string {
@@ -276,7 +279,7 @@ export class AgentManager extends EventEmitter {
 
   // The mode an agent (or project) runs in, and which layer set it.
   modeOf(idOrProject: string): { mode: Mode; source: ModeSource } {
-    const agent = this.resolveAgent(idOrProject);
+    const agent = this.byId(idOrProject);
     const id = agent?.view.id ?? idOrProject;
     const project = agent?.view.project ?? idOrProject;
     const override = this.overrides.get(id);
@@ -293,18 +296,12 @@ export class AgentManager extends EventEmitter {
     return { mode: this.globalMode, source: 'global' };
   }
 
-  // Set (or with undefined, clear) one agent's own mode. Bypass only from a
-  // confirmed click on its card.
-  setAgentMode(
-    idOrProject: string,
-    mode: Mode | undefined,
-    how: ModeChange,
-  ): void {
+  // Set (or with undefined, clear) one running agent's own mode. Bypass only
+  // from a confirmed click on its card.
+  setAgentMode(id: string, mode: Mode | undefined, how: ModeChange): void {
     if (mode === 'bypass' && how !== 'click')
       throw new Error('Bypass can only be set by clicking the card.');
-    const agent = this.resolveAgent(idOrProject);
-    if (!agent) throw new Error(`No agent for ${idOrProject}.`);
-    const id = agent.view.id;
+    this.live(id);
     if (mode) this.overrides.set(id, mode);
     else this.overrides.delete(id);
     this.applyMode(id);
@@ -315,13 +312,11 @@ export class AgentManager extends EventEmitter {
   // the override back to the default agent effort (or undefined if incompatible
   // with the target model).
   setAgentModel(
-    idOrProject: string,
+    id: string,
     model: string | undefined,
     effort?: EffortLevel | null,
   ): void {
-    const agent = this.resolveAgent(idOrProject);
-    if (!agent) throw new Error(`No agent for ${idOrProject}.`);
-    const id = agent.view.id;
+    const agent = this.live(id);
 
     const seq = ++agent.modelSwitchSeq;
     const prevModel = agent.view.model;
@@ -449,10 +444,8 @@ export class AgentManager extends EventEmitter {
     this.emit('global-mode', mode);
   }
 
-  get(idOrProject: string): AgentView | undefined {
-    return (
-      this.agents.get(idOrProject)?.view ?? this.resolveAgent(idOrProject)?.view
-    );
+  get(id: string): AgentView | undefined {
+    return this.byId(id)?.view;
   }
 
   list(): AgentView[] {
@@ -461,24 +454,32 @@ export class AgentManager extends EventEmitter {
 
   // Start an agent in `cwd` with a first task. If one is already running for
   // this project (and `options.newAgent` is not true), the task becomes a
-  // follow-up message instead. At the limit of running agents, the one idle the
-  // longest is closed to make room; if none is idle, it throws and nothing starts.
+  // follow-up message instead; with several running it throws, so the caller
+  // asks which one. At the limit of running agents, the one idle the longest
+  // is closed to make room; if none is idle, it throws and nothing starts.
+  // Returns what happened and the id of the agent that has the task.
   start(
     project: string,
     cwd: string,
     task: string,
     options?: StartOptions,
-  ): 'started' | 'sent' {
-    const newAgent = options?.newAgent === true;
-    const existingRunning = !newAgent
-      ? this.resolveRunningForProject(project)
-      : undefined;
-    if (existingRunning) {
-      this.send(existingRunning.view.id, task);
-      return 'sent';
+  ): { outcome: 'started' | 'sent'; id: string } {
+    const newAgent =
+      options?.newAgent === true || options?.reuseId !== undefined;
+    const running = newAgent ? [] : this.runningInProject(project);
+    if (running.length > 1) {
+      const ids = running.map((a) => a.view.id).join(', ');
+      throw new Error(
+        `${project} has ${running.length} agents running (${ids}). Send the task to one of them, or start a new agent.`,
+      );
+    }
+    if (running.length === 1) {
+      const id = running[0].view.id;
+      this.send(id, task);
+      return { outcome: 'sent', id };
     }
     this.makeRoom();
-    const id = this.allocateId(project, newAgent);
+    const id = options?.reuseId ?? this.allocateId(project, newAgent);
     this.agents.get(id)?.session.close();
     this.denyAll(this.agents.get(id));
     // A click on Bypass was for that agent: a new one in the project starts
@@ -518,6 +519,7 @@ export class AgentManager extends EventEmitter {
       queue,
       session: { close: () => {}, setPermissionMode: async () => {} },
       cwd,
+      task,
       deniedTools: new Set(),
       pending: new Map(),
       allowedRank: sdkRank(SDK_MODE[mode]),
@@ -594,7 +596,7 @@ export class AgentManager extends EventEmitter {
     );
     this.push(agent, userMessage(task, false));
     void this.consume(agent, session);
-    return 'started';
+    return { outcome: 'started', id };
   }
 
   // Keep the number of running agents under the limit: close the agents idle
@@ -631,10 +633,24 @@ export class AgentManager extends EventEmitter {
     this.log(agent, reason);
   }
 
-  // Stop/retire one subagent by exact id (or unambiguous project when no exact id exists).
-  stopAgent(idOrProject: string, reason = 'Stopped by user.'): boolean {
-    const exact = this.agents.get(idOrProject);
-    const agent = exact ?? this.resolveAgent(idOrProject);
+  // Start a stopped agent again under the same id, with its first task, in
+  // `cwd` (the caller resolves its folder in the current workspace, which may
+  // have changed). Its own model and effort carry over; a Bypass click does
+  // not. Goes through the agent limit like any start.
+  restart(id: string, cwd: string): void {
+    const agent = this.byId(id);
+    if (!agent) throw new Error(`No agent for ${id}.`);
+    if (this.isAgentRunning(agent))
+      throw new Error(`${id} is still running.`);
+    this.start(agent.view.project, cwd, agent.task, {
+      reuseId: id,
+      title: agent.view.task,
+    });
+  }
+
+  // Stop one running agent by its exact id.
+  stopAgent(id: string, reason = 'Stopped by user.'): boolean {
+    const agent = this.byId(id);
     if (!agent || !this.isAgentRunning(agent)) return false;
     this.retire(agent, reason);
     return true;
@@ -648,22 +664,16 @@ export class AgentManager extends EventEmitter {
   }
 
   // True while the agent's session is alive and can take messages.
-  isRunning(idOrProject: string): boolean {
-    const direct = this.agents.get(idOrProject);
-    if (direct && this.isAgentRunning(direct)) return true;
-    if (direct && direct.view.id !== direct.view.project) return false;
-    return [...this.agents.values()].some(
-      (agent) =>
-        agent.view.project === idOrProject && this.isAgentRunning(agent),
-    );
+  isRunning(id: string): boolean {
+    return this.isAgentRunning(this.byId(id));
   }
 
   // Send a follow-up message to a running agent. fromHuman: the user's own
   // words (they targeted this agent); otherwise the orchestrator wrote it.
-  send(idOrProject: string, text: string, fromHuman = false): void {
-    const agent = this.resolveAgent(idOrProject);
+  send(id: string, text: string, fromHuman = false): void {
+    const agent = this.byId(id);
     if (!agent || !this.isAgentRunning(agent)) {
-      throw new Error(`No agent is running for ${idOrProject}.`);
+      throw new Error(`No agent is running for ${id}.`);
     }
     this.push(agent, userMessage(text, fromHuman));
     agent.view.status = 'working';
@@ -688,13 +698,8 @@ export class AgentManager extends EventEmitter {
 
   // Answer one waiting approval. Only the user's own click or words lead
   // here. Returns false if it is no longer waiting.
-  answer(idOrProject: string, id: string, allow: boolean): boolean {
-    const direct = this.resolveAgent(idOrProject);
-    const agent = direct?.pending.has(id)
-      ? direct
-      : [...this.agents.values()].find(
-          (a) => a.view.project === idOrProject && a.pending.has(id),
-        );
+  answer(agentId: string, id: string, allow: boolean): boolean {
+    const agent = this.byId(agentId);
     const pending = agent?.pending.get(id);
     if (!agent || !pending) return false;
     if (allow) {
@@ -712,8 +717,8 @@ export class AgentManager extends EventEmitter {
   }
 
   // Projects with an approval waiting, oldest request first.
-  waiting(idOrProject: string): ApprovalView[] {
-    return this.resolveAgent(idOrProject)?.view.approvals ?? [];
+  waiting(id: string): ApprovalView[] {
+    return this.byId(id)?.view.approvals ?? [];
   }
 
   // A tool call that needs the user's yes or no. It waits on the card (and
@@ -915,7 +920,12 @@ export class AgentManager extends EventEmitter {
     session: AsyncIterable<SDKMessage>,
   ): Promise<void> {
     try {
-      for await (const message of session) this.handle(agent, message);
+      for await (const message of session) {
+        // A stopped agent stays stopped: a message already on its way must
+        // not mark it working again and keep a slot under the agent limit.
+        if (agent.retired) break;
+        this.handle(agent, message);
+      }
       if (agent.view.status !== 'error') agent.view.status = 'stopped';
     } catch (err) {
       // The SDK reports some failures (for example an expired login) by

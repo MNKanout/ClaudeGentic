@@ -322,7 +322,7 @@ describe('renderer UI components', () => {
   it('AgentCard drawers use card-drawer class and Bypass chip stays visible in collapsed view', () => {
     const controlsHtml = renderToStaticMarkup(
       <AgentCard
-        agent={baseAgent({ mode: 'bypass', status: 'error', error: 'Boom' })}
+        agent={baseAgent({ mode: 'bypass' })}
         targeted
         availableModels={CLAUDE_FALLBACK_MODELS}
         defaultShowControls
@@ -331,8 +331,6 @@ describe('renderer UI components', () => {
     expect(controlsHtml).toContain('card-drawer card-controls-drawer');
     expect(controlsHtml).toContain('meta-chip-danger');
     expect(controlsHtml).toContain('Bypass');
-    expect(controlsHtml).toContain('data-testid="agent-error"');
-    expect(controlsHtml).toContain('Boom');
     expect(controlsHtml).toContain('Talking');
 
     const logsHtml = renderToStaticMarkup(
@@ -344,6 +342,56 @@ describe('renderer UI components', () => {
       />,
     );
     expect(logsHtml).toContain('card-drawer card-logs-drawer');
+  });
+
+  it('AgentCard for a stopped agent is read-only, with only Start again', () => {
+    for (const agent of [
+      baseAgent({ id: 'billing#2', status: 'stopped', lastResult: 'Done.' }),
+      baseAgent({ status: 'error', error: 'Boom' }),
+    ]) {
+      const html = renderToStaticMarkup(
+        <AgentCard
+          agent={agent}
+          targeted={false}
+          availableModels={CLAUDE_FALLBACK_MODELS}
+          defaultShowControls
+        />,
+      );
+      expect(html).toContain('card stopped');
+      expect(html).toContain('data-testid="restart-agent"');
+      expect(html).toContain('Start again');
+      expect(html).not.toContain('card-controls-drawer');
+      expect(html).not.toContain('data-testid="toggle-controls"');
+      expect(html).not.toContain('data-testid="target"');
+      expect(html).not.toContain('data-testid="agent-mode"');
+      expect(html).not.toContain('data-testid="stop-agent"');
+    }
+    const errored = renderToStaticMarkup(
+      <AgentCard
+        agent={baseAgent({ status: 'error', error: 'Boom' })}
+        targeted={false}
+        availableModels={CLAUDE_FALLBACK_MODELS}
+      />,
+    );
+    expect(errored).toContain('data-testid="agent-error"');
+    expect(errored).toContain('Boom');
+  });
+
+  it('Transcript disables the message box while talking to a stopped agent', () => {
+    const html = renderToStaticMarkup(
+      <Transcript
+        entries={[]}
+        busy={false}
+        target="billing#2"
+        targetedAgent={baseAgent({ id: 'billing#2', status: 'stopped' })}
+        availableModels={CLAUDE_FALLBACK_MODELS}
+        onSend={() => {}}
+      />,
+    );
+    expect(html).toMatch(
+      /<input[^>]*disabled=""[^>]*data-testid="composer-input"/,
+    );
+    expect(html).toContain('billing#2 has stopped.');
   });
 
   it('Sidebar allProjectNames combines workspace folders with agent projects and omits missing projects after workspace change', () => {

@@ -773,6 +773,17 @@ code {
     var(--shadow-card);
 }
 
+/* A stopped agent: read-only, like an archived session. */
+.card.stopped {
+  cursor: default;
+  opacity: 0.6;
+  filter: grayscale(0.7);
+}
+
+.card.stopped:hover {
+  border-color: var(--border);
+}
+
 .card.needs-approval {
   border-color: var(--warn-border);
   box-shadow:

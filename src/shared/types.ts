@@ -207,6 +207,8 @@ export type RendererApi = {
   ): void;
   // Stop/retire an individual running subagent by its id.
   stopAgent(agentId: string): void;
+  // Start a stopped agent again (same id, its first task).
+  restartAgent(agentId: string): void;
   // Standalone provider authentication.
   signIn(provider: Provider): Promise<void>;
   signOut(): Promise<void>;

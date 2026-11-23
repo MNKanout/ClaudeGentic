@@ -469,6 +469,15 @@ export const LINES = {
   nothingWaiting: (project: string) =>
     `Nothing from ${spokenName(project)} is waiting for an answer.`,
   whichAgent: 'Which agent? Say allow or deny and its name.',
+  // Several agents of one project are waiting: nothing is answered until the
+  // user names one ("allow billing 2").
+  severalWaiting: (ids: string[]) => {
+    const names = ids.map(spokenName);
+    const list = `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+    const all = names.length === 2 ? 'both' : 'all';
+    return `${list} are ${all} waiting. Which one? Say allow or deny and its name.`;
+  },
+  stoppedAgent: (id: string) => `${spokenName(id)} has stopped.`,
   overlap:
     'I heard that while I was talking. Wait a moment, then say it again.',
   noBypass: 'Bypass can only be set by clicking the card.',

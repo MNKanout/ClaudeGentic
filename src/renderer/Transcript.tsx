@@ -13,6 +13,7 @@ import type {
   ModelOption,
   TranscriptEntry,
 } from '../shared/types';
+import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, WaveformIcon, XIcon } from './icons';
 
 const INHERIT = '';
@@ -214,7 +215,21 @@ export function Transcript(props: {
     <section className="transcript" aria-label="Conversation">
       <header className="transcript-header">
         <div className="transcript-title-row">
-          <h2 className="pane-title">{props.target ?? 'Home'}</h2>
+          <span className="pane-title-row">
+            {thread ? (
+              <Avatar id={thread.id} state={avatarState(thread)} size={26} />
+            ) : (
+              !props.target && (
+                <Avatar
+                  id="orchestrator"
+                  boss
+                  state={props.busy ? 'working' : 'idle'}
+                  size={26}
+                />
+              )
+            )}
+            <h2 className="pane-title">{props.target ?? 'Home'}</h2>
+          </span>
           {props.target && (
             <span className="target-pill" data-testid="target-bar">
               <span className="target-pill-label">
@@ -254,6 +269,8 @@ export function Transcript(props: {
               </div>
             )}
             {lines.map((entry, i) => {
+              // The waiting request shows as its own box below.
+              if (entry.text.startsWith('Waiting for approval: ')) return null;
               const line = threadLine(entry);
               if (line.role === 'tool' || line.role === 'note')
                 return (

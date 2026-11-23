@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { Login } from './Login';
+import { ProjectTiles } from './ProjectsView';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { Transcript } from './Transcript';
@@ -50,12 +51,33 @@ function sortAgents(agents: AgentView[]): AgentView[] {
   });
 }
 
+type View = 'projects' | 'agents';
+
 export function App() {
   const [state, setState] = useState<AppState>(EMPTY);
   const [mic, setMic] = useState<{ status: MicStatus; detail?: string }>({
     status: 'off',
   });
   const [showSettings, setShowSettings] = useState(false);
+  // Projects (your projects and their code) or Agents (every agent and what
+  // it's doing). Remembered in this window only; it's a view preference.
+  const [view, setView] = useState<View>(() => {
+    try {
+      return localStorage.getItem('vo-view') === 'agents'
+        ? 'agents'
+        : 'projects';
+    } catch {
+      return 'projects';
+    }
+  });
+  const pickView = (next: View) => {
+    setView(next);
+    try {
+      localStorage.setItem('vo-view', next);
+    } catch {
+      // Not remembered; fine.
+    }
+  };
   const voice = useRef<VoiceClient>(undefined);
 
   useEffect(() => {
@@ -159,6 +181,21 @@ export function App() {
             <h1 className="workspace-title">{targetProject ?? 'Home'}</h1>
             <p className="workspace-subtitle">{summaryText}</p>
           </div>
+          <div className="view-switch" role="tablist" aria-label="View">
+            {(['projects', 'agents'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={view === v}
+                className={`view-switch-btn${view === v ? ' active' : ''}`}
+                onClick={() => pickView(v)}
+                data-testid={`view-${v}`}
+              >
+                {v === 'projects' ? 'Projects' : 'Agents'}
+              </button>
+            ))}
+          </div>
         </header>
 
         <div className="workspace-body">
@@ -191,7 +228,13 @@ export function App() {
             mic.status === 'error' &&
             mic.detail && <p className="banner banner-error">{mic.detail}</p>}
 
-          {visibleAgents.length === 0 ? (
+          {view === 'projects' && !targetProject ? (
+            <ProjectTiles
+              projects={state.projects}
+              agents={state.agents}
+              onPick={(name) => window.api.setTarget({ project: name })}
+            />
+          ) : visibleAgents.length === 0 ? (
             <div className="empty-state">
               <span className="empty-state-icon" aria-hidden="true">
                 <SparkleIcon size={20} />

@@ -50,6 +50,11 @@ const card = (s) => s.agents.find((a) => a.project === 'vo-sandbox');
 // React draws the opened drawer after the click, so wait for the select.
 const chooseMode = (value) =>
   evaluate(`(async () => {
+    // Cards are in the Agents view.
+    if (!document.querySelector('[data-testid="card-vo-sandbox"]')) {
+      document.querySelector('[data-testid="view-agents"]')?.click();
+      await new Promise((r) => setTimeout(r, 100));
+    }
     const card = document.querySelector('[data-testid="card-vo-sandbox"]');
     if (!card) return false;
     if (!card.querySelector('[data-testid="agent-mode"]')) {

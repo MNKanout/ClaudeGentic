@@ -5,6 +5,7 @@ import type {
   ChatTarget,
   ProjectInfo,
 } from '../shared/types';
+import { Avatar, avatarState } from './Avatar';
 import {
   ChevronRightIcon,
   FolderIcon,
@@ -119,7 +120,7 @@ export function Sidebar({
             title="Add project"
             data-testid="add-project"
           >
-            <PlusIcon size={14} />
+            <PlusIcon size={15} strokeWidth={2.25} />
           </button>
         </div>
         {addProblem && (
@@ -172,7 +173,7 @@ export function Sidebar({
                       }
                       data-testid={`fold-${project.name}`}
                     >
-                      <ChevronRightIcon size={12} />
+                      <ChevronRightIcon size={14} strokeWidth={2.25} />
                     </button>
                     <button
                       type="button"
@@ -242,9 +243,10 @@ export function Sidebar({
                               title={agent.task}
                               data-testid={`nav-agent-${agent.id}`}
                             >
-                              <span
-                                className={`nav-agent-dot status-${agent.status}`}
-                                aria-hidden="true"
+                              <Avatar
+                                id={agent.id}
+                                state={avatarState(agent)}
+                                size={18}
                               />
                               <span className="nav-label">
                                 {agent.task || agent.id}

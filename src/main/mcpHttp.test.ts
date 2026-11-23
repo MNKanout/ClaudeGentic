@@ -149,6 +149,28 @@ describe('startMcpHttpServer', () => {
       id: 4,
       result: { content: [{ type: 'text', text: 'Status for all' }] },
     });
+    // agy acp may attach a `toolSummary` field to MCP calls; accept it while
+    // still rejecting unexpected properties.
+    expect(
+      await call(40, 'list_projects', { toolSummary: 'List project folders' }),
+    ).toEqual({
+      jsonrpc: '2.0',
+      id: 40,
+      result: { content: [{ type: 'text', text: 'Projects: billing, web' }] },
+    });
+    expect(
+      await call(41, 'start_agent', {
+        project: 'billing',
+        task: 'fix tests',
+        toolSummary: 'Start billing agent',
+      }),
+    ).toEqual({
+      jsonrpc: '2.0',
+      id: 41,
+      result: {
+        content: [{ type: 'text', text: 'Started billing: fix tests' }],
+      },
+    });
 
     // Rejects unknown tool and invalid args with -32602.
     expect(await call(5, 'Bash', { command: 'rm -rf ~' })).toMatchObject({

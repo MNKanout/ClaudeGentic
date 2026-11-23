@@ -195,9 +195,13 @@ const SHELL_OR_FILE_INPUT_KEYS = [
 ];
 
 export function isOrchestratorTool(rawName: string): boolean {
-  const match = /^(?:(?:mcp__)?orchestrator(?:__|\/|:))?([a-z_]+)$/.exec(
-    rawName.trim(),
-  );
+  // agy acp prefixes MCP tools with single underscores (`mcp_orchestrator_list_projects`),
+  // while other ACP/MCP clients may use double underscores (`mcp__orchestrator__list_projects`),
+  // `orchestrator__`, `orchestrator/`, `orchestrator:`, or the bare tool name.
+  const match =
+    /^(?:(?:mcp_{1,2})?orchestrator(?:_{1,2}|\/|:))?([a-z_]+)$/.exec(
+      rawName.trim(),
+    );
   return Boolean(match && ORCHESTRATOR_ALLOWED.has(match[1]));
 }
 

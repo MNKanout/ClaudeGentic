@@ -7,7 +7,7 @@ import {
   session,
   systemPreferences,
 } from 'electron';
-import { realpathSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
@@ -134,16 +134,63 @@ const transcript: TranscriptEntry[] = [];
 // the orchestrator, until they clear it.
 let target: string | undefined;
 let availableModels: ModelOption[] = [];
+let projectsList: string[] = [];
 
 function activeProvider(): Provider {
   return auth.provider ?? config.provider ?? 'claude';
 }
+
+function readWorkspaceProjects(): string[] {
+  const dir = workspace();
+  if (checkWorkspace(dir, undefined, APP_DIR)) return [];
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => entry.name)
+      .filter((name) => !TEST_MODE || name === 'vo-sandbox')
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function refreshProjects(shouldBroadcast = false): string[] {
+  const next = readWorkspaceProjects();
+  const changed =
+    next.length !== projectsList.length ||
+    next.some((name, i) => name !== projectsList[i]);
+  projectsList = next;
+  if (changed && shouldBroadcast) broadcast();
+  return projectsList;
+}
+
+function buildContextSnapshot(): string {
+  const projects = refreshProjects(true);
+  const agents = manager?.list() ?? [];
+  const agentSummary =
+    agents.length === 0
+      ? 'none'
+      : agents
+          .map((a) => {
+            const waiting = a.approvals.length
+              ? `, waiting ${a.approvals.length} approval`
+              : '';
+            const taskPart = a.task ? `, "${a.task}"` : '';
+            return `${a.id} (${a.status}${waiting}${taskPart})`;
+          })
+          .join('; ');
+  return `[Context: Workspace ${workspace()}; projects: ${projects.join(', ') || 'none'}; active subagents: ${agentSummary}]`;
+}
+
+refreshProjects(false);
 
 function state(): AppState {
   const provider = activeProvider();
   const modelCfg = providerModelConfig(config, provider);
   return {
     auth,
+    projects: projectsList,
     agents: manager?.list() ?? [],
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
@@ -214,6 +261,7 @@ async function stopCore(reason = 'Stopped.'): Promise<void> {
 // Build the agent manager and orchestrator for the signed-in provider.
 async function startCore(provider: Provider): Promise<void> {
   await stopCore('Stopped: restarting.');
+  refreshProjects(false);
   const projectModes = Object.fromEntries(
     Object.entries(config.projects).map(([name, p]) => [
       name,
@@ -261,6 +309,7 @@ async function startCore(provider: Provider): Promise<void> {
       CLAUDE_DIR,
       'claude',
       modelCfg.orchestratorEffort,
+      buildContextSnapshot,
     );
   } else {
     const workerQueryFn = createAntigravityQueryFn({
@@ -302,6 +351,7 @@ async function startCore(provider: Provider): Promise<void> {
       undefined,
       'antigravity',
       modelCfg.orchestratorEffort,
+      buildContextSnapshot,
     );
   }
 
@@ -317,6 +367,11 @@ async function startCore(provider: Provider): Promise<void> {
       epoch: () => bridge.latestEpoch,
     },
     (text, tone) => addTranscript('system', text, undefined, tone),
+    undefined,
+    {
+      listProjects: () => refreshProjects(true),
+      hasTarget: () => Boolean(target),
+    },
   );
   manager.on('approval', (project, approval) =>
     commands?.announce(project, approval),
@@ -697,8 +752,12 @@ ipcMain.handle('pick-workspace', async (event) => {
   if (problem) return problem;
   const real = realpathSync(chosen);
   if (real === realFolder(workspace())) return undefined;
-  if (updateConfig({ workspace: real }))
+  if (updateConfig({ workspace: real })) {
+    refreshProjects(false);
     manager?.stopAll('Stopped: the workspace folder changed.');
+    target = undefined;
+    broadcast();
+  }
   return undefined;
 });
 
@@ -739,13 +798,101 @@ ipcMain.on(
 
 // A click on a card talks to that agent; null (or a click on the targeted
 // card) goes back to the orchestrator. Only the window sets it, never voice.
-ipcMain.on('set-target', (event, project: unknown) => {
+ipcMain.on('set-target', (event, agentId: unknown) => {
   if (!fromApp(event)) return;
-  if (project === null) target = undefined;
-  else if (typeof project === 'string' && manager?.get(project))
-    target = project;
-  else return;
+  if (agentId === null) target = undefined;
+  else if (typeof agentId === 'string') {
+    const found = manager?.get(agentId);
+    if (!found) return;
+    target = found.id;
+  } else return;
   broadcast();
+});
+
+// Start a new parallel task subagent inside a project folder from the UI.
+ipcMain.on(
+  'start-task',
+  async (
+    event,
+    project: unknown,
+    task: unknown,
+    model: unknown,
+    effort: unknown,
+  ) => {
+    if (!fromApp(event)) return;
+    if (typeof project !== 'string' || typeof task !== 'string') return;
+    const trimmedTask = task.trim();
+    if (!trimmedTask) return;
+    if (!isValidModelInput(model) || !isValidEffortInput(effort)) return;
+    await coreReady;
+    if (!manager) return;
+    try {
+      const root = workspace();
+      const problem = checkWorkspace(root, undefined, APP_DIR);
+      if (problem) {
+        addTranscript('system', problem, undefined, 'error');
+        return;
+      }
+      const projects = refreshProjects(true);
+      const wanted = project.trim().toLowerCase();
+      const folder = realpathSync(root);
+      let resolvedProject: string;
+      let cwd: string;
+      if (!TEST_MODE && wanted === '.') {
+        const base = path.basename(root);
+        resolvedProject = projects.some(
+          (p) => p.toLowerCase() === base.toLowerCase(),
+        )
+          ? `${base} (whole workspace)`
+          : base;
+        cwd = folder;
+      } else {
+        const match = projects.find((p) => p.toLowerCase() === wanted);
+        if (!match) {
+          addTranscript(
+            'system',
+            `No project named "${project}".`,
+            undefined,
+            'error',
+          );
+          return;
+        }
+        const candidate = realpathSync(path.join(folder, match));
+        if (path.dirname(candidate) !== folder) {
+          addTranscript(
+            'system',
+            `"${project}" is outside ${root}.`,
+            undefined,
+            'error',
+          );
+          return;
+        }
+        resolvedProject = match;
+        cwd = candidate;
+      }
+      manager.start(resolvedProject, cwd, trimmedTask, {
+        newAgent: true,
+        model: typeof model === 'string' && model ? model : undefined,
+        effort: isEffort(effort) ? effort : undefined,
+      });
+    } catch (err) {
+      addTranscript(
+        'system',
+        err instanceof Error ? err.message : String(err),
+        undefined,
+        'error',
+      );
+    }
+  },
+);
+
+// Stop/retire an individual running subagent by its id.
+ipcMain.on('stop-agent', (event, agentId: unknown) => {
+  if (!fromApp(event) || typeof agentId !== 'string') return;
+  if (manager?.stopAgent(agentId) && target === agentId) {
+    target = undefined;
+    broadcast();
+  }
 });
 
 ipcMain.on('send', async (event, text: unknown) => {

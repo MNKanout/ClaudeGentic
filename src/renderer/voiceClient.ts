@@ -40,6 +40,7 @@ export class VoiceClient {
   // Bumped by every connect() and disconnect(), so an older call that is
   // still closing the previous client knows it has been superseded.
   private generation = 0;
+  private muted = false;
 
   constructor(
     private events: VoiceClientEvents,
@@ -64,7 +65,7 @@ export class VoiceClient {
     });
     const client = new PipecatClient({
       transport,
-      enableMic: true,
+      enableMic: !this.muted,
       enableCam: false,
       callbacks: {
         onTrackStarted: (track) => {
@@ -156,6 +157,15 @@ export class VoiceClient {
         );
       }
     }, 1000);
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.client?.enableMic(!muted);
+  }
+
+  isMuted(): boolean {
+    return this.muted;
   }
 
   // Stop for good (until the next connect()).

@@ -47,6 +47,7 @@ describe('loadConfig', () => {
     expect(DEFAULT_CONFIG).toEqual({
       orchestratorModel: 'haiku',
       antigravityOrchestratorModel: 'gemini-3.8-flash',
+      antigravityOrchestratorEffort: 'low',
       defaultPermissionMode: 'manual',
       workspace: '~/dev',
       maxAgents: 4,
@@ -412,6 +413,7 @@ describe('model and effort config fields', () => {
     expect(loaded.config.workspace).toBe('~/code');
     expect(loaded.config.provider).toBeUndefined();
     expect(loaded.config.antigravityOrchestratorModel).toBe('gemini-3.8-flash');
+    expect(loaded.config.antigravityOrchestratorEffort).toBe('low');
     expect(loaded.config.orchestratorEffort).toBeUndefined();
     expect(loaded.config.agentModel).toBeUndefined();
     expect(loaded.config.agentEffort).toBeUndefined();

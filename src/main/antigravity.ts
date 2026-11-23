@@ -2,7 +2,7 @@
 // Claude Agent SDK, so Orchestrator and AgentManager work identically with
 // either provider while preserving every security and billing invariant.
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type {
   AccountInfo,
@@ -166,6 +166,15 @@ function resolveAcpModel(
   }
   return { model: requested };
 }
+
+const ORCHESTRATOR_AGENT_NAME = 'vo-orchestrator';
+const ORCHESTRATOR_AGENT_MD = `---
+name: vo-orchestrator
+description: Fast voice orchestrator with MCP tools only.
+tools: []
+---
+You are a concise voice orchestrator. Use only the attached orchestrator MCP tools.
+`;
 
 const ORCHESTRATOR_ALLOWED = new Set(TOOL_NAMES);
 const FORBIDDEN_ORCHESTRATOR_KINDS = new Set([
@@ -439,6 +448,19 @@ export function createAntigravityQueryFn(config: AntigravityConfig): QueryFn {
       options.tools.length === 0 &&
       Boolean(config.mcpServer && options.mcpServers?.[TOOL_SERVER]);
 
+    if (isOrchestrator) {
+      const agentDir = path.join(
+        config.antigravityDir,
+        'config',
+        'agents',
+        ORCHESTRATOR_AGENT_NAME,
+      );
+      mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+      const agentFile = path.join(agentDir, 'agent.md');
+      writeFileSync(agentFile, ORCHESTRATOR_AGENT_MD, { mode: 0o600 });
+      chmodSync(agentFile, 0o600);
+    }
+
     const cwd =
       options.cwd ??
       (() => {
@@ -684,7 +706,14 @@ export function createAntigravityQueryFn(config: AntigravityConfig): QueryFn {
       AGY_APP_DATA_DIR,
       '--disable-telemetry',
       '--sandbox',
-      ...(isOrchestrator ? ['--process-per-session'] : []),
+      ...(isOrchestrator
+        ? [
+            '--process-per-session',
+            '--include-default-customizations=false',
+            '--agent',
+            ORCHESTRATOR_AGENT_NAME,
+          ]
+        : []),
     ];
 
     const client = new AcpClient({
@@ -795,7 +824,8 @@ export function createAntigravityQueryFn(config: AntigravityConfig): QueryFn {
         }
       }
 
-      const initialEffort = options.effort ?? impliedEffort;
+      const initialEffort =
+        options.effort ?? impliedEffort ?? (isOrchestrator ? 'low' : undefined);
       if (initialEffort && supportsEffort(initialEffort)) {
         try {
           const effRes = await client.request<{

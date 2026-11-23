@@ -140,12 +140,20 @@ export type ModeSettings = {
 
 export type ModeChange = 'click' | 'voice';
 
+export type StartOptions = {
+  newAgent?: boolean;
+  title?: string;
+  model?: string;
+  effort?: EffortLevel;
+};
+
 // How an agent's turn ended, for the spoken announcement.
 export type Outcome = 'done' | 'error';
 
 const MAX_ACTIVITY = 50;
 const DEFAULT_MAX_AGENTS = 4;
 const MAX_TEXT = 300;
+const MAX_TASK_TITLE = 80;
 
 const DENIED_MESSAGE =
   'The user said no to this. Continue without it, or explain what you need.';
@@ -159,9 +167,10 @@ const OUTSIDE_MESSAGE =
 
 export class AgentManager extends EventEmitter {
   private agents = new Map<string, Agent>();
+  private nextProjectSeq = new Map<string, number>();
   private globalMode: Mode;
   private projectModes: Map<string, Mode>;
-  // Per-agent overrides, by project. They outlast an agent's session, so a
+  // Per-agent overrides, by agent id. They outlast an agent's session, so a
   // restarted agent keeps the mode, model and effort its card shows.
   private overrides = new Map<string, Mode>();
   private modelOverrides = new Map<string, string>();
@@ -229,9 +238,48 @@ export class AgentManager extends EventEmitter {
     return this.globalMode;
   }
 
-  // The mode an agent in this project runs in, and which layer set it.
-  modeOf(project: string): { mode: Mode; source: ModeSource } {
-    const override = this.overrides.get(project);
+  private isAgentRunning(agent: Agent | undefined): boolean {
+    const status = agent?.view.status;
+    return status !== undefined && status !== 'error' && status !== 'stopped';
+  }
+
+  private resolveAgent(idOrProject: string): Agent | undefined {
+    const exact = this.agents.get(idOrProject);
+    if (exact && this.isAgentRunning(exact)) return exact;
+    if (exact && exact.view.id !== exact.view.project) return exact;
+    const byProject = [...this.agents.values()].filter(
+      (a) => a.view.project === idOrProject,
+    );
+    const running = byProject.filter((a) => this.isAgentRunning(a));
+    if (running.length === 1) return running[0];
+    if (exact) return exact;
+    if (byProject.length === 1) return byProject[0];
+    return undefined;
+  }
+
+  private resolveRunningForProject(project: string): Agent | undefined {
+    const direct = this.agents.get(project);
+    if (direct && this.isAgentRunning(direct)) return direct;
+    const running = [...this.agents.values()].filter(
+      (a) => a.view.project === project && this.isAgentRunning(a),
+    );
+    return running.length === 1 ? running[0] : undefined;
+  }
+
+  private allocateId(project: string, newAgent: boolean): string {
+    if (!newAgent || !this.agents.has(project)) return project;
+    let n = (this.nextProjectSeq.get(project) ?? 1) + 1;
+    while (this.agents.has(`${project}#${n}`)) n++;
+    this.nextProjectSeq.set(project, n);
+    return `${project}#${n}`;
+  }
+
+  // The mode an agent (or project) runs in, and which layer set it.
+  modeOf(idOrProject: string): { mode: Mode; source: ModeSource } {
+    const agent = this.resolveAgent(idOrProject);
+    const id = agent?.view.id ?? idOrProject;
+    const project = agent?.view.project ?? idOrProject;
+    const override = this.overrides.get(id);
     if (override) return { mode: override, source: 'agent' };
     return this.defaultModeOf(project);
   }
@@ -247,13 +295,19 @@ export class AgentManager extends EventEmitter {
 
   // Set (or with undefined, clear) one agent's own mode. Bypass only from a
   // confirmed click on its card.
-  setAgentMode(project: string, mode: Mode | undefined, how: ModeChange): void {
+  setAgentMode(
+    idOrProject: string,
+    mode: Mode | undefined,
+    how: ModeChange,
+  ): void {
     if (mode === 'bypass' && how !== 'click')
       throw new Error('Bypass can only be set by clicking the card.');
-    if (!this.agents.has(project)) throw new Error(`No agent for ${project}.`);
-    if (mode) this.overrides.set(project, mode);
-    else this.overrides.delete(project);
-    this.applyMode(project);
+    const agent = this.resolveAgent(idOrProject);
+    if (!agent) throw new Error(`No agent for ${idOrProject}.`);
+    const id = agent.view.id;
+    if (mode) this.overrides.set(id, mode);
+    else this.overrides.delete(id);
+    this.applyMode(id);
   }
 
   // Set (or clear with undefined / null) one agent's model and/or effort.
@@ -261,38 +315,39 @@ export class AgentManager extends EventEmitter {
   // the override back to the default agent effort (or undefined if incompatible
   // with the target model).
   setAgentModel(
-    project: string,
+    idOrProject: string,
     model: string | undefined,
     effort?: EffortLevel | null,
   ): void {
-    const agent = this.agents.get(project);
-    if (!agent) throw new Error(`No agent for ${project}.`);
+    const agent = this.resolveAgent(idOrProject);
+    if (!agent) throw new Error(`No agent for ${idOrProject}.`);
+    const id = agent.view.id;
 
     const seq = ++agent.modelSwitchSeq;
     const prevModel = agent.view.model;
     const prevEffort = agent.view.effort;
-    const hadModelOverride = this.modelOverrides.has(project);
-    const prevModelOverride = this.modelOverrides.get(project);
-    const hadEffortOverride = this.effortOverrides.has(project);
-    const prevEffortOverride = this.effortOverrides.get(project);
+    const hadModelOverride = this.modelOverrides.has(id);
+    const prevModelOverride = this.modelOverrides.get(id);
+    const hadEffortOverride = this.effortOverrides.has(id);
+    const prevEffortOverride = this.effortOverrides.get(id);
 
     const nextModel = model || this.agentModel();
-    if (model) this.modelOverrides.set(project, model);
-    else this.modelOverrides.delete(project);
+    if (model) this.modelOverrides.set(id, model);
+    else this.modelOverrides.delete(id);
 
     let nextEffort: EffortLevel | undefined;
     if (effort === undefined) {
-      const ov = this.effortOverrides.get(project);
+      const ov = this.effortOverrides.get(id);
       nextEffort = this.compatibleEffort(
         nextModel,
         ov ?? prevEffort ?? this.agentEffort(),
       );
-      if (ov && !nextEffort) this.effortOverrides.delete(project);
+      if (ov && !nextEffort) this.effortOverrides.delete(id);
     } else if (effort === null) {
-      this.effortOverrides.delete(project);
+      this.effortOverrides.delete(id);
       nextEffort = this.compatibleEffort(nextModel, this.agentEffort());
     } else {
-      this.effortOverrides.set(project, effort);
+      this.effortOverrides.set(id, effort);
       nextEffort = effort;
     }
 
@@ -311,7 +366,7 @@ export class AgentManager extends EventEmitter {
       this.changed();
     }
 
-    if (!this.isRunning(project)) return;
+    if (!this.isAgentRunning(agent)) return;
     if (!modelChanged && !effortChanged) return;
 
     const applyModel = modelChanged && agent.session.setModel;
@@ -334,17 +389,14 @@ export class AgentManager extends EventEmitter {
       try {
         if (applyModel) {
           await agent.session.setModel!(nextModel);
-          if (
-            seq !== agent.modelSwitchSeq ||
-            this.agents.get(project) !== agent
-          ) {
+          if (seq !== agent.modelSwitchSeq || this.agents.get(id) !== agent) {
             const syncSeq = agent.modelSwitchSeq;
-            if (this.agents.get(project) === agent && agent.session.setModel) {
+            if (this.agents.get(id) === agent && agent.session.setModel) {
               await agent.session.setModel(agent.view.model);
             }
             if (
               syncSeq === agent.modelSwitchSeq &&
-              this.agents.get(project) === agent
+              this.agents.get(id) === agent
             ) {
               await sendEffort(agent.view.effort);
             }
@@ -353,28 +405,21 @@ export class AgentManager extends EventEmitter {
         }
         if (applyEffort) {
           await sendEffort(nextEffort);
-          if (
-            seq !== agent.modelSwitchSeq ||
-            this.agents.get(project) !== agent
-          ) {
-            if (this.agents.get(project) === agent) {
+          if (seq !== agent.modelSwitchSeq || this.agents.get(id) !== agent) {
+            if (this.agents.get(id) === agent) {
               await sendEffort(agent.view.effort);
             }
           }
         }
       } catch (err) {
-        if (
-          seq !== agent.modelSwitchSeq ||
-          this.agents.get(project) !== agent
-        ) {
+        if (seq !== agent.modelSwitchSeq || this.agents.get(id) !== agent) {
           return;
         }
-        if (hadModelOverride)
-          this.modelOverrides.set(project, prevModelOverride!);
-        else this.modelOverrides.delete(project);
+        if (hadModelOverride) this.modelOverrides.set(id, prevModelOverride!);
+        else this.modelOverrides.delete(id);
         if (hadEffortOverride)
-          this.effortOverrides.set(project, prevEffortOverride!);
-        else this.effortOverrides.delete(project);
+          this.effortOverrides.set(id, prevEffortOverride!);
+        else this.effortOverrides.delete(id);
         agent.view.model = prevModel;
         agent.view.effort = prevEffort;
         this.log(
@@ -395,17 +440,19 @@ export class AgentManager extends EventEmitter {
     // Saying the same mode again counts too ("everything to Manual").
     const loosening = isLooser(mode, this.globalMode);
     this.globalMode = mode;
-    for (const project of this.agents.keys()) {
-      if (!loosening && isLooser(this.modeOf(project).mode, mode))
-        this.overrides.set(project, mode);
-      this.applyMode(project);
+    for (const id of this.agents.keys()) {
+      if (!loosening && isLooser(this.modeOf(id).mode, mode))
+        this.overrides.set(id, mode);
+      this.applyMode(id);
     }
     // So the app can save it as the mode for the next start.
     this.emit('global-mode', mode);
   }
 
-  get(project: string): AgentView | undefined {
-    return this.agents.get(project)?.view;
+  get(idOrProject: string): AgentView | undefined {
+    return (
+      this.agents.get(idOrProject)?.view ?? this.resolveAgent(idOrProject)?.view
+    );
   }
 
   list(): AgentView[] {
@@ -413,38 +460,57 @@ export class AgentManager extends EventEmitter {
   }
 
   // Start an agent in `cwd` with a first task. If one is already running for
-  // this project, the task becomes a follow-up message instead. At the limit
-  // of running agents, the one idle the longest is closed to make room; if
-  // none is idle, it throws and nothing starts.
-  start(project: string, cwd: string, task: string): 'started' | 'sent' {
-    if (this.isRunning(project)) {
-      this.send(project, task);
+  // this project (and `options.newAgent` is not true), the task becomes a
+  // follow-up message instead. At the limit of running agents, the one idle the
+  // longest is closed to make room; if none is idle, it throws and nothing starts.
+  start(
+    project: string,
+    cwd: string,
+    task: string,
+    options?: StartOptions,
+  ): 'started' | 'sent' {
+    const newAgent = options?.newAgent === true;
+    const existingRunning = !newAgent
+      ? this.resolveRunningForProject(project)
+      : undefined;
+    if (existingRunning) {
+      this.send(existingRunning.view.id, task);
       return 'sent';
     }
     this.makeRoom();
-    this.agents.get(project)?.session.close();
-    this.denyAll(this.agents.get(project));
+    const id = this.allocateId(project, newAgent);
+    this.agents.get(id)?.session.close();
+    this.denyAll(this.agents.get(id));
     // A click on Bypass was for that agent: a new one in the project starts
     // without it (the config file can still give the project Bypass).
-    if (this.overrides.get(project) === 'bypass')
-      this.overrides.delete(project);
+    if (this.overrides.get(id) === 'bypass') this.overrides.delete(id);
 
-    const { mode, source } = this.modeOf(project);
-    const model = this.modelOverrides.get(project) ?? this.agentModel();
+    const ownMode = this.overrides.get(id);
+    const defaultMode = this.defaultModeOf(project);
+    const { mode, source } = ownMode
+      ? { mode: ownMode, source: 'agent' as const }
+      : defaultMode;
+    if (options?.model) this.modelOverrides.set(id, options.model);
+    if (options?.effort) this.effortOverrides.set(id, options.effort);
+    const model =
+      options?.model ?? this.modelOverrides.get(id) ?? this.agentModel();
     const effort = this.compatibleEffort(
       model,
-      this.effortOverrides.get(project) ?? this.agentEffort(),
+      options?.effort ?? this.effortOverrides.get(id) ?? this.agentEffort(),
     );
+    const taskTitle = truncate(options?.title?.trim() || task, MAX_TASK_TITLE);
     const queue = new MessageQueue();
     const agent: Agent = {
       view: {
+        id,
         project,
+        task: taskTitle,
         status: 'starting',
         startedAt: Date.now(),
         activity: [],
         mode,
         modeSource: source,
-        defaultMode: this.defaultModeOf(project).mode,
+        defaultMode: defaultMode.mode,
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         approvals: [],
@@ -460,7 +526,7 @@ export class AgentManager extends EventEmitter {
       retired: false,
       modelSwitchSeq: 0,
     };
-    this.agents.set(project, agent);
+    this.agents.set(id, agent);
     this.log(agent, `Task: ${task}`);
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
@@ -537,7 +603,7 @@ export class AgentManager extends EventEmitter {
   private makeRoom(): void {
     const max = this.maxAgents();
     const running = [...this.agents.values()].filter((agent) =>
-      this.isRunning(agent.view.project),
+      this.isAgentRunning(agent),
     );
     const excess = running.length - max + 1;
     if (excess <= 0) return;
@@ -545,7 +611,7 @@ export class AgentManager extends EventEmitter {
       .filter((agent) => agent.view.status === 'idle')
       .sort((a, b) => a.idleSince - b.idleSince);
     if (idle.length < excess) {
-      const names = running.map((agent) => agent.view.project).join(', ');
+      const names = running.map((agent) => agent.view.id).join(', ');
       throw new Error(
         `Already running ${running.length} agents (${names}), and the limit is ${max}. Wait for one to finish, or raise the limit in Settings.`,
       );
@@ -565,25 +631,39 @@ export class AgentManager extends EventEmitter {
     this.log(agent, reason);
   }
 
+  // Stop/retire one subagent by exact id (or unambiguous project when no exact id exists).
+  stopAgent(idOrProject: string, reason = 'Stopped by user.'): boolean {
+    const exact = this.agents.get(idOrProject);
+    const agent = exact ?? this.resolveAgent(idOrProject);
+    if (!agent || !this.isAgentRunning(agent)) return false;
+    this.retire(agent, reason);
+    return true;
+  }
+
   // Close every running agent, for example because the workspace changed and
   // their folders may be outside the new one.
   stopAll(reason: string): void {
     for (const agent of this.agents.values())
-      if (this.isRunning(agent.view.project)) this.retire(agent, reason);
+      if (this.isAgentRunning(agent)) this.retire(agent, reason);
   }
 
   // True while the agent's session is alive and can take messages.
-  isRunning(project: string): boolean {
-    const status = this.agents.get(project)?.view.status;
-    return status !== undefined && status !== 'error' && status !== 'stopped';
+  isRunning(idOrProject: string): boolean {
+    const direct = this.agents.get(idOrProject);
+    if (direct && this.isAgentRunning(direct)) return true;
+    if (direct && direct.view.id !== direct.view.project) return false;
+    return [...this.agents.values()].some(
+      (agent) =>
+        agent.view.project === idOrProject && this.isAgentRunning(agent),
+    );
   }
 
   // Send a follow-up message to a running agent. fromHuman: the user's own
   // words (they targeted this agent); otherwise the orchestrator wrote it.
-  send(project: string, text: string, fromHuman = false): void {
-    const agent = this.agents.get(project);
-    if (!agent || !this.isRunning(project)) {
-      throw new Error(`No agent is running for ${project}.`);
+  send(idOrProject: string, text: string, fromHuman = false): void {
+    const agent = this.resolveAgent(idOrProject);
+    if (!agent || !this.isAgentRunning(agent)) {
+      throw new Error(`No agent is running for ${idOrProject}.`);
     }
     this.push(agent, userMessage(text, fromHuman));
     agent.view.status = 'working';
@@ -608,8 +688,13 @@ export class AgentManager extends EventEmitter {
 
   // Answer one waiting approval. Only the user's own click or words lead
   // here. Returns false if it is no longer waiting.
-  answer(project: string, id: string, allow: boolean): boolean {
-    const agent = this.agents.get(project);
+  answer(idOrProject: string, id: string, allow: boolean): boolean {
+    const direct = this.resolveAgent(idOrProject);
+    const agent = direct?.pending.has(id)
+      ? direct
+      : [...this.agents.values()].find(
+          (a) => a.view.project === idOrProject && a.pending.has(id),
+        );
     const pending = agent?.pending.get(id);
     if (!agent || !pending) return false;
     if (allow) {
@@ -627,8 +712,8 @@ export class AgentManager extends EventEmitter {
   }
 
   // Projects with an approval waiting, oldest request first.
-  waiting(project: string): ApprovalView[] {
-    return this.agents.get(project)?.view.approvals ?? [];
+  waiting(idOrProject: string): ApprovalView[] {
+    return this.resolveAgent(idOrProject)?.view.approvals ?? [];
   }
 
   // A tool call that needs the user's yes or no. It waits on the card (and
@@ -701,7 +786,7 @@ export class AgentManager extends EventEmitter {
         { once: true },
       );
       this.log(agent, `Waiting for approval: ${view.detail}`);
-      this.emit('approval', agent.view.project, view);
+      this.emit('approval', agent.view.id, view);
     });
   }
 
@@ -766,16 +851,16 @@ export class AgentManager extends EventEmitter {
   }
 
   // Bring a running session in line with the mode the layers give it now.
-  private applyMode(project: string): void {
-    const agent = this.agents.get(project);
+  private applyMode(id: string): void {
+    const agent = this.agents.get(id);
     if (!agent) return;
-    const { mode, source } = this.modeOf(project);
+    const { mode, source } = this.modeOf(id);
     const before = agent.view.mode;
     agent.view.mode = mode;
     agent.view.modeSource = source;
-    agent.view.defaultMode = this.defaultModeOf(project).mode;
+    agent.view.defaultMode = this.defaultModeOf(agent.view.project).mode;
     this.changed();
-    if (!this.isRunning(project)) {
+    if (!this.isAgentRunning(agent)) {
       agent.allowedRank = sdkRank(SDK_MODE[mode]);
       return;
     }
@@ -800,7 +885,7 @@ export class AgentManager extends EventEmitter {
           );
         } else if (agent.view.mode === mode) {
           // It stayed in the stricter mode: show that, and keep it there.
-          this.overrides.set(agent.view.project, before);
+          this.overrides.set(agent.view.id, before);
           agent.view.mode = before;
           agent.view.modeSource = 'agent';
           agent.allowedRank = sdkRank(SDK_MODE[before]);
@@ -819,10 +904,10 @@ export class AgentManager extends EventEmitter {
   }
 
   // Tell listeners an agent's turn ended (for the spoken announcement):
-  // only for the project's current agent, and not while quitting.
+  // only for the current instance of this agent id, and not while quitting.
   private finished(agent: Agent, outcome: Outcome): void {
-    if (this.closing || this.agents.get(agent.view.project) !== agent) return;
-    this.emit('finished', agent.view.project, outcome);
+    if (this.closing || this.agents.get(agent.view.id) !== agent) return;
+    this.emit('finished', agent.view.id, outcome);
   }
 
   private async consume(

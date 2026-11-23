@@ -77,6 +77,7 @@ export const ModelName = z
 const Effort = z.enum(EFFORT_LEVELS);
 export const DEFAULT_CLAUDE_ORCHESTRATOR_MODEL = 'haiku';
 export const DEFAULT_ANTIGRAVITY_ORCHESTRATOR_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_ANTIGRAVITY_ORCHESTRATOR_EFFORT: EffortLevel = 'low';
 
 // Before the workspace could be picked in Settings it was called
 // projectsRoot; a file that still says so keeps working.
@@ -102,7 +103,9 @@ export const ConfigSchema = z.preprocess(
       antigravityOrchestratorModel: ModelName.default(
         DEFAULT_ANTIGRAVITY_ORCHESTRATOR_MODEL,
       ),
-      antigravityOrchestratorEffort: Effort.optional(),
+      antigravityOrchestratorEffort: Effort.default(
+        DEFAULT_ANTIGRAVITY_ORCHESTRATOR_EFFORT,
+      ),
       antigravityAgentModel: ModelName.optional(),
       antigravityAgentEffort: Effort.optional(),
       // Bypass is never a global mode: it is set per project or on a card.

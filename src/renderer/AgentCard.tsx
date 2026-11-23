@@ -1,10 +1,4 @@
 import { useState } from 'react';
-import type {
-  AgentView,
-  EffortLevel,
-  Mode,
-  ModelOption,
-} from '../shared/types';
 import {
   EFFORT_LABEL,
   findModelOption,
@@ -12,6 +6,20 @@ import {
   supportedEffortsFor,
   withCurrentModel,
 } from '../shared/models';
+import type {
+  AgentStatus,
+  AgentView,
+  EffortLevel,
+  Mode,
+  ModelOption,
+} from '../shared/types';
+import {
+  AlertIcon,
+  MessageIcon,
+  SlidersIcon,
+  StopIcon,
+  TerminalIcon,
+} from './icons';
 
 export const MODE_NAME: Record<Mode, string> = {
   manual: 'Manual',
@@ -30,7 +38,22 @@ const time = (t: number) =>
 // Clicks on the card's own controls, near Allow and Deny, and text
 // selections don't target it.
 const CONTROLS =
-  'button, select, option, label, input, textarea, a, pre, .approval, .confirm';
+  'button, select, option, label, input, textarea, a, pre, .approval, .confirm, .card-drawer';
+
+function statusLabel(status: AgentStatus, hasResult: boolean): string {
+  switch (status) {
+    case 'starting':
+      return 'Starting';
+    case 'working':
+      return 'Working';
+    case 'idle':
+      return hasResult ? 'Done' : 'Idle';
+    case 'error':
+      return 'Error';
+    case 'stopped':
+      return 'Stopped';
+  }
+}
 
 export function AgentCard({
   agent,
@@ -38,6 +61,8 @@ export function AgentCard({
   availableModels,
   defaultModel,
   defaultEffort,
+  defaultShowControls = false,
+  defaultShowLogs = false,
 }: {
   agent: AgentView;
   // The user is talking to this agent.
@@ -45,17 +70,29 @@ export function AgentCard({
   availableModels: ModelOption[];
   defaultModel?: string;
   defaultEffort?: EffortLevel;
+  defaultShowControls?: boolean;
+  defaultShowLogs?: boolean;
 }) {
   // Bypass waiting for the confirm step: chosen, or as the default the card
   // would go back to (a project set to Bypass in the config file).
   const [confirmBypass, setConfirmBypass] = useState<
     false | 'bypass' | 'default'
   >(false);
-  const recent = agent.activity.slice(-6).reverse();
+  const [showControls, setShowControls] = useState(defaultShowControls);
+  const [showLogs, setShowLogs] = useState(defaultShowLogs);
+
+  const hasApproval = agent.approvals.length > 0;
+  const isRunning = agent.status === 'working' || agent.status === 'starting';
+  const suffix =
+    agent.id !== agent.project
+      ? agent.id.startsWith(`${agent.project}#`)
+        ? agent.id.slice(agent.project.length)
+        : agent.id
+      : undefined;
 
   // A click on the card talks to this agent; another click stops.
   const toggleTarget = () =>
-    window.api.setTarget(targeted ? undefined : agent.project);
+    window.api.setTarget(targeted ? undefined : agent.id);
   const onCardClick = (event: React.MouseEvent) => {
     if ((event.target as Element).closest(CONTROLS)) return;
     if (window.getSelection()?.toString()) return;
@@ -68,7 +105,7 @@ export function AgentCard({
       return setConfirmBypass('default');
     setConfirmBypass(false);
     window.api.setAgentMode(
-      agent.project,
+      agent.id,
       value === INHERIT ? undefined : (value as Mode),
     );
   };
@@ -96,13 +133,20 @@ export function AgentCard({
       ? INHERIT
       : (safeAgentEffort ?? INHERIT);
 
+  const effectiveModelId = resolvedAgentModel ?? resolvedDefaultModel;
+  const effectiveEffort =
+    efforts.length > 0 ? (safeAgentEffort ?? usableDefaultEffort) : undefined;
+  const modelMetaLabel = effectiveModelId
+    ? modelDisplayName(models, effectiveModelId)
+    : undefined;
+
   const changeModel = (value: string) => {
     const nextModel = value === INHERIT ? undefined : value;
     const effectiveModel = nextModel ?? defaultModel;
     const nextEfforts = supportedEffortsFor(models, effectiveModel);
     const keepEffort = agent.effort && nextEfforts.includes(agent.effort);
     window.api.setAgentModel(
-      agent.project,
+      agent.id,
       nextModel,
       agent.effort && !keepEffort ? null : undefined,
     );
@@ -110,16 +154,20 @@ export function AgentCard({
 
   const changeEffort = (value: string) => {
     window.api.setAgentModel(
-      agent.project,
+      agent.id,
       agent.model,
       value === INHERIT ? null : (value as EffortLevel),
     );
   };
 
+  const logs = agent.activity.slice(-30).reverse();
+
   return (
     <article
-      className={`card${targeted ? ' targeted' : ''}`}
-      data-testid={`card-${agent.project}`}
+      className={`card${targeted ? ' targeted' : ''}${
+        hasApproval ? ' needs-approval' : ''
+      }`}
+      data-testid={`card-${agent.id}`}
       onClick={onCardClick}
       title={
         targeted
@@ -127,146 +175,257 @@ export function AgentCard({
           : 'Click to talk to this agent directly.'
       }
     >
-      <header>
-        <h2>{agent.project}</h2>
-        <span className={`status status-${agent.status}`}>{agent.status}</span>
-      </header>
-      <button
-        type="button"
-        className="target-toggle"
-        aria-pressed={targeted}
-        onClick={toggleTarget}
-        data-testid="target"
-      >
-        {targeted ? 'Talking to it' : 'Talk to it'}
-      </button>
-      <label className={`mode-control mode-${agent.mode}`}>
-        Mode
-        <select
-          value={agent.modeSource === 'agent' ? agent.mode : INHERIT}
-          onChange={(event) => choose(event.target.value)}
-          data-testid="agent-mode"
-        >
-          <option value={INHERIT}>
-            Default ({MODE_NAME[agent.defaultMode]})
-          </option>
-          {MODES.map((mode) => (
-            <option key={mode} value={mode}>
-              {MODE_NAME[mode]}
-              {mode === 'bypass' ? '…' : ''}
-            </option>
-          ))}
-        </select>
-        {agent.mode === 'bypass' && <span className="badge">Bypass</span>}
-      </label>
-      <div className="card-models">
-        <label className="mode-control">
-          Model
-          <select
-            value={modelValue}
-            onChange={(event) => changeModel(event.target.value)}
-            data-testid="agent-model"
-          >
-            <option value={INHERIT}>
-              Default ({modelDisplayName(models, defaultModel)})
-            </option>
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {efforts.length > 0 && (
-          <label className="mode-control">
-            Thinking
-            <select
-              value={effortValue}
-              onChange={(event) => changeEffort(event.target.value)}
-              data-testid="agent-effort"
-            >
-              <option value={INHERIT}>
-                Default
-                {usableDefaultEffort
-                  ? ` (${EFFORT_LABEL[usableDefaultEffort]})`
-                  : ''}
-              </option>
-              {efforts.map((level) => (
-                <option key={level} value={level}>
-                  {EFFORT_LABEL[level]}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
-      {confirmBypass && (
-        <div className="confirm" data-testid="bypass-confirm">
-          <p>
-            Bypass lets this agent run anything without asking, until you change
-            it back.
-          </p>
+      <header className="card-header">
+        <div className="card-identity">
+          <span className="project-chip">{agent.project}</span>
+          {suffix && <span className="instance-badge">{suffix}</span>}
+        </div>
+        <div className="card-header-right">
+          {hasApproval && (
+            <span className="status status-approval">
+              <span className="status-dot" />
+              Approval
+            </span>
+          )}
+          <span className={`status status-${agent.status}`}>
+            <span className="status-dot" />
+            {statusLabel(agent.status, Boolean(agent.lastResult))}
+          </span>
           <button
             type="button"
-            className="danger"
-            onClick={() => {
-              setConfirmBypass(false);
-              window.api.setAgentMode(
-                agent.project,
-                confirmBypass === 'bypass' ? 'bypass' : undefined,
-                true,
-              );
-            }}
-            data-testid="bypass-yes"
+            className={`target-toggle${targeted ? ' active' : ''}`}
+            aria-pressed={targeted}
+            onClick={toggleTarget}
+            data-testid="target"
           >
-            Switch to Bypass
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmBypass(false)}
-            data-testid="bypass-cancel"
-          >
-            Cancel
+            <MessageIcon size={12} />
+            <span>{targeted ? 'Talking' : 'Talk to it'}</span>
           </button>
         </div>
+      </header>
+
+      <h2 className="card-task" data-testid="agent-task">
+        {agent.task || agent.project}
+      </h2>
+
+      {agent.error ? (
+        <p className="card-error" data-testid="agent-error">
+          {agent.error}
+        </p>
+      ) : (
+        agent.lastResult &&
+        (agent.status === 'idle' || agent.status === 'stopped') && (
+          <p className="card-result" data-testid="agent-result">
+            {agent.lastResult}
+          </p>
+        )
       )}
+
+      <div className="card-meta">
+        <span
+          className={`meta-chip${agent.mode === 'bypass' ? ' meta-chip-danger badge' : ''}`}
+          {...(agent.mode === 'bypass'
+            ? { 'data-testid': 'bypass-badge' }
+            : {})}
+        >
+          {MODE_NAME[agent.mode]}
+        </span>
+        {modelMetaLabel && (
+          <span className="meta-chip">
+            {modelMetaLabel}
+            {effectiveEffort ? ` · ${EFFORT_LABEL[effectiveEffort]}` : ''}
+          </span>
+        )}
+      </div>
+
       {agent.approvals.map((approval) => (
         <div key={approval.id} className="approval" data-testid="approval">
-          <p>Wants to {approval.action}:</p>
+          <div className="approval-head">
+            <AlertIcon size={14} className="approval-icon" />
+            <p className="approval-title">Wants to {approval.action}</p>
+          </div>
           {approval.extras && (
             <p className="extras" data-testid="approval-extras">
               With {approval.extras}
             </p>
           )}
           <pre data-testid="approval-full">{approval.full}</pre>
-          <button
-            type="button"
-            onClick={() =>
-              window.api.answerApproval(agent.project, approval.id, true)
-            }
-            data-testid="approval-allow"
-          >
-            Allow
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              window.api.answerApproval(agent.project, approval.id, false)
-            }
-            data-testid="approval-deny"
-          >
-            Deny
-          </button>
+          <div className="approval-actions">
+            <button
+              type="button"
+              className="btn-allow"
+              onClick={() =>
+                window.api.answerApproval(agent.id, approval.id, true)
+              }
+              data-testid="approval-allow"
+            >
+              Allow
+            </button>
+            <button
+              type="button"
+              className="btn-deny"
+              onClick={() =>
+                window.api.answerApproval(agent.id, approval.id, false)
+              }
+              data-testid="approval-deny"
+            >
+              Deny
+            </button>
+          </div>
         </div>
       ))}
-      {agent.error && <p className="error">{agent.error}</p>}
-      <ul className="activity">
-        {recent.map((entry, i) => (
-          <li key={`${entry.time}-${i}`}>
-            <time>{time(entry.time)}</time> {entry.text}
-          </li>
-        ))}
-      </ul>
+
+      <footer className="card-footer">
+        <button
+          type="button"
+          className={`card-footer-btn${showControls ? ' active' : ''}`}
+          aria-expanded={showControls}
+          onClick={() => setShowControls((v) => !v)}
+          data-testid="toggle-controls"
+        >
+          <SlidersIcon size={13} />
+          <span>Controls</span>
+        </button>
+        <button
+          type="button"
+          className={`card-footer-btn${showLogs ? ' active' : ''}`}
+          aria-expanded={showLogs}
+          onClick={() => setShowLogs((v) => !v)}
+          data-testid="toggle-logs"
+        >
+          <TerminalIcon size={13} />
+          <span>Logs ({agent.activity.length})</span>
+        </button>
+      </footer>
+
+      {showControls && (
+        <div className="card-drawer card-controls-drawer">
+          <div className="drawer-grid">
+            <label className="mode-control">
+              <span>Mode</span>
+              <select
+                value={agent.modeSource === 'agent' ? agent.mode : INHERIT}
+                onChange={(event) => choose(event.target.value)}
+                data-testid="agent-mode"
+              >
+                <option value={INHERIT}>
+                  Default ({MODE_NAME[agent.defaultMode]})
+                </option>
+                {MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {MODE_NAME[mode]}
+                    {mode === 'bypass' ? '…' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="mode-control">
+              <span>Model</span>
+              <select
+                value={modelValue}
+                onChange={(event) => changeModel(event.target.value)}
+                data-testid="agent-model"
+              >
+                <option value={INHERIT}>
+                  Default ({modelDisplayName(models, defaultModel)})
+                </option>
+                {models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {efforts.length > 0 && (
+              <label className="mode-control">
+                <span>Thinking</span>
+                <select
+                  value={effortValue}
+                  onChange={(event) => changeEffort(event.target.value)}
+                  data-testid="agent-effort"
+                >
+                  <option value={INHERIT}>
+                    Default
+                    {usableDefaultEffort
+                      ? ` (${EFFORT_LABEL[usableDefaultEffort]})`
+                      : ''}
+                  </option>
+                  {efforts.map((level) => (
+                    <option key={level} value={level}>
+                      {EFFORT_LABEL[level]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+
+          {confirmBypass && (
+            <div className="confirm" data-testid="bypass-confirm">
+              <p>
+                Bypass lets this agent run anything without asking, until you
+                change it back.
+              </p>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => {
+                    setConfirmBypass(false);
+                    window.api.setAgentMode(
+                      agent.id,
+                      confirmBypass === 'bypass' ? 'bypass' : undefined,
+                      true,
+                    );
+                  }}
+                  data-testid="bypass-yes"
+                >
+                  Switch to Bypass
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => setConfirmBypass(false)}
+                  data-testid="bypass-cancel"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isRunning && (
+            <div className="drawer-actions">
+              <button
+                type="button"
+                className="stop-agent-btn"
+                onClick={() => window.api.stopAgent(agent.id)}
+                data-testid="stop-agent"
+              >
+                <StopIcon size={12} />
+                <span>Stop subagent</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {showLogs && (
+        <div className="card-drawer card-logs-drawer" data-testid="agent-logs">
+          {logs.length === 0 ? (
+            <p className="logs-empty">No activity logged yet.</p>
+          ) : (
+            <ul className="activity">
+              {logs.map((entry, i) => (
+                <li key={`${entry.time}-${i}`}>
+                  <time>{time(entry.time)}</time>
+                  <span>{entry.text}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </article>
   );
 }

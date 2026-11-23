@@ -1261,3 +1261,333 @@ describe('Commands, Phase 5 round 1', () => {
     ]);
   });
 });
+
+describe('Commands: fast-path and multi-subagent handling', () => {
+  function setupFastPath(projects = ['billing', 'vo-sandbox', 'web']) {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    const said: string[] = [];
+    const notes: string[] = [];
+    let targetSet = false;
+    const commands = new Commands(
+      manager,
+      {
+        say: (text, opts) => {
+          said.push(text);
+          if (opts?.id) commands.spoken(opts.id, 10);
+          return true;
+        },
+        epoch: () => 10,
+      },
+      (text) => notes.push(text),
+      () => 1_000_000,
+      {
+        listProjects: () => projects,
+        hasTarget: () => targetSet,
+      },
+    );
+    manager.on('approval', (id: string, approval) =>
+      commands.announce(id, approval),
+    );
+    return {
+      manager,
+      sessions,
+      said,
+      notes,
+      commands,
+      setTarget: (v: boolean) => {
+        targetSet = v;
+      },
+    };
+  }
+
+  it('answers read-only project listing queries locally without LLM calls', () => {
+    const { commands, said, notes } = setupFastPath();
+    for (const phrase of [
+      'what projects do we have?',
+      'list projects',
+      'which projects are in the workspace',
+      'show projects',
+      'what projects can you see?',
+      'can you see the projects',
+    ]) {
+      expect(commands.handle(phrase, { epoch: 11, overlap: false })).toBe(true);
+      expect(said.at(-1)).toBe(
+        'You have 3 projects: billing, vo sandbox, web.',
+      );
+    }
+    expect(notes).toHaveLength(6);
+  });
+
+  it('answers read-only status queries locally and falls through for complex or unknown queries', async () => {
+    const { commands, manager, sessions, said, setTarget } = setupFastPath();
+
+    expect(commands.handle('status', { epoch: 11, overlap: false })).toBe(true);
+    expect(said.at(-1)).toBe('No agents are running right now.');
+
+    expect(
+      commands.handle('what is billing doing?', { epoch: 12, overlap: false }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe('No agent has run in billing yet.');
+
+    manager.start('billing', '/dev/billing', 'fix tests');
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    await tick();
+
+    expect(
+      commands.handle('what is running?', { epoch: 13, overlap: false }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe('billing is working.');
+
+    expect(
+      commands.handle('status of billing', { epoch: 14, overlap: false }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe('billing is working.');
+
+    // Complex prompts and unknown targets must fall through to the orchestrator.
+    for (const complex of [
+      'list projects and start an agent in billing',
+      'show projects then check billing',
+      'what is payroll doing?',
+      'can you fix the failing test in billing?',
+    ]) {
+      expect(commands.handle(complex, { epoch: 15, overlap: false })).toBe(
+        false,
+      );
+    }
+
+    // When a subagent is targeted directly, fast-path steps aside so "status"
+    // goes to the targeted agent.
+    setTarget(true);
+    expect(commands.handle('status', { overlap: false })).toBe(false);
+    manager.closeAll();
+  });
+
+  it('handles approvals across multiple concurrent subagents in the same project', async () => {
+    const { commands, manager, sessions, said } = setupFastPath();
+    manager.start('billing', '/dev/billing', 'task 1', { newAgent: true });
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+
+    const ask2 = sessions[1].options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 't2',
+      } as never,
+    );
+    expect(said.at(-1)).toBe(
+      'billing 2 wants to run npm. Answer yes or no for billing 2.',
+    );
+
+    // "allow billing" resolves to the subagent in billing that has a waiting approval.
+    expect(
+      commands.handle('allow billing', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect((await ask2)?.behavior).toBe('allow');
+
+    // Mode command can target billing#2 directly ("billing 2").
+    expect(
+      commands.handle('switch billing 2 to auto', {
+        epoch: 12,
+        overlap: false,
+      }),
+    ).toBe(true);
+    expect(manager.get('billing#2')!.mode).toBe('auto');
+    expect(manager.get('billing')!.mode).toBe('manual');
+    manager.closeAll();
+  });
+
+  it('fast-path clears lastPrompt so a bare yes cannot approve an earlier prompt', async () => {
+    const { commands, manager, sessions, said } = setupFastPath();
+    manager.start('billing', '/dev/billing', 'task');
+    const ask = sessions[0].options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      { signal: new AbortController().signal, toolUseID: 't1' } as never,
+    );
+    expect(said.at(-1)).toContain('Answer yes or no for billing.');
+
+    // User asks a fast-path question instead of answering.
+    expect(
+      commands.handle('list projects', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe('You have 3 projects: billing, vo sandbox, web.');
+
+    // A bare "yes" on the next turn must NOT approve billing's earlier prompt.
+    expect(commands.handle('yes', { epoch: 12, overlap: false })).toBe(true);
+    expect(said.at(-1)).toBe(LINES.whichAgent);
+    expect(manager.waiting('billing')).toHaveLength(1);
+
+    // Explicit named approval still resolves it.
+    commands.handle('allow billing', { epoch: 13, overlap: false });
+    expect((await ask)?.behavior).toBe('allow');
+    manager.closeAll();
+  });
+
+  it('fast-path remembers its own speech as echo when project names contain approval words', () => {
+    const { commands, manager, sessions, said } = setupFastPath([
+      'billing',
+      'allow',
+      'allow-billing',
+    ]);
+    manager.start('billing', '/dev/billing', 'task');
+    void sessions[0].options.canUseTool!('Bash', { command: 'npm test' }, {
+      signal: new AbortController().signal,
+      toolUseID: 't1',
+    } as never);
+
+    expect(
+      commands.handle('list projects', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe(
+      'You have 3 projects: billing, allow, allow billing.',
+    );
+
+    // Echo of the tail ("allow billing" or "allow") must be treated as overlap and refused.
+    expect(
+      commands.handle('allow billing', { epoch: 12, overlap: false }),
+    ).toBe(true);
+    expect(said.at(-1)).toContain('Answer yes or no for billing');
+    expect(manager.waiting('billing')).toHaveLength(1);
+
+    expect(commands.handle('allow', { epoch: 12, overlap: false })).toBe(true);
+    expect(manager.waiting('billing')).toHaveLength(1);
+    manager.closeAll();
+  });
+
+  it('steps aside for fast-path queries when targeted, while still handling approvals and mode commands', async () => {
+    const { commands, manager, sessions, setTarget } = setupFastPath();
+    manager.start('billing', '/dev/billing', 'task 1');
+    setTarget(true);
+
+    // All read-only fast-path queries must pass through to the targeted subagent.
+    for (const phrase of [
+      'list projects',
+      'status',
+      'what is billing doing?',
+      'status of web',
+    ]) {
+      expect(commands.handle(phrase, { epoch: 11, overlap: false })).toBe(
+        false,
+      );
+    }
+
+    // Approvals and mode commands still work locally while targeted.
+    const ask = sessions[0].options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      { signal: new AbortController().signal, toolUseID: 't1' } as never,
+    );
+    expect(
+      commands.handle('allow billing', { epoch: 12, overlap: false }),
+    ).toBe(true);
+    expect((await ask)?.behavior).toBe('allow');
+    expect(
+      commands.handle('switch billing to accept edits', {
+        epoch: 13,
+        overlap: false,
+      }),
+    ).toBe(true);
+    expect(manager.get('billing')!.mode).toBe('acceptEdits');
+    manager.closeAll();
+  });
+
+  it('rejects complex multi-clause or action-oriented prompts from fast-path', () => {
+    const { commands } = setupFastPath();
+    for (const prompt of [
+      'what is billing doing and tell it to stop',
+      'list projects and start an agent in billing',
+      'status of billing then restart it',
+      'what is the status of billing, also check web',
+      'what projects exist and please allow billing',
+      'can you please tell me what projects are in the workspace right now',
+    ]) {
+      expect(commands.handle(prompt, { epoch: 11, overlap: false })).toBe(
+        false,
+      );
+    }
+  });
+
+  it('routes "allow billing" to billing#2 when billing is stopped and billing#2 is waiting', async () => {
+    const { commands, manager, sessions } = setupFastPath();
+    manager.start('billing', '/dev/billing', 'task 1');
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+    manager.stopAgent('billing');
+
+    const ask2 = sessions[1].options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      { signal: new AbortController().signal, toolUseID: 't2' } as never,
+    );
+    expect(
+      commands.handle('allow billing', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect((await ask2)?.behavior).toBe('allow');
+    manager.closeAll();
+  });
+
+  it('summarizes all subagents for "what is billing doing?" and only billing#2 for "what is billing 2 doing?"', async () => {
+    const { commands, manager, sessions, said } = setupFastPath();
+    manager.start('billing', '/dev/billing', 'task 1', { newAgent: true });
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+    sessions[1].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Done',
+    });
+    await tick();
+
+    expect(
+      commands.handle('what is billing doing?', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe('billing is working. billing 2 is idle.');
+
+    expect(
+      commands.handle('what is billing 2 doing?', {
+        epoch: 12,
+        overlap: false,
+      }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe('billing 2 is idle.');
+    manager.closeAll();
+  });
+
+  it('switches running billing#2 when primary billing is stopped, and switches all running subagents in a project', async () => {
+    const { commands, manager, sessions, said } = setupFastPath();
+    manager.start('billing', '/dev/billing', 'task 1', { newAgent: true });
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+    manager.stopAgent('billing');
+
+    // Primary 'billing' is stopped, 'billing#2' is running -> "switch billing to auto" updates billing#2.
+    expect(
+      commands.handle('switch billing to auto', { epoch: 11, overlap: false }),
+    ).toBe(true);
+    expect(manager.get('billing#2')!.mode).toBe('auto');
+    expect(sessions[1].modes).toEqual(['auto']);
+    expect(said.at(-1)).toBe(LINES.modeSet('billing', 'auto'));
+
+    // Overlapping loosen when billing#2 is manual is refused even if stopped billing was auto.
+    manager.setAgentMode('billing#2', 'manual', 'click');
+    expect(
+      commands.handle('switch billing to auto', { epoch: 12, overlap: true }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe(LINES.overlap);
+    expect(manager.get('billing#2')!.mode).toBe('manual');
+
+    // Tighten works even with overlap.
+    manager.setAgentMode('billing#2', 'auto', 'click');
+    expect(
+      commands.handle('switch billing to manual', { epoch: 13, overlap: true }),
+    ).toBe(true);
+    expect(manager.get('billing#2')!.mode).toBe('manual');
+    manager.closeAll();
+  });
+});

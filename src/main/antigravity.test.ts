@@ -1,6 +1,14 @@
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -318,7 +326,7 @@ describe('createAntigravityQueryFn', () => {
     expect(replies).toEqual(['First sentence. Second sentence.']);
     expect(orch.isBusy()).toBe(false);
 
-    // Flags and env checks.
+    // Flags, standalone vo-orchestrator agent.md, and env checks.
     expect(spawned[0].args).toEqual([
       'acp',
       '--gemini-dir',
@@ -328,7 +336,22 @@ describe('createAntigravityQueryFn', () => {
       '--disable-telemetry',
       '--sandbox',
       '--process-per-session',
+      '--include-default-customizations=false',
+      '--agent',
+      'vo-orchestrator',
     ]);
+    const agentDir = path.join(
+      antigravityDir,
+      'config',
+      'agents',
+      'vo-orchestrator',
+    );
+    const agentFile = path.join(agentDir, 'agent.md');
+    expect(existsSync(agentFile)).toBe(true);
+    expect(statSync(agentDir).mode & 0o777).toBe(0o700);
+    expect(statSync(agentFile).mode & 0o777).toBe(0o600);
+    expect(agentFile.startsWith(antigravityDir + path.sep)).toBe(true);
+    expect(readFileSync(agentFile, 'utf8')).toContain('tools: []');
     expect(spawned[0].args).not.toContain('--dangerously-skip-permissions');
     expect(
       spawned[0].requests.find((r) => r.method === 'session/new')?.params,
@@ -343,13 +366,21 @@ describe('createAntigravityQueryFn', () => {
       ],
     });
     expect(
-      spawned[0].requests.find((r) => r.method === 'session/set_config_option')
-        ?.params,
-    ).toEqual({
-      sessionId: 'sess-1',
-      configId: 'model',
-      value: 'gemini-3.8-flash',
-    });
+      spawned[0].requests
+        .filter((r) => r.method === 'session/set_config_option')
+        .map((r) => r.params),
+    ).toEqual([
+      {
+        sessionId: 'sess-1',
+        configId: 'model',
+        value: 'gemini-3.8-flash',
+      },
+      {
+        sessionId: 'sess-1',
+        configId: 'thought_level',
+        value: 'low',
+      },
+    ]);
 
     // Allowed MCP tool, denied shell tool.
     expect(permReplies).toEqual([
@@ -410,8 +441,23 @@ describe('createAntigravityQueryFn', () => {
     await vi.waitFor(() => expect(sendPerm).toBeDefined());
     await tick();
 
-    // Never passes --process-per-session for workers.
+    // Never passes orchestrator flags or writes vo-orchestrator agent.md for workers.
     expect(spawned[0].args).not.toContain('--process-per-session');
+    expect(spawned[0].args).not.toContain(
+      '--include-default-customizations=false',
+    );
+    expect(spawned[0].args).not.toContain('--agent');
+    expect(
+      existsSync(
+        path.join(
+          antigravityDir,
+          'config',
+          'agents',
+          'vo-orchestrator',
+          'agent.md',
+        ),
+      ),
+    ).toBe(false);
 
     // Manual mode: prompts user via AgentManager approval queue.
     const manualPromise = sendPerm('session/request_permission', {
@@ -1468,5 +1514,108 @@ describe('createAntigravityQueryFn', () => {
     ).toBe(false);
     s.close();
     q.close();
+  });
+
+  it('honors explicit orchestrator effort instead of forcing low, and skips low when unsupported', async () => {
+    const antigravityDir = path.join(tempDir(), 'antigravity');
+    const { spawnFn, spawned } = createFakeAgySpawn((msg) => {
+      if (msg.method === 'initialize')
+        return { result: { protocolVersion: 1 } };
+      if (msg.method === 'session/new') {
+        return {
+          result: {
+            sessionId: 'sess-explicit',
+            configOptions: [
+              {
+                id: 'model',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  { value: 'gemini-4-neon' },
+                  { value: 'gemini-pro-orchestrator-neon' },
+                ],
+              },
+              {
+                id: 'thought_level',
+                options: [{ value: 'low' }, { value: 'high' }],
+              },
+            ],
+            models: {
+              availableModels: [
+                { modelId: 'gemini-4-neon-low' },
+                { modelId: 'gemini-4-neon-high' },
+                { modelId: 'gemini-pro-orchestrator-neon' },
+              ],
+            },
+          },
+        };
+      }
+      return { result: {} };
+    });
+
+    const queryFn = createAntigravityQueryFn({
+      antigravityDir,
+      mcpServer: { url: 'http://127.0.0.1:45555/mcp', secret: 'tok' },
+      binaryPath: '/opt/homebrew/bin/agy',
+      spawnFn,
+    });
+    const fakeServer = {
+      type: 'sdk',
+      name: 'orchestrator',
+    } as unknown as McpSdkServerConfigWithInstance;
+
+    const orchExplicit = new Orchestrator(
+      queryFn,
+      fakeServer,
+      'gemini-4-neon',
+      () => undefined,
+      undefined,
+      'antigravity',
+      'high',
+    );
+    orchExplicit.start();
+    await tick();
+    await tick();
+    expect(
+      spawned[0].requests
+        .filter((r) => r.method === 'session/set_config_option')
+        .map((r) => r.params),
+    ).toEqual([
+      {
+        sessionId: 'sess-explicit',
+        configId: 'model',
+        value: 'gemini-4-neon',
+      },
+      {
+        sessionId: 'sess-explicit',
+        configId: 'thought_level',
+        value: 'high',
+      },
+    ]);
+    orchExplicit.close();
+
+    // Fixed-budget orchestrator model with no effort does not send 'low'.
+    const orchFixed = new Orchestrator(
+      queryFn,
+      fakeServer,
+      'gemini-pro-orchestrator-neon',
+      () => undefined,
+      undefined,
+      'antigravity',
+    );
+    orchFixed.start();
+    await tick();
+    await tick();
+    expect(
+      spawned[1].requests
+        .filter((r) => r.method === 'session/set_config_option')
+        .map((r) => r.params),
+    ).toEqual([
+      {
+        sessionId: 'sess-explicit',
+        configId: 'model',
+        value: 'gemini-pro-orchestrator-neon',
+      },
+    ]);
+    orchFixed.close();
   });
 });

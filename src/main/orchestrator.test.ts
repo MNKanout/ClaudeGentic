@@ -901,4 +901,66 @@ describe('Orchestrator model and effort controls', () => {
 
     orchestrator.close();
   });
+
+  it('prepends live contextProvider snapshot to user turns in FIFO order', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    let count = 0;
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+      undefined,
+      'claude',
+      undefined,
+      async () => {
+        count++;
+        if (count === 1) await tick();
+        return `[Context: Workspace ~/dev; projects: billing, web; turn: ${count}]`;
+      },
+    );
+    orchestrator.send('first');
+    orchestrator.send('second');
+    await tick();
+    await tick();
+
+    expect(sessions[0].prompt.map((m) => m.message.content)).toEqual([
+      '[Context: Workspace ~/dev; projects: billing, web; turn: 1]\n\nfirst',
+      '[Context: Workspace ~/dev; projects: billing, web; turn: 2]\n\nsecond',
+    ]);
+    expect(sessions[0].prompt[0].origin).toEqual({ kind: 'human' });
+    orchestrator.close();
+  });
+
+  it('keeps sendChain alive and preserves ordering if contextProvider throws or returns empty', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    let call = 0;
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+      undefined,
+      'claude',
+      undefined,
+      async () => {
+        call++;
+        if (call === 1) throw new Error('snapshot failed');
+        if (call === 2) return '   ';
+        return '[Context: ok]';
+      },
+    );
+    orchestrator.send('first');
+    orchestrator.send('second');
+    orchestrator.send('third');
+    await tick();
+    await tick();
+
+    expect(sessions[0].prompt.map((m) => m.message.content)).toEqual([
+      'first',
+      'second',
+      '[Context: ok]\n\nthird',
+    ]);
+    orchestrator.close();
+  });
 });

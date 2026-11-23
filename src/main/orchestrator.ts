@@ -28,9 +28,11 @@ const SYSTEM_PROMPT = `You are a voice assistant that manages coding agents work
 
 Your replies will be spoken aloud, so keep each one to one to three short sentences in plain words. No markdown, lists, code or file paths unless asked.
 
-- When the user names a project, call list_projects if you are not sure of the exact folder name, and match it. Spoken project names may be transcribed loosely (for example "vo sandbox" for "vo-sandbox").
-- Agents can only work inside the workspace the user picked in Settings; list_projects says which folder it is (it may have changed since you last asked). If the user asks about a folder outside it, don't start an agent for it: say it's outside the workspace and that they can change the workspace in Settings.
+- A [Context: ...] line at the start of the user's message already gives the current workspace, project folders, and active subagents. Use it directly without calling list_projects or get_status first before answering or calling start_agent (only call get_status when you need detailed recent activity).
+- When the user names a project, match it against the projects in [Context: ...] (or call list_projects if unsure). Spoken project names may be transcribed loosely (for example "vo sandbox" for "vo-sandbox").
+- Agents can only work inside the workspace the user picked in Settings; if the user asks about a folder outside it, don't start an agent for it: say it's outside the workspace and that they can change the workspace in Settings.
 - Only a few agents can run at once, and each one can only reach its own folder. For a task that covers several projects (for example "check all of them"), start one agent with project "." (the whole workspace) instead of one agent per project.
+- You can pass a short 3 to 6 word title to start_agent, and set new_agent: true when the user wants a separate parallel subagent in a project that already has one running.
 - Before calling start_agent or send_to_agent, first say a brief acknowledgement such as "On it, starting billing."
 - Write agent tasks as clear, complete instructions.
 - Agents work in the background. Never wait for them; say you'll check later or that the user can ask for status.
@@ -63,6 +65,7 @@ export class Orchestrator extends EventEmitter {
   private modelSwitchSeq = 0;
 
   private billingFn: () => string | undefined;
+  private sendChain: Promise<void> = Promise.resolve();
 
   constructor(
     private queryFn: QueryFn,
@@ -73,6 +76,7 @@ export class Orchestrator extends EventEmitter {
     private claudeConfigDir?: string,
     private provider: Provider = 'claude',
     private effort?: EffortLevel,
+    private contextProvider?: () => Promise<string> | string,
   ) {
     super();
     this.billingFn =
@@ -168,8 +172,19 @@ export class Orchestrator extends EventEmitter {
       return;
     }
     const queue = this.queue!;
-    void this.ready.then((reason) => {
-      if (!reason) queue.push(userMessage(text, true));
+    this.sendChain = this.sendChain.then(async () => {
+      const reason = await this.ready;
+      if (reason || this.queue !== queue) return;
+      let content = text;
+      if (this.contextProvider) {
+        try {
+          const ctx = (await this.contextProvider()).trim();
+          if (ctx) content = `${ctx}\n\n${text}`;
+        } catch {
+          // Best-effort snapshot: never block a user turn.
+        }
+      }
+      queue.push(userMessage(content, true));
     });
     this.setBusy(true);
   }

@@ -32,6 +32,8 @@ import {
   normalise,
   parseAnswer,
   parseModeCommand,
+  projectKey,
+  spokenName,
 } from './permissions';
 
 export type ManagerLike = {
@@ -55,6 +57,11 @@ export type Speech = {
 // epoch: the spoken turn's epoch; undefined for typed text.
 // overlap: the turn began while the app was speaking or just after.
 export type Turn = { epoch?: number; overlap: boolean };
+
+export type FastPath = {
+  listProjects(): string[];
+  hasTarget?: () => boolean;
+};
 
 // How long a bare yes or no stays bound to the prompt spoken last.
 export const BIND_MS = 60_000;
@@ -95,6 +102,7 @@ export class Commands {
     // Adds a line to the transcript (tone 'error': something went wrong).
     private note: (text: string, tone?: 'error') => void,
     private now: () => number = Date.now,
+    private fastPath?: FastPath,
   ) {}
 
   // Speak an approval request. Once the voice process reports it spoken,
@@ -172,7 +180,7 @@ export class Commands {
     for (const agent of this.manager.list())
       for (const approval of agent.approvals)
         if (!heard.has(approval.id) && !this.sent.has(approval.id))
-          this.announce(agent.project, approval);
+          this.announce(agent.id, approval);
   }
 
   // The user started a new turn (`epoch`). Prompts sent in the turn before
@@ -209,20 +217,27 @@ export class Commands {
     this.notes.clear();
   }
 
-  // Handle the turn if it is an answer or a mode command. Returns false if
-  // it is neither, and it should go to the orchestrator.
+  // Handle the turn if it is an answer, a mode command, or a local fast-path
+  // read-only query. Returns false if it should go to the orchestrator.
   handle(text: string, given: Turn): boolean {
     // The app's own words coming back count like talking over it.
     const turn =
       given.epoch !== undefined && this.isEcho(text)
         ? { ...given, overlap: true }
         : given;
-    const agents = this.manager.list().map((agent) => agent.project);
+    const agents = this.manager.list().map((agent) => agent.id);
     const answer = parseAnswer(text, agents);
     if (answer) return this.onAnswer(answer, turn);
     const command = parseModeCommand(text, agents);
     if (command) {
       this.onMode(command, turn);
+      return true;
+    }
+    if (
+      this.fastPath &&
+      !this.fastPath.hasTarget?.() &&
+      this.tryFastPath(text)
+    ) {
       return true;
     }
     // A turn for the orchestrator (typed ones too) uses up the next turn.
@@ -235,7 +250,22 @@ export class Commands {
     let approval: ApprovalView | undefined;
     if (answer.project) {
       project = answer.project;
-      const waiting = this.waiting(project);
+      let waiting = this.waiting(project);
+      if (!waiting.length) {
+        // If multiple subagents share this project, answer one that actually
+        // has a waiting approval (preferring the one heard last).
+        const subagent = this.manager
+          .list()
+          .filter((a) => a.project === project && a.approvals.length > 0)
+          .sort(
+            (a, b) =>
+              Number(this.heard.has(b.id)) - Number(this.heard.has(a.id)),
+          )[0];
+        if (subagent) {
+          project = subagent.id;
+          waiting = subagent.approvals;
+        }
+      }
       if (!waiting.length) {
         this.reply(LINES.nothingWaiting(project));
         return true;
@@ -292,26 +322,163 @@ export class Commands {
     const { target, mode } = command;
     if (mode === 'bypass') return this.reply(LINES.noBypass);
     if (target === undefined) return this.reply(LINES.unknownAgent);
-    const current =
-      target === ALL
-        ? this.manager.getGlobalMode()
-        : this.manager.modeOf(target).mode;
-    if (turn.overlap && isLooser(mode, current))
-      return this.reply(LINES.overlap);
     if (target === ALL) {
+      if (turn.overlap && isLooser(mode, this.manager.getGlobalMode())) {
+        return this.reply(LINES.overlap);
+      }
       this.manager.setGlobalMode(mode);
       this.reply(LINES.globalSet(mode));
-    } else {
-      this.manager.setAgentMode(target, mode, 'voice');
-      this.reply(LINES.modeSet(target, mode));
+      return;
     }
+
+    const list = this.manager.list();
+    const matched = list.find((a) => a.id === target);
+    const isProjectTarget = !matched || matched.id === matched.project;
+    const runningInProject = isProjectTarget
+      ? list.filter(
+          (a) =>
+            a.project === target &&
+            a.status !== 'stopped' &&
+            a.status !== 'error',
+        )
+      : [];
+    const targets =
+      runningInProject.length > 0
+        ? runningInProject.map((a) => a.id)
+        : [target];
+
+    if (
+      turn.overlap &&
+      targets.some((id) => isLooser(mode, this.manager.modeOf(id).mode))
+    ) {
+      return this.reply(LINES.overlap);
+    }
+    for (const id of targets) {
+      this.manager.setAgentMode(id, mode, 'voice');
+    }
+    this.reply(LINES.modeSet(target, mode));
   }
 
-  private waiting(project: string): ApprovalView[] {
+  private waiting(agentIdOrProject: string): ApprovalView[] {
+    const list = this.manager.list();
+    const exact = list.find((agent) => agent.id === agentIdOrProject);
+    if (exact) return exact.approvals;
     return (
-      this.manager.list().find((agent) => agent.project === project)
-        ?.approvals ?? []
+      list.find(
+        (agent) =>
+          agent.project === agentIdOrProject && agent.approvals.length > 0,
+      )?.approvals ??
+      list.find((agent) => agent.project === agentIdOrProject)?.approvals ??
+      []
     );
+  }
+
+  // Local instant fast-path for simple, unambiguous read-only queries (0 LLM
+  // calls). Complex or action-oriented prompts fall through to the orchestrator.
+  private tryFastPath(text: string): boolean {
+    const raw = text
+      .toLowerCase()
+      .replace(/[’‘]/g, "'")
+      .replace(/[?.!,]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!raw || raw.split(' ').length > 10) return false;
+    if (
+      /\b(and|then|also|but|if|when|after|before|while|start|run|send|tell|ask|fix|create|build|write|edit|delete|remove|open|stop|restart|switch|allow|deny|approve|reject)\b/.test(
+        raw,
+      )
+    ) {
+      return false;
+    }
+    const cleaned = raw
+      .replace(/^(?:please|hey|ok|okay)\s+/, '')
+      .replace(/^(?:can you|could you)\s+/, '')
+      .replace(/\s+please$/, '')
+      .trim();
+
+    if (
+      /^(?:(?:list|show|what are|tell me)(?: all| the| my)? projects(?: in(?: the)? workspace)?|what projects(?: do we have| are there| are in(?: the)? workspace| can you see| exist)?|which projects(?: do we have| are there| are in(?: the)? workspace| exist)?|(?:(?:can|do) you )?see(?: the| my)? projects|projects)$/.test(
+        cleaned,
+      )
+    ) {
+      const projects = this.fastPath!.listProjects();
+      if (projects.length === 0) {
+        this.reply('There are no project folders in the workspace.');
+      } else {
+        const noun = projects.length === 1 ? 'project' : 'projects';
+        this.reply(
+          `You have ${projects.length} ${noun}: ${projects.map(spokenName).join(', ')}.`,
+        );
+      }
+      return true;
+    }
+
+    if (
+      /^(?:(?:what is|what's) )?status$|^status(?: of| for)? (?:everything|all|all agents)$|^(?:get|show|check|give me)(?: the)?(?: agent| agents)? status$|^(?:what is|what's|which agents? are|are any agents?) running$|^(?:any|which) agents(?: are)?(?: running| active| working)?$|^(?:how are|what are)(?: the)? agents(?: doing)?$/.test(
+        cleaned,
+      )
+    ) {
+      this.reply(this.summarizeAllStatus());
+      return true;
+    }
+
+    const targetMatch =
+      /^(?:what is|what's|how is|how's) (.+?) doing$/.exec(cleaned) ??
+      /^(?:what is|what's) (?:the )?status of (.+)$/.exec(cleaned) ??
+      /^status (?:of |for )?(.+)$/.exec(cleaned);
+    if (targetMatch) {
+      const phrase = targetMatch[1].replace(/^the /, '').trim();
+      const summary = this.summarizeTargetStatus(phrase);
+      if (summary) {
+        this.reply(summary);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private summarizeAllStatus(): string {
+    const agents = this.manager.list();
+    if (agents.length === 0) return 'No agents are running right now.';
+    if (agents.length <= 3) {
+      return agents
+        .map((a) => `${spokenName(a.id)} is ${statusPhrase(a)}.`)
+        .join(' ');
+    }
+    const working = agents.filter(
+      (a) => a.status === 'working' || a.status === 'starting',
+    ).length;
+    const waiting = agents.filter((a) => a.approvals.length > 0).length;
+    const idle = agents.filter(
+      (a) => a.status === 'idle' && a.approvals.length === 0,
+    ).length;
+    const parts: string[] = [];
+    if (working) parts.push(`${working} working`);
+    if (waiting) parts.push(`${waiting} waiting for approval`);
+    if (idle) parts.push(`${idle} idle`);
+    return `${agents.length} agents: ${parts.length ? parts.join(', ') : 'none active'}.`;
+  }
+
+  private summarizeTargetStatus(phrase: string): string | undefined {
+    const candidate = phrase.replace(/ (agent|project)$/, '').trim();
+    const key = projectKey(candidate);
+    if (!key) return undefined;
+    const agents = this.manager.list();
+    const exact = agents.find(
+      (a) => a.id !== a.project && projectKey(a.id) === key,
+    );
+    if (exact) return `${spokenName(exact.id)} is ${statusPhrase(exact)}.`;
+    const byProject = agents.filter((a) => projectKey(a.project) === key);
+    if (byProject.length > 0) {
+      return byProject
+        .map((a) => `${spokenName(a.id)} is ${statusPhrase(a)}.`)
+        .join(' ');
+    }
+    const project = this.fastPath
+      ?.listProjects()
+      .find((p) => projectKey(p) === key);
+    if (project) return `No agent has run in ${spokenName(project)} yet.`;
+    return undefined;
   }
 
   // The prompt a bare yes or no in this turn answers, if any: the last one
@@ -356,4 +523,15 @@ export class Commands {
       return words.some((_, i) => words.slice(i).join('') === said);
     });
   }
+}
+
+function statusPhrase(view: AgentView): string {
+  if (view.approvals.length > 0) {
+    return `waiting for approval to ${view.approvals[0].action}`;
+  }
+  if (view.status === 'working') return 'working';
+  if (view.status === 'starting') return 'starting';
+  if (view.status === 'idle') return 'idle';
+  if (view.status === 'error') return 'stopped with an error';
+  return 'stopped';
 }

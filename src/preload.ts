@@ -29,7 +29,10 @@ const api: RendererApi = {
     ),
   answerApproval: (project, id, allow) =>
     ipcRenderer.send('answer-approval', project, id, allow),
-  setTarget: (project) => ipcRenderer.send('set-target', project ?? null),
+  setTarget: (agentId) => ipcRenderer.send('set-target', agentId ?? null),
+  startTask: (project, task, model, effort) =>
+    ipcRenderer.send('start-task', project, task, model ?? null, effort),
+  stopAgent: (agentId) => ipcRenderer.send('stop-agent', agentId),
   signIn: (provider: Provider) => ipcRenderer.invoke('sign-in', provider),
   signOut: () => ipcRenderer.invoke('sign-out'),
   switchProvider: (provider: Provider) =>

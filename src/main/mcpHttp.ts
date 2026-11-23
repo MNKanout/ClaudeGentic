@@ -30,6 +30,8 @@ const StartAgentArgs = z
   .object({
     project: z.string().min(1),
     task: z.string().min(1),
+    title: z.string().min(1).optional(),
+    new_agent: z.boolean().optional(),
     ...OptionalSummary,
   })
   .strict();
@@ -73,6 +75,15 @@ const TOOL_DEFINITIONS = [
           type: 'string',
           description: 'What the agent should do, in clear instructions',
         },
+        title: {
+          type: 'string',
+          description: 'Optional short 3-6 word task label for the UI card',
+        },
+        new_agent: {
+          type: 'boolean',
+          description:
+            'Set true to start an additional parallel subagent in the same project',
+        },
       },
       required: ['project', 'task'],
       additionalProperties: false,
@@ -81,11 +92,14 @@ const TOOL_DEFINITIONS = [
   {
     name: 'send_to_agent',
     description:
-      'Send a follow-up message to the agent already running in a project.',
+      'Send a follow-up message to a running agent by project folder name or subagent ID (such as "billing#2").',
     inputSchema: {
       type: 'object',
       properties: {
-        project: { type: 'string', description: 'Project folder name' },
+        project: {
+          type: 'string',
+          description: 'Project folder name or subagent ID (e.g. "billing#2")',
+        },
         message: { type: 'string', description: 'The follow-up message' },
       },
       required: ['project', 'message'],
@@ -95,13 +109,14 @@ const TOOL_DEFINITIONS = [
   {
     name: 'get_status',
     description:
-      'Get the status and recent activity of one project agent, or of all agents when project is omitted.',
+      'Get the status and recent activity of one project or subagent, or of all agents when project is omitted.',
     inputSchema: {
       type: 'object',
       properties: {
         project: {
           type: 'string',
-          description: 'Project folder name; omit for all agents',
+          description:
+            'Project folder name or subagent ID; omit for all agents',
         },
       },
       additionalProperties: false,

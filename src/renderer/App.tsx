@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
+import { Login } from './Login';
 import { Settings } from './Settings';
 import { Transcript } from './Transcript';
 import { type MicStatus, VoiceClient } from './voiceClient';
 
 const EMPTY: AppState = {
+  auth: { status: 'checking' },
   agents: [],
   transcript: [],
   orchestratorBusy: false,
@@ -65,6 +67,10 @@ export function App() {
   const voiceDetail =
     state.voice.status === 'ready' ? mic.detail : state.voice.text;
 
+  if (state.auth.status !== 'signed-in' && !window.api.testMode) {
+    return <Login auth={state.auth} />;
+  }
+
   return (
     <div className="layout">
       <section className="agents">
@@ -103,7 +109,11 @@ export function App() {
           </button>
         </header>
         {showSettings && (
-          <Settings settings={state.settings} globalMode={state.globalMode} />
+          <Settings
+            auth={state.auth}
+            settings={state.settings}
+            globalMode={state.globalMode}
+          />
         )}
         {state.target && (
           <p className="target-bar" data-testid="target-bar">

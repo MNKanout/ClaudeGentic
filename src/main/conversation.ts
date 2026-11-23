@@ -51,6 +51,7 @@ export class Conversation {
   // The user turn the current reply answers. The voice process only speaks
   // replies to its latest turn, so a reply the user talked over goes quiet.
   private replyEpoch = 0;
+  private cleanups: (() => void)[] = [];
 
   constructor(
     private orchestrator: OrchestratorLike,
@@ -59,24 +60,38 @@ export class Conversation {
     private commands?: CommandsLike,
     private target?: TargetLike,
   ) {
-    bridge.on('transcript', (text: string, epoch: number, overlap?: boolean) =>
-      this.spoken(text, epoch, overlap !== false),
-    );
-    bridge.on('user-speaking', (epoch: number, interrupted: boolean) => {
+    const onTranscript = (text: string, epoch: number, overlap?: boolean) =>
+      this.spoken(text, epoch, overlap !== false);
+    const onUserSpeaking = (epoch: number, interrupted: boolean) => {
       this.commands?.userSpeaking?.(epoch, interrupted);
       this.userSpeaking(interrupted);
-    });
-    orchestrator.on('sentence', (sentence: string) => {
+    };
+    const onSentence = (sentence: string) => {
       this.commands?.spokeOther(sentence);
       bridge.say(sentence, this.replyEpoch);
-    });
+    };
     // Someone talking to the app may not be looking at it. A failure can
     // come at any time, so it waits like an announcement while the user is
     // talking instead of starting over them.
-    orchestrator.on('failure', () => {
+    const onFailure = () => {
       this.commands?.spokeOther(FAILURE_LINE);
       bridge.say(FAILURE_LINE, this.bridge.latestEpoch, { announce: true });
-    });
+    };
+
+    bridge.on('transcript', onTranscript);
+    bridge.on('user-speaking', onUserSpeaking);
+    orchestrator.on('sentence', onSentence);
+    orchestrator.on('failure', onFailure);
+    this.cleanups.push(
+      () => bridge.off('transcript', onTranscript),
+      () => bridge.off('user-speaking', onUserSpeaking),
+      () => orchestrator.off('sentence', onSentence),
+      () => orchestrator.off('failure', onFailure),
+    );
+  }
+
+  dispose(): void {
+    for (const cleanup of this.cleanups.splice(0)) cleanup();
   }
 
   typed(text: string): void {

@@ -23,6 +23,7 @@ import type {
   ApprovalView,
   Mode,
   ModeSource,
+  Provider,
 } from '../shared/types';
 import {
   MODE_LABEL,
@@ -99,6 +100,11 @@ export type ModeSettings = {
   projectModes: Record<string, Mode>;
   // Agents may never touch this folder (it holds the config file).
   protectedDir?: string;
+  // Isolated Claude config directory (CLAUDE_CONFIG_DIR) for standalone login.
+  claudeConfigDir?: string;
+  // Active provider ('claude' or 'antigravity'). When isolated or Antigravity,
+  // ~/.claude is never exempted from workspace boundary checks.
+  provider?: Provider;
   // The deny and ask rules from Claude's settings for an agent in `cwd`.
   rules?: (cwd: string) => Rules;
   // Why Claude's settings for an agent in `cwd` could bill something other
@@ -136,6 +142,9 @@ export class AgentManager extends EventEmitter {
   // restarted agent keeps the mode its card shows.
   private overrides = new Map<string, Mode>();
   private protectedDir?: string;
+  private claudeConfigDir?: string;
+  private provider: Provider;
+  private leavesExemptDir: string | null | undefined;
   private rules: (cwd: string) => Rules;
   private billing: (cwd: string) => string | undefined;
   private maxAgents: () => number;
@@ -159,9 +168,19 @@ export class AgentManager extends EventEmitter {
       ]),
     );
     this.protectedDir = settings.protectedDir;
-    this.rules = settings.rules ?? ((cwd) => settingsRules(cwd));
+    this.claudeConfigDir = settings.claudeConfigDir;
+    this.provider = settings.provider ?? 'claude';
+    this.leavesExemptDir =
+      settings.claudeConfigDir || settings.provider === 'antigravity'
+        ? null
+        : undefined;
+    this.rules =
+      settings.rules ??
+      ((cwd) => settingsRules(cwd, undefined, this.claudeConfigDir));
     this.billing =
-      settings.billing ?? ((cwd) => paidSettings(settingsFiles(cwd)));
+      settings.billing ??
+      ((cwd) =>
+        paidSettings(settingsFiles(cwd, undefined, this.claudeConfigDir)));
     this.maxAgents = settings.maxAgents ?? (() => DEFAULT_MAX_AGENTS);
   }
 
@@ -282,7 +301,12 @@ export class AgentManager extends EventEmitter {
         prompt: queue,
         options: {
           cwd,
-          env: cleanEnv(),
+          env: cleanEnv(
+            process.env,
+            this.claudeConfigDir
+              ? { claudeConfigDir: this.claudeConfigDir }
+              : undefined,
+          ),
           canUseTool,
           // An explicit mode: a project's own settings may not pick one for
           // an agent started by voice.
@@ -315,11 +339,13 @@ export class AgentManager extends EventEmitter {
     }
     agent.session = session;
     // Confirm the login before the task goes out: nothing is billed before.
-    agent.ready = checkAccount(session).then((reason) => {
-      if (!reason) return true;
-      this.stop(agent, reason);
-      return false;
-    });
+    agent.ready = checkAccount(session, undefined, this.provider).then(
+      (reason) => {
+        if (!reason) return true;
+        this.stop(agent, reason);
+        return false;
+      },
+    );
     this.push(agent, userMessage(task, false));
     void this.consume(agent, session);
     return 'started';
@@ -445,7 +471,16 @@ export class AgentManager extends EventEmitter {
       );
       return Promise.resolve({ behavior: 'deny', message: PROTECTED_MESSAGE });
     }
-    if (blockedPath && leavesDir({ path: blockedPath }, agent.cwd, agent.cwd)) {
+    if (
+      blockedPath &&
+      leavesDir(
+        { path: blockedPath },
+        agent.cwd,
+        agent.cwd,
+        undefined,
+        this.leavesExemptDir,
+      )
+    ) {
       agent.deniedTools.add(toolName);
       this.log(
         agent,
@@ -536,7 +571,15 @@ export class AgentManager extends EventEmitter {
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
       if (this.touchesProtected(toolInput, input.cwd || agent.cwd))
         return deny(PROTECTED_MESSAGE);
-      if (leavesDir(toolInput, agent.cwd, input.cwd || agent.cwd))
+      if (
+        leavesDir(
+          toolInput,
+          agent.cwd,
+          input.cwd || agent.cwd,
+          undefined,
+          this.leavesExemptDir,
+        )
+      )
         return deny(OUTSIDE_MESSAGE);
       return {};
     };

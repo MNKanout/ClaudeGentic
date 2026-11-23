@@ -420,3 +420,101 @@ button.danger {
   padding: 4px 10px;
   font-size: 12px;
 }
+
+.setting-provider {
+  flex-wrap: wrap;
+}
+
+.provider-summary {
+  flex: 1;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.provider-badge {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
+
+.setting-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.secondary-button {
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--border);
+}
+
+.secondary-button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.login-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 24px;
+}
+
+.login-card h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+.login-copy {
+  margin: 0 0 16px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.login-status {
+  margin: 0 0 12px;
+  color: var(--accent);
+}
+
+.login-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.login-choice {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 12px 14px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.login-choice:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.login-choice:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.login-choice span {
+  font-size: 12px;
+  color: var(--muted);
+}

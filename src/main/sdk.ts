@@ -1,11 +1,12 @@
 // Shared helpers for running Claude Agent SDK sessions from the main process.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type {
   AccountInfo,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
+import type { Provider } from '../shared/types';
 
 export type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
 
@@ -18,18 +19,40 @@ export function loadSdk(): Promise<Sdk> {
   return sdkPromise;
 }
 
-// Environment for every SDK process. ANTHROPIC_* variables (an API key, a
-// custom base URL) would silently bill the paid API instead of the Claude Max
-// login, and CLAUDE* variables from a parent Claude Code session would borrow
-// its login. The SDK's `env` option replaces the environment, so keep the rest.
+const STRIPPED_EXACT_ENV = new Set([
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'AWS_BEARER_TOKEN_BEDROCK',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'GOOGLE_CLOUD_PROJECT',
+  'GOOGLE_CLOUD_LOCATION',
+]);
+
+// Environment for every SDK process. ANTHROPIC_* / GEMINI_API_KEY / GOOGLE_* /
+// AWS_BEARER_TOKEN_BEDROCK variables would silently bill a paid API instead of
+// the user's subscription, and CLAUDE* variables from a parent Claude Code
+// session would borrow its login. When `extra.claudeConfigDir` is given,
+// CLAUDE_CONFIG_DIR isolates Claude Code inside the app's own data folder
+// instead of ~/.claude.
 export function cleanEnv(
   source: NodeJS.ProcessEnv = process.env,
+  extra?: { claudeConfigDir?: string },
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined) continue;
-    if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE')) continue;
+    if (
+      key.startsWith('ANTHROPIC_') ||
+      key.startsWith('CLAUDE') ||
+      key.startsWith('GOOGLE_GENAI_') ||
+      STRIPPED_EXACT_ENV.has(key)
+    )
+      continue;
     env[key] = value;
+  }
+  if (extra?.claudeConfigDir) {
+    mkdirSync(extra.claudeConfigDir, { recursive: true, mode: 0o700 });
+    env.CLAUDE_CONFIG_DIR = extra.claudeConfigDir;
   }
   return env;
 }
@@ -99,17 +122,29 @@ const PAID_KEYS = [
   'awsCredentialExport',
   'gcpAuthRefresh',
 ];
-// "env" entries that select another backend, endpoint or key.
-const PAID_ENV = /^(ANTHROPIC_|CLAUDE_CODE_USE_|AWS_BEARER_TOKEN_BEDROCK$)/;
+// "env" entries that select another backend, endpoint, key, or hijack the
+// standalone login directory.
+const PAID_ENV =
+  /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CONFIG_DIR$|CLAUDE_CODE_OAUTH_TOKEN$|AWS_BEARER_TOKEN_BEDROCK$)/;
 
 // The settings files Claude Code reads for a session in `cwd` (or only the
-// managed one, for a session that loads no settings files).
-export function settingsFiles(cwd?: string, home = os.homedir()): string[] {
+// managed one and optional standalone claudeDir, for a session that loads no
+// project/home settings files).
+export function settingsFiles(
+  cwd?: string,
+  home = os.homedir(),
+  claudeDir?: string,
+): string[] {
+  const userSettings = claudeDir
+    ? path.join(claudeDir, 'settings.json')
+    : cwd
+      ? path.join(home, '.claude', 'settings.json')
+      : undefined;
   return [
     MANAGED_SETTINGS,
+    ...(userSettings ? [userSettings] : []),
     ...(cwd
       ? [
-          path.join(home, '.claude', 'settings.json'),
           path.join(cwd, '.claude', 'settings.json'),
           path.join(cwd, '.claude', 'settings.local.json'),
         ]
@@ -156,12 +191,15 @@ export function paidSettings(
 const ACCOUNT_TIMEOUT_MS = 30_000;
 
 // Ask the session which login it will use, before anything is sent: only
-// Anthropic's own service on a Claude plan, with no API key. Returns why not,
-// or undefined if it is fine.
+// first-party subscription login, with no API key. Returns why not, or
+// undefined if it is fine.
 export async function checkAccount(
   session: { accountInfo(): Promise<AccountInfo> },
   timeoutMs = ACCOUNT_TIMEOUT_MS,
+  provider: Provider = 'claude',
 ): Promise<string | undefined> {
+  const label = provider === 'antigravity' ? 'Google (Antigravity)' : 'Claude';
+  const runtime = provider === 'antigravity' ? 'Antigravity' : 'Claude Code';
   let timer: ReturnType<typeof setTimeout> | undefined;
   let info: AccountInfo;
   try {
@@ -169,21 +207,24 @@ export async function checkAccount(
       session.accountInfo(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error('Claude Code did not answer')),
+          () => reject(new Error(`${runtime} did not answer`)),
           timeoutMs,
         );
       }),
     ]);
   } catch (err) {
-    return `Stopped: could not confirm the Claude login (${err instanceof Error ? err.message : String(err)}).`;
+    return `Stopped: could not confirm the ${label} login (${err instanceof Error ? err.message : String(err)}).`;
   } finally {
     clearTimeout(timer);
   }
   if (info.apiProvider && info.apiProvider !== 'firstParty')
-    return `Stopped: Claude is set up to use ${info.apiProvider}, which bills outside your Max plan.`;
+    return `Stopped: ${label} is set up to use ${info.apiProvider}, which bills outside your subscription.`;
   if (info.apiKeySource && info.apiKeySource !== 'none')
-    return `Stopped: Claude would use an API key (${info.apiKeySource}), which bills the paid API.`;
-  if (!info.subscriptionType)
-    return 'Stopped: Claude Code is not signed in with a Claude plan. Sign in again in a terminal with: claude auth login';
+    return `Stopped: ${label} would use an API key (${info.apiKeySource}), which bills the paid API.`;
+  if (!info.subscriptionType) {
+    return provider === 'antigravity'
+      ? 'Stopped: Antigravity is not signed in with a Google account. Sign in again from Settings.'
+      : 'Stopped: Claude Code is not signed in with a Claude plan. Sign in again in a terminal with: claude auth login';
+  }
   return undefined;
 }

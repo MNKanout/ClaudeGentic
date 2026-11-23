@@ -412,6 +412,29 @@ describe('settingsRules, round 2', () => {
     mkdirSync(path.join(cwd, '.claude', 'settings.json'));
     expect(settingsRules(cwd, home)).toEqual({ deny: [], ask: [] });
   });
+
+  it('uses standalone claudeDir settings.json and ignores home ~/.claude when claudeDir is given', async () => {
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const { home, cwd, path } = await tree();
+    const standalone = path.join(home, '.voice-orchestrator', 'claude');
+    mkdirSync(standalone, { recursive: true });
+    writeFileSync(
+      path.join(home, '.claude', 'settings.json'),
+      JSON.stringify({ permissions: { deny: ['Read(/legacy)'] } }),
+    );
+    writeFileSync(
+      path.join(standalone, 'settings.json'),
+      JSON.stringify({ permissions: { deny: ['Bash(curl:*)'] } }),
+    );
+    writeFileSync(
+      path.join(cwd, '.claude', 'settings.json'),
+      JSON.stringify({ permissions: { ask: ['Bash(git push:*)'] } }),
+    );
+    expect(settingsRules(cwd, home, standalone)).toEqual({
+      deny: ['Bash(curl:*)'],
+      ask: ['Bash(git push:*)'],
+    });
+  });
 });
 
 describe('the protected folder guard, round 2', () => {
@@ -1104,11 +1127,24 @@ describe('leavesDir (a file tool path outside the agent folder)', () => {
     [{ notebook_path: '/etc/x.ipynb' }, true],
     // Case doesn't matter on a Mac disk.
     [{ file_path: '/USERS/ME/DEV/BILLING/a.ts' }, false],
-    // Claude Code's own folder is the SDK's call.
+    // Claude Code's own folder is the SDK's call when using legacy ~/.claude,
+    // but blocked when exemptDir is null (Antigravity / standalone).
     [{ file_path: '/Users/me/.claude/projects/x/tool-results/1.txt' }, false],
     [{ file_path: `/Users/me/dev/billing/${'a/'.repeat(3000)}` }, true],
   ])('%j → %s', (input, expected) => {
     expect(leavesDir(input, dir, dir, home)).toBe(expected);
+  });
+
+  it('blocks ~/.claude when exemptDir is null (Antigravity / standalone)', () => {
+    expect(
+      leavesDir(
+        { file_path: '/Users/me/.claude/credentials.json' },
+        dir,
+        dir,
+        home,
+        null,
+      ),
+    ).toBe(true);
   });
 
   it('follows symlinks out of the folder', () => {
@@ -1138,14 +1174,16 @@ describe('checkWorkspace (what may be picked as the workspace)', () => {
     path.join(home, 'dev', 'billing'),
     appDir,
     path.join(home, '.claude', 'projects'),
+    path.join(home, '.gemini', 'antigravity'),
   ])
     mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(home, 'notes.txt'), 'x');
 
-  it('accepts a folder of projects or a single project', () => {
+  it('accepts a folder of projects or a single project (including ~ paths)', () => {
     expect(
       checkWorkspace(path.join(home, 'dev'), home, appDir),
     ).toBeUndefined();
+    expect(checkWorkspace('~/dev', home, appDir)).toBeUndefined();
     expect(
       checkWorkspace(path.join(home, 'dev', 'billing'), home, appDir),
     ).toBeUndefined();
@@ -1161,6 +1199,12 @@ describe('checkWorkspace (what may be picked as the workspace)', () => {
       'a folder inside it',
       () => path.join(home, '.claude', 'projects'),
       '~/.claude',
+    ],
+    ["Antigravity's folder", () => path.join(home, '.gemini'), '~/.gemini'],
+    [
+      'a folder inside ~/.gemini',
+      () => path.join(home, '.gemini', 'antigravity'),
+      '~/.gemini',
     ],
     ['a missing folder', () => path.join(home, 'nope'), 'does not exist'],
     ['a file', () => path.join(home, 'notes.txt'), 'not a folder'],

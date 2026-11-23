@@ -1,7 +1,7 @@
 // Exposes a narrow API to the renderer as `window.api`.
 // See https://www.electronjs.org/docs/latest/tutorial/process-model#preload-scripts
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppState, RendererApi } from './shared/types';
+import type { AppState, Provider, RendererApi } from './shared/types';
 
 const api: RendererApi = {
   send: (text) => ipcRenderer.send('send', text),
@@ -26,6 +26,10 @@ const api: RendererApi = {
   answerApproval: (project, id, allow) =>
     ipcRenderer.send('answer-approval', project, id, allow),
   setTarget: (project) => ipcRenderer.send('set-target', project ?? null),
+  signIn: (provider: Provider) => ipcRenderer.invoke('sign-in', provider),
+  signOut: () => ipcRenderer.invoke('sign-out'),
+  switchProvider: (provider: Provider) =>
+    ipcRenderer.invoke('switch-provider', provider),
   testMode: ipcRenderer.sendSync('test-mode') === true,
 };
 

@@ -299,17 +299,18 @@ export function boundaryOptions(
 }
 
 // True if a file tool's path (file_path, notebook_path or path) leads outside
-// `dir`, however it is spelled (~, .., symlinks). Claude Code's own folder
-// (~/.claude: the session's saved tool output, for example) is not counted:
-// the SDK's own read and write blocks decide about it.
+// `dir`, however it is spelled (~, .., symlinks). When `exemptDir` is passed
+// (defaulting to ~/.claude for legacy calls; pass null for standalone/Antigravity),
+// paths inside it are left to the runtime's own checks.
 export function leavesDir(
   input: Record<string, unknown>,
   dir: string,
   cwd: string,
   home = os.homedir(),
+  exemptDir: string | null = path.join(home, '.claude'),
 ): boolean {
   const target = realPath(dir, '/', home);
-  const claudeDir = realPath(path.join(home, '.claude'), '/', home);
+  const exempt = exemptDir ? realPath(exemptDir, '/', home) : undefined;
   for (const key of ['file_path', 'notebook_path', 'path']) {
     const value = input[key];
     if (typeof value !== 'string') continue;
@@ -318,7 +319,7 @@ export function leavesDir(
       realPath(value, cwd, home),
       osRealPath(value, cwd, home),
     ]) {
-      if (isInside(resolved, claudeDir)) continue;
+      if (exempt && isInside(resolved, exempt)) continue;
       if (!isInside(resolved, target)) return true;
     }
   }
@@ -333,9 +334,10 @@ export function checkWorkspace(
   home = os.homedir(),
   appDir = configDir(home),
 ): string | undefined {
+  const expanded = expandHome(dir, home);
   let real: string;
   try {
-    real = realpathSync(dir);
+    real = realpathSync(expanded);
     if (!statSync(real).isDirectory()) return `${dir} is not a folder.`;
   } catch {
     return `${dir} does not exist.`;
@@ -343,10 +345,21 @@ export function checkWorkspace(
   const folder = realPath(real, '/', home);
   if (isInside(realPath(home, '/', home), folder))
     return 'Pick a smaller folder, such as ~/dev: this one holds your whole home folder.';
-  for (const off of [appDir, path.join(home, '.claude')]) {
+  for (const off of [
+    appDir,
+    path.join(home, '.claude'),
+    path.join(home, '.gemini'),
+  ]) {
     const offPath = realPath(off, '/', home);
-    if (isInside(folder, offPath) || isInside(offPath, folder))
-      return `Agents may not work in or around ${off.replace(home, '~')}: it holds settings that control them.`;
+    if (isInside(folder, offPath) || isInside(offPath, folder)) {
+      const display =
+        off === home
+          ? '~'
+          : off.startsWith(`${home}${path.sep}`)
+            ? `~${off.slice(home.length)}`
+            : off;
+      return `Agents may not work in or around ${display}: it holds settings that control them.`;
+    }
   }
   return undefined;
 }
@@ -383,10 +396,16 @@ export type Rules = { deny: string[]; ask: string[] };
 // Agents run with managed settings that make Claude Code ignore those files'
 // rules (so their allow rules can't answer for the user); the deny and ask
 // rules are handed back to it this way, so they still apply.
-export function settingsRules(cwd: string, home = os.homedir()): Rules {
+export function settingsRules(
+  cwd: string,
+  home = os.homedir(),
+  claudeDir?: string,
+): Rules {
   const rules: Rules = { deny: [], ask: [] };
   const files = [
-    path.join(home, '.claude', 'settings.json'),
+    claudeDir
+      ? path.join(claudeDir, 'settings.json')
+      : path.join(home, '.claude', 'settings.json'),
     path.join(cwd, '.claude', 'settings.json'),
     path.join(cwd, '.claude', 'settings.local.json'),
   ];

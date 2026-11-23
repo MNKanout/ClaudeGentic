@@ -1,9 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import {
-  ANTIGRAVITY_FALLBACK_MODELS,
-  CLAUDE_FALLBACK_MODELS,
-} from '../shared/models';
+import { CLAUDE_FALLBACK_MODELS } from '../shared/models';
 import type { AgentView, ModelOption } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { Login } from './Login';
@@ -11,13 +8,10 @@ import { Settings } from './Settings';
 import { Sidebar, allProjectNames } from './Sidebar';
 import { Transcript } from './Transcript';
 
-const AGY_WITH_FIXED: ModelOption[] = [
-  ...ANTIGRAVITY_FALLBACK_MODELS,
-  {
-    id: 'gemini-pro-orchestrator-neon',
-    name: 'Gemini Pro Orchestrator Neon',
-    efforts: [],
-  },
+// The Claude models plus one with a fixed thinking budget (no effort).
+const WITH_FIXED: ModelOption[] = [
+  ...CLAUDE_FALLBACK_MODELS,
+  { id: 'claude-fixed-1', name: 'Claude Fixed', efforts: [] },
 ];
 
 const baseAgent = (overrides: Partial<AgentView> = {}): AgentView => ({
@@ -79,7 +73,7 @@ describe('renderer UI components', () => {
     expect(html).not.toContain('Read: src/billing/retry.ts');
   });
 
-  it('AgentCard expanded Controls drawer handles Claude/Antigravity effort hiding and Stop button', () => {
+  it('AgentCard expanded Controls drawer hides effort for fixed-effort models and shows Stop', () => {
     const haikuHtml = renderToStaticMarkup(
       <AgentCard
         agent={baseAgent({ model: 'haiku', status: 'working' })}
@@ -117,12 +111,12 @@ describe('renderer UI components', () => {
     // Idle agents do not show Stop button.
     expect(opusHtml).not.toContain('data-testid="stop-agent"');
 
-    // Fixed-budget Antigravity model hides effort dropdown too.
+    // A fixed-budget model hides the effort dropdown too.
     const fixedAgyHtml = renderToStaticMarkup(
       <AgentCard
-        agent={baseAgent({ model: 'gemini-pro-orchestrator-neon' })}
+        agent={baseAgent({ model: 'claude-fixed-1' })}
         targeted={false}
-        availableModels={AGY_WITH_FIXED}
+        availableModels={WITH_FIXED}
         defaultShowControls
       />,
     );
@@ -162,7 +156,7 @@ describe('renderer UI components', () => {
   it('Sidebar renders All Projects, project rows, active counts, approval badges, and footer', () => {
     const html = renderToStaticMarkup(
       <Sidebar
-        auth={{ status: 'signed-in', provider: 'antigravity', plan: 'Pro' }}
+        auth={{ status: 'signed-in', plan: 'Max' }}
         projects={['billing', 'frontend']}
         agents={[
           baseAgent({ id: 'billing', project: 'billing', status: 'working' }),
@@ -195,8 +189,8 @@ describe('renderer UI components', () => {
     );
 
     expect(html).toContain('Voice Orchestrator');
-    expect(html).toContain('Google Antigravity');
-    expect(html).toContain('Pro');
+    expect(html).toContain('Claude');
+    expect(html).toContain('Max');
     expect(html).toContain('data-testid="nav-all-projects"');
     expect(html).toContain('data-testid="nav-project-billing"');
     expect(html).toContain('data-testid="nav-project-frontend"');
@@ -241,12 +235,12 @@ describe('renderer UI components', () => {
         target="billing#2"
         targetedAgent={baseAgent({
           id: 'billing#2',
-          model: 'gemini-4-neon',
+          model: 'opus',
           effort: 'high',
         })}
-        availableModels={AGY_WITH_FIXED}
-        orchestratorModel="gemini-3.8-flash"
-        defaultAgentModel="gemini-4-argon"
+        availableModels={WITH_FIXED}
+        orchestratorModel="haiku"
+        defaultAgentModel="sonnet"
         defaultAgentEffort="low"
         onSend={() => {}}
       />,
@@ -254,16 +248,16 @@ describe('renderer UI components', () => {
     expect(targetedHtml).toContain('data-testid="target-bar"');
     expect(targetedHtml).toContain('data-testid="clear-target"');
     expect(targetedHtml).toContain('Agent: billing#2');
-    expect(targetedHtml).toContain('Default (Gemini 4 Argon)');
+    expect(targetedHtml).toContain('Default (Sonnet)');
     expect(targetedHtml).toContain('Default (Low)');
     expect(targetedHtml).toContain('data-testid="chat-effort"');
     expect(targetedHtml).toContain('<option value="xhigh">Extra high</option>');
   });
 
-  it('Settings shows active provider models, hides effort for fixed-effort models, and retains custom configured models', () => {
+  it('Settings shows the models, hides effort for fixed-effort models, and retains custom configured models', () => {
     const claudeHtml = renderToStaticMarkup(
       <Settings
-        auth={{ status: 'signed-in', provider: 'claude', plan: 'Max' }}
+        auth={{ status: 'signed-in', plan: 'Max' }}
         settings={{
           maxAgents: 4,
           workspace: '/dev',
@@ -282,39 +276,38 @@ describe('renderer UI components', () => {
     expect(claudeHtml).toContain('claude-custom-1');
     expect(claudeHtml).not.toContain('data-testid="default-agent-effort"');
 
-    const agyHtml = renderToStaticMarkup(
+    const effortHtml = renderToStaticMarkup(
       <Settings
-        auth={{ status: 'signed-in', provider: 'antigravity', plan: 'Pro' }}
+        auth={{ status: 'signed-in', plan: 'Max' }}
         settings={{
           maxAgents: 4,
           workspace: '/dev',
-          orchestratorModel: 'gemini-4-neon',
+          orchestratorModel: 'opus',
           orchestratorEffort: 'xhigh',
-          agentModel: 'gemini-4-argon',
+          agentModel: 'sonnet',
           agentEffort: 'high',
         }}
         globalMode="manual"
-        availableModels={AGY_WITH_FIXED}
+        availableModels={WITH_FIXED}
       />,
     );
-    expect(agyHtml).toContain('data-testid="orchestrator-effort"');
-    expect(agyHtml).toContain('data-testid="default-agent-effort"');
-    expect(agyHtml).toContain('Google (Antigravity)');
+    expect(effortHtml).toContain('data-testid="orchestrator-effort"');
+    expect(effortHtml).toContain('data-testid="default-agent-effort"');
+    expect(effortHtml).not.toContain('switch-provider');
   });
 
-  it('Login renders provider choices and auth status messages', () => {
+  it('Login offers the Claude sign-in and shows auth status messages', () => {
     const signingIn = renderToStaticMarkup(
       <Login
         auth={{
           status: 'signing-in',
-          provider: 'claude',
           error: 'Browser timed out',
         }}
       />,
     );
     expect(signingIn).toContain('data-testid="login-screen"');
     expect(signingIn).toContain('data-testid="sign-in-claude"');
-    expect(signingIn).toContain('data-testid="sign-in-antigravity"');
+    expect(signingIn).not.toContain('antigravity');
     expect(signingIn).toContain('data-testid="auth-signing-in"');
     expect(signingIn).toContain('data-testid="auth-error"');
   });

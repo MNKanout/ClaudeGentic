@@ -1,16 +1,8 @@
-import type { AuthState, Provider } from '../shared/types';
+import type { AuthState } from '../shared/types';
 import { SparkleIcon, WaveformIcon } from './icons';
-
-const PROVIDER_LABEL: Record<Provider, string> = {
-  claude: 'Claude',
-  antigravity: 'Google (Antigravity)',
-};
 
 export function Login({ auth }: { auth: AuthState }) {
   const busy = auth.status === 'checking' || auth.status === 'signing-in';
-  const signIn = (provider: Provider) => {
-    void window.api.signIn(provider);
-  };
 
   return (
     <main className="login-screen" data-testid="login-screen">
@@ -21,11 +13,10 @@ export function Login({ auth }: { auth: AuthState }) {
           </span>
           <span className="login-eyebrow">Voice Orchestrator</span>
         </div>
-        <h1 id="login-title">Sign in with your subscription</h1>
+        <h1 id="login-title">Sign in with your Claude subscription</h1>
         <p className="login-copy">
-          Choose a provider to run coding agents using your own standalone
-          subscription sign-in. Voice Orchestrator never uses paid API keys and
-          never modifies your global Claude or Antigravity settings.
+          Voice Orchestrator runs coding agents with its own Claude sign-in. It
+          never uses paid API keys and never changes your global Claude login.
         </p>
 
         {auth.status === 'checking' && (
@@ -34,8 +25,7 @@ export function Login({ auth }: { auth: AuthState }) {
             role="status"
             data-testid="auth-checking"
           >
-            Checking your{' '}
-            {auth.provider ? PROVIDER_LABEL[auth.provider] : 'saved'} sign-in…
+            Checking your Claude sign-in…
           </p>
         )}
 
@@ -45,9 +35,7 @@ export function Login({ auth }: { auth: AuthState }) {
             role="status"
             data-testid="auth-signing-in"
           >
-            Waiting for{' '}
-            {auth.provider ? PROVIDER_LABEL[auth.provider] : 'provider'} sign-in
-            in your browser…
+            Waiting for Claude sign-in in your browser…
           </p>
         )}
 
@@ -66,7 +54,7 @@ export function Login({ auth }: { auth: AuthState }) {
             type="button"
             className="login-choice"
             disabled={busy}
-            onClick={() => signIn('claude')}
+            onClick={() => void window.api.signIn()}
             data-testid="sign-in-claude"
           >
             <span className="login-choice-icon" aria-hidden="true">
@@ -75,21 +63,6 @@ export function Login({ auth }: { auth: AuthState }) {
             <span className="login-choice-text">
               <strong>Sign in with Claude</strong>
               <span>Claude Pro or Max subscription</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="login-choice"
-            disabled={busy}
-            onClick={() => signIn('antigravity')}
-            data-testid="sign-in-antigravity"
-          >
-            <span className="login-choice-icon" aria-hidden="true">
-              <WaveformIcon size={16} />
-            </span>
-            <span className="login-choice-text">
-              <strong>Sign in with Google (Antigravity)</strong>
-              <span>Google AI subscription</span>
             </span>
           </button>
         </div>

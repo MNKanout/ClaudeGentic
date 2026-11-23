@@ -1,10 +1,5 @@
-import type { AgentView, AuthState, Provider } from '../shared/types';
+import type { AgentView, AuthState } from '../shared/types';
 import { FolderIcon, LayersIcon, SettingsIcon, WaveformIcon } from './icons';
-
-const PROVIDER_CHIP: Record<Provider, string> = {
-  claude: 'Claude',
-  antigravity: 'Google Antigravity',
-};
 
 const isActiveAgent = (agent: AgentView) =>
   agent.status === 'working' || agent.status === 'starting';
@@ -43,7 +38,6 @@ export function Sidebar({
   showSettings: boolean;
   onToggleSettings: () => void;
 }) {
-  const provider = auth.provider ?? 'claude';
   const projectList = allProjectNames(projects, agents);
   const totalActive = agents.filter(isActiveAgent).length;
   const anyApproval = agents.some((a) => a.approvals.length > 0);
@@ -58,7 +52,7 @@ export function Sidebar({
           <span className="brand-title">Voice Orchestrator</span>
         </div>
         <div className="brand-provider">
-          <span className="provider-chip">{PROVIDER_CHIP[provider]}</span>
+          <span className="provider-chip">Claude</span>
           {auth.plan && <span className="plan-chip">{auth.plan}</span>}
         </div>
       </div>

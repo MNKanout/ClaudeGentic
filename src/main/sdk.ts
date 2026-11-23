@@ -6,7 +6,6 @@ import type {
   AccountInfo,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { Provider } from '../shared/types';
 
 export type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
 
@@ -196,10 +195,9 @@ const ACCOUNT_TIMEOUT_MS = 30_000;
 export async function checkAccount(
   session: { accountInfo(): Promise<AccountInfo> },
   timeoutMs = ACCOUNT_TIMEOUT_MS,
-  provider: Provider = 'claude',
 ): Promise<string | undefined> {
-  const label = provider === 'antigravity' ? 'Google (Antigravity)' : 'Claude';
-  const runtime = provider === 'antigravity' ? 'Antigravity' : 'Claude Code';
+  const label = 'Claude';
+  const runtime = 'Claude Code';
   let timer: ReturnType<typeof setTimeout> | undefined;
   let info: AccountInfo;
   try {
@@ -222,9 +220,7 @@ export async function checkAccount(
   if (info.apiKeySource && info.apiKeySource !== 'none')
     return `Stopped: ${label} would use an API key (${info.apiKeySource}), which bills the paid API.`;
   if (!info.subscriptionType) {
-    return provider === 'antigravity'
-      ? 'Stopped: Antigravity is not signed in with a Google account. Sign in again from Settings.'
-      : 'Stopped: Claude Code is not signed in with a Claude plan. Sign in again in a terminal with: claude auth login';
+    return 'Stopped: Claude Code is not signed in with a Claude plan. Sign in again in a terminal with: claude auth login';
   }
   return undefined;
 }

@@ -24,8 +24,6 @@ import {
   type EffortLevel,
   MAX_AGENTS_LIMIT,
   MODES,
-  PROVIDERS,
-  type Provider,
 } from '../shared/types';
 
 // The voice process pins this exact model (voice/models.py), so it is the
@@ -75,12 +73,11 @@ export const ModelName = z
   .string()
   .regex(
     /^[A-Za-z0-9][A-Za-z0-9._\-[\]]*$/,
-    'must be a model name such as "haiku" or "gemini-3.8-flash"',
+    'must be a model name such as "haiku" or "claude-sonnet-4-5"',
   );
 
 const Effort = z.enum(EFFORT_LEVELS);
 export const DEFAULT_CLAUDE_ORCHESTRATOR_MODEL = 'haiku';
-export const DEFAULT_ANTIGRAVITY_ORCHESTRATOR_MODEL = 'gemini-3.8-flash';
 
 // Before the workspace could be picked in Settings it was called
 // projectsRoot; a file that still says so keeps working.
@@ -91,24 +88,34 @@ function renameProjectsRoot(raw: unknown): unknown {
   return { ...rest, workspace: projectsRoot };
 }
 
+// Google (Antigravity) agents were removed. A file from that version still
+// loads: its provider choice and Google model fields are dropped.
+const REMOVED_KEYS = [
+  'provider',
+  'antigravityOrchestratorModel',
+  'antigravityOrchestratorEffort',
+  'antigravityAgentModel',
+  'antigravityAgentEffort',
+];
+
+function upgrade(raw: unknown): unknown {
+  const renamed = renameProjectsRoot(raw);
+  if (!renamed || typeof renamed !== 'object' || Array.isArray(renamed))
+    return renamed;
+  const rest = { ...(renamed as Record<string, unknown>) };
+  for (const key of REMOVED_KEYS) delete rest[key];
+  return rest;
+}
+
 export const ConfigSchema = z.preprocess(
-  renameProjectsRoot,
+  upgrade,
   z
     .object({
-      // Selected provider ('claude' or 'antigravity'), undefined until user signs in.
-      provider: z.enum(PROVIDERS).optional(),
       // A model name or alias such as "haiku" or "claude-sonnet-4-5".
       orchestratorModel: ModelName.default(DEFAULT_CLAUDE_ORCHESTRATOR_MODEL),
       orchestratorEffort: Effort.optional(),
       agentModel: ModelName.optional(),
       agentEffort: Effort.optional(),
-      // Antigravity model and defaults.
-      antigravityOrchestratorModel: ModelName.default(
-        DEFAULT_ANTIGRAVITY_ORCHESTRATOR_MODEL,
-      ),
-      antigravityOrchestratorEffort: Effort.optional(),
-      antigravityAgentModel: ModelName.optional(),
-      antigravityAgentEffort: Effort.optional(),
       // Bypass is never a global mode: it is set per project or on a card.
       defaultPermissionMode: z
         .enum(['manual', 'acceptEdits', 'auto'], {
@@ -157,33 +164,15 @@ export const SettingsUpdateSchema = z
 
 export type SettingsUpdate = z.infer<typeof SettingsUpdateSchema>;
 
-export type ProviderModelSettings = {
+export type ModelSettings = {
   orchestratorModel: string;
   orchestratorEffort?: EffortLevel;
   agentModel?: string;
   agentEffort?: EffortLevel;
 };
 
-// Read the active provider's orchestrator/agent model & effort defaults
-// without touching the other provider's saved fields.
-export function providerModelConfig(
-  config: Config,
-  provider: Provider = 'claude',
-): ProviderModelSettings {
-  if (provider === 'antigravity') {
-    return {
-      orchestratorModel: config.antigravityOrchestratorModel,
-      ...(config.antigravityOrchestratorEffort
-        ? { orchestratorEffort: config.antigravityOrchestratorEffort }
-        : {}),
-      ...(config.antigravityAgentModel
-        ? { agentModel: config.antigravityAgentModel }
-        : {}),
-      ...(config.antigravityAgentEffort
-        ? { agentEffort: config.antigravityAgentEffort }
-        : {}),
-    };
-  }
+// The orchestrator and agent model and effort defaults.
+export function modelConfig(config: Config): ModelSettings {
   return {
     orchestratorModel: config.orchestratorModel,
     ...(config.orchestratorEffort
@@ -194,32 +183,10 @@ export function providerModelConfig(
   };
 }
 
-// Map a validated SettingsUpdate onto the active provider's config fields.
-export function applyProviderModelUpdate(
-  provider: Provider,
-  update: SettingsUpdate,
-): Partial<Config> {
+// Map a validated SettingsUpdate onto the config fields.
+export function applyModelUpdate(update: SettingsUpdate): Partial<Config> {
   const patch: Partial<Config> = {};
   if (update.maxAgents !== undefined) patch.maxAgents = update.maxAgents;
-
-  if (provider === 'antigravity') {
-    if (update.orchestratorModel !== undefined) {
-      patch.antigravityOrchestratorModel =
-        update.orchestratorModel || DEFAULT_ANTIGRAVITY_ORCHESTRATOR_MODEL;
-    }
-    if (update.orchestratorEffort !== undefined) {
-      patch.antigravityOrchestratorEffort =
-        update.orchestratorEffort ?? undefined;
-    }
-    if (update.agentModel !== undefined) {
-      patch.antigravityAgentModel = update.agentModel || undefined;
-    }
-    if (update.agentEffort !== undefined) {
-      patch.antigravityAgentEffort = update.agentEffort ?? undefined;
-    }
-    return patch;
-  }
-
   if (update.orchestratorModel !== undefined) {
     patch.orchestratorModel =
       update.orchestratorModel || DEFAULT_CLAUDE_ORCHESTRATOR_MODEL;
@@ -271,10 +238,6 @@ export function linkUserClaudeMd(claudeDir: string, home = os.homedir()): void {
     mkdirSync(claudeDir, { recursive: true, mode: 0o700 });
     symlinkSync(source, link);
   }
-}
-
-export function antigravityDataDir(appDir = configDir()): string {
-  return path.join(appDir, 'antigravity');
 }
 
 export function expandHome(p: string, home = os.homedir()): string {

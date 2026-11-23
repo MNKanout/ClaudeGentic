@@ -2582,7 +2582,6 @@ describe('AgentManager model and effort controls', () => {
       globalMode: 'manual',
       projectModes: { Billing: 'auto' },
       protectedDir: '/Users/me/.voice-orchestrator',
-      provider: 'antigravity',
       maxAgents: () => 3,
       rules: () => ({ deny: [], ask: [] }),
       billing: (cwd) =>

@@ -10,7 +10,6 @@ import {
 import { readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
-import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import {
   type AppState,
   type AuthState,
@@ -19,8 +18,6 @@ import {
   MODES,
   type Mode,
   type ModelOption,
-  PROVIDERS,
-  type Provider,
   type TranscriptEntry,
 } from './shared/types';
 import {
@@ -29,37 +26,26 @@ import {
   supportedEffortsFor,
 } from './shared/models';
 import { AgentManager, type Outcome, type QueryFn } from './main/agentManager';
-import { createAntigravityQueryFn } from './main/antigravity';
-import {
-  antigravityPaidSettings,
-  checkAntigravityAuth,
-  checkClaudeAuth,
-  signInAntigravity,
-  signInClaude,
-  signOutAntigravity,
-  signOutClaude,
-} from './main/auth';
+import { checkClaudeAuth, signInClaude, signOutClaude } from './main/auth';
 import { Commands } from './main/commands';
 import {
   type Config,
   ModelName,
   SettingsUpdateSchema,
-  antigravityDataDir,
-  applyProviderModelUpdate,
+  applyModelUpdate,
   claudeDataDir,
   linkUserClaudeMd,
   configPath,
   expandHome,
   loadConfig,
-  providerModelConfig,
+  modelConfig,
   saveConfig,
 } from './main/config';
-import { type McpHttpServer, startMcpHttpServer } from './main/mcpHttp';
 import { Orchestrator } from './main/orchestrator';
 import { LINES, checkWorkspace } from './main/permissions';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
-import { TOOL_SERVER, buildToolServer, createToolHandlers } from './main/tools';
+import { buildToolServer, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
 import { VoiceBridge } from './main/voiceBridge';
 import { VoiceProcess } from './main/voiceProcess';
@@ -98,7 +84,6 @@ app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 const CONFIG_FILE = (TEST_MODE && process.env.VO_TEST_CONFIG) || configPath();
 const APP_DIR = path.dirname(CONFIG_FILE);
 const CLAUDE_DIR = claudeDataDir(APP_DIR);
-const AGY_DIR = antigravityDataDir(APP_DIR);
 const loaded = loadConfig(CONFIG_FILE);
 let config: Config = loaded.config;
 let configError = loaded.error;
@@ -109,7 +94,6 @@ const MAX_TRANSCRIPT = 200;
 let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
-let mcpHttp: McpHttpServer | undefined;
 let voice: VoiceProcess | undefined;
 let auth: AuthState = { status: 'checking' };
 let coreBridgeCleanup: (() => void) | undefined;
@@ -138,10 +122,6 @@ let target: string | undefined;
 let toolHandlers: ReturnType<typeof createToolHandlers> | undefined;
 let availableModels: ModelOption[] = [];
 let projectsList: string[] = [];
-
-function activeProvider(): Provider {
-  return auth.provider ?? config.provider ?? 'claude';
-}
 
 function readWorkspaceProjects(): string[] {
   const dir = workspace();
@@ -189,8 +169,7 @@ function buildContextSnapshot(): string {
 refreshProjects(false);
 
 function state(): AppState {
-  const provider = activeProvider();
-  const modelCfg = providerModelConfig(config, provider);
+  const modelCfg = modelConfig(config);
   return {
     auth,
     projects: projectsList,
@@ -201,7 +180,7 @@ function state(): AppState {
     voiceOn,
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
     availableModels:
-      availableModels.length > 0 ? availableModels : fallbackModels(provider),
+      availableModels.length > 0 ? availableModels : fallbackModels(),
     orchestratorModel: orchestrator
       ? orchestrator.getModel()
       : modelCfg.orchestratorModel,
@@ -255,14 +234,12 @@ async function stopCore(reason = 'Stopped.'): Promise<void> {
   manager?.stopAll(reason);
   manager?.closeAll();
   manager = undefined;
-  await mcpHttp?.close();
-  mcpHttp = undefined;
   coreBridgeCleanup?.();
   coreBridgeCleanup = undefined;
 }
 
-// Build the agent manager and orchestrator for the signed-in provider.
-async function startCore(provider: Provider): Promise<void> {
+// Build the agent manager and orchestrator once the user is signed in.
+async function startCore(): Promise<void> {
   await stopCore('Stopped: restarting.');
   refreshProjects(false);
   const projectModes = Object.fromEntries(
@@ -272,97 +249,51 @@ async function startCore(provider: Provider): Promise<void> {
     ]),
   );
 
-  const modelCfg = providerModelConfig(config, provider);
-  const agentModel = () => providerModelConfig(config, provider).agentModel;
-  const agentEffort = () => providerModelConfig(config, provider).agentEffort;
+  const modelCfg = modelConfig(config);
+  const agentModel = () => modelConfig(config).agentModel;
+  const agentEffort = () => modelConfig(config).agentEffort;
   const supportedEfforts = (model?: string) => {
     const models =
-      availableModels.length > 0 ? availableModels : fallbackModels(provider);
+      availableModels.length > 0 ? availableModels : fallbackModels();
     if (!model) return supportedEffortsFor(models, undefined);
     return findModelOption(models, model)
       ? supportedEffortsFor(models, model)
       : undefined;
   };
 
-  if (provider === 'claude') {
-    // App agents follow the user's global CLAUDE.md, as Claude Code does.
-    try {
-      linkUserClaudeMd(CLAUDE_DIR);
-    } catch {
-      // Not fatal: agents still run, just without those instructions.
-    }
-    const sdk = await loadSdk();
-    const queryFn = sdk.query as unknown as QueryFn;
-    manager = new AgentManager(queryFn, {
-      globalMode: config.defaultPermissionMode,
-      projectModes,
-      // Agents may not touch the app folder (config or standalone logins).
-      protectedDir: APP_DIR,
-      claudeConfigDir: CLAUDE_DIR,
-      provider: 'claude',
-      maxAgents: () => config.maxAgents,
-      agentModel,
-      agentEffort,
-      supportedEfforts,
-    });
-    const handlers = (toolHandlers = createToolHandlers(
-      manager,
-      workspace,
-      TEST_MODE ? ['vo-sandbox'] : undefined,
-    ));
-    orchestrator = new Orchestrator(
-      queryFn,
-      buildToolServer(sdk, handlers),
-      modelCfg.orchestratorModel,
-      undefined,
-      CLAUDE_DIR,
-      'claude',
-      modelCfg.orchestratorEffort,
-      buildContextSnapshot,
-    );
-  } else {
-    const workerQueryFn = createAntigravityQueryFn({
-      antigravityDir: AGY_DIR,
-      protectedDir: APP_DIR,
-    });
-    manager = new AgentManager(workerQueryFn, {
-      globalMode: config.defaultPermissionMode,
-      projectModes,
-      protectedDir: APP_DIR,
-      provider: 'antigravity',
-      billing: (cwd) => antigravityPaidSettings(AGY_DIR, cwd),
-      rules: () => ({ deny: [], ask: [] }),
-      maxAgents: () => config.maxAgents,
-      agentModel,
-      agentEffort,
-      supportedEfforts,
-    });
-    const handlers = (toolHandlers = createToolHandlers(
-      manager,
-      workspace,
-      TEST_MODE ? ['vo-sandbox'] : undefined,
-    ));
-    mcpHttp = await startMcpHttpServer(handlers);
-    const orchQueryFn = createAntigravityQueryFn({
-      antigravityDir: AGY_DIR,
-      mcpServer: { url: mcpHttp.url, secret: mcpHttp.secret },
-      protectedDir: APP_DIR,
-    });
-    const dummyServer = {
-      type: 'sdk',
-      name: TOOL_SERVER,
-    } as unknown as McpSdkServerConfigWithInstance;
-    orchestrator = new Orchestrator(
-      orchQueryFn,
-      dummyServer,
-      modelCfg.orchestratorModel,
-      () => antigravityPaidSettings(AGY_DIR),
-      undefined,
-      'antigravity',
-      modelCfg.orchestratorEffort,
-      buildContextSnapshot,
-    );
+  // App agents follow the user's global CLAUDE.md, as Claude Code does.
+  try {
+    linkUserClaudeMd(CLAUDE_DIR);
+  } catch {
+    // Not fatal: agents still run, just without those instructions.
   }
+  const sdk = await loadSdk();
+  const queryFn = sdk.query as unknown as QueryFn;
+  manager = new AgentManager(queryFn, {
+    globalMode: config.defaultPermissionMode,
+    projectModes,
+    // Agents may not touch the app folder (config and the Claude login).
+    protectedDir: APP_DIR,
+    claudeConfigDir: CLAUDE_DIR,
+    maxAgents: () => config.maxAgents,
+    agentModel,
+    agentEffort,
+    supportedEfforts,
+  });
+  const handlers = (toolHandlers = createToolHandlers(
+    manager,
+    workspace,
+    TEST_MODE ? ['vo-sandbox'] : undefined,
+  ));
+  orchestrator = new Orchestrator(
+    queryFn,
+    buildToolServer(sdk, handlers),
+    modelCfg.orchestratorModel,
+    undefined,
+    CLAUDE_DIR,
+    modelCfg.orchestratorEffort,
+    buildContextSnapshot,
+  );
 
   manager.on('change', broadcast);
   // The global mode (from the dashboard or by voice) is the next start's.
@@ -475,8 +406,7 @@ let authEpoch = 0;
 let coreReady: Promise<void> = Promise.resolve();
 
 // Serialize all auth and core transitions with a monotonic generation counter
-// so overlapping clicks or slow probes can never write stale state or start
-// the wrong provider.
+// so overlapping clicks or slow probes can never write stale state.
 function enqueueAuthTransition(
   fn: (epoch: number) => Promise<void>,
 ): Promise<void> {
@@ -490,36 +420,24 @@ function initAuthAndCore(): Promise<void> {
   return enqueueAuthTransition(async (epoch) => {
     try {
       if (TEST_MODE) {
-        const provider = config.provider ?? 'claude';
         if (epoch !== authEpoch) return;
-        auth = { status: 'signed-in', provider, plan: 'Test Mode' };
-        await startCore(provider);
+        auth = { status: 'signed-in', plan: 'Test Mode' };
+        await startCore();
         return;
       }
-      if (!config.provider) {
-        if (epoch !== authEpoch) return;
-        auth = { status: 'signed-out' };
-        broadcast();
-        return;
-      }
-      const provider = config.provider;
-      auth = { status: 'checking', provider };
+      auth = { status: 'checking' };
       broadcast();
-      const checked =
-        provider === 'claude'
-          ? await checkClaudeAuth({ claudeConfigDir: CLAUDE_DIR })
-          : await checkAntigravityAuth({ antigravityDir: AGY_DIR });
+      const checked = await checkClaudeAuth({ claudeConfigDir: CLAUDE_DIR });
       if (epoch !== authEpoch) return;
       auth = checked;
       if (checked.status === 'signed-in') {
-        await startCore(provider);
+        await startCore();
       } else {
         broadcast();
       }
     } catch (err) {
       if (epoch !== authEpoch) return;
       auth = {
-        provider: config.provider,
         status: 'error',
         error: err instanceof Error ? err.message : String(err),
       };
@@ -555,13 +473,6 @@ function isMode(value: unknown): value is Mode {
   );
 }
 
-function isProvider(value: unknown): value is Provider {
-  return (
-    typeof value === 'string' &&
-    (PROVIDERS as readonly string[]).includes(value)
-  );
-}
-
 function isEffort(value: unknown): value is EffortLevel {
   return (
     typeof value === 'string' &&
@@ -580,64 +491,23 @@ function isValidEffortInput(
   return value === null || value === undefined || isEffort(value);
 }
 
-ipcMain.handle('sign-in', async (event, provider: unknown) => {
-  if (!fromApp(event) || !isProvider(provider)) return;
+ipcMain.handle('sign-in', async (event) => {
+  if (!fromApp(event)) return;
   if (auth.status === 'signing-in') return;
   await enqueueAuthTransition(async (epoch) => {
     if (epoch !== authEpoch) return;
     await stopCore('Stopped: signing in.');
     if (epoch !== authEpoch) return;
-    auth = { provider, status: 'signing-in' };
+    auth = { status: 'signing-in' };
     broadcast();
     try {
-      const res =
-        provider === 'claude'
-          ? await signInClaude({ claudeConfigDir: CLAUDE_DIR })
-          : await signInAntigravity({ antigravityDir: AGY_DIR });
+      const res = await signInClaude({ claudeConfigDir: CLAUDE_DIR });
       if (epoch !== authEpoch) return;
       auth = res;
-      if (res.status === 'signed-in') {
-        updateConfig({ provider });
-        await startCore(provider);
-      }
+      if (res.status === 'signed-in') await startCore();
     } catch (err) {
       if (epoch !== authEpoch) return;
       auth = {
-        provider,
-        status: 'error',
-        error: err instanceof Error ? err.message : String(err),
-      };
-    } finally {
-      if (epoch === authEpoch) broadcast();
-    }
-  });
-});
-
-ipcMain.handle('switch-provider', async (event, provider: unknown) => {
-  if (!fromApp(event) || !isProvider(provider)) return;
-  if (auth.status === 'signing-in') return;
-  if (auth.provider === provider && auth.status === 'signed-in') return;
-  await enqueueAuthTransition(async (epoch) => {
-    if (epoch !== authEpoch) return;
-    await stopCore('Stopped: provider changed.');
-    if (epoch !== authEpoch) return;
-    auth = { provider, status: 'checking' };
-    broadcast();
-    try {
-      const checked =
-        provider === 'claude'
-          ? await checkClaudeAuth({ claudeConfigDir: CLAUDE_DIR })
-          : await checkAntigravityAuth({ antigravityDir: AGY_DIR });
-      if (epoch !== authEpoch) return;
-      auth = checked;
-      if (checked.status === 'signed-in') {
-        updateConfig({ provider });
-        await startCore(provider);
-      }
-    } catch (err) {
-      if (epoch !== authEpoch) return;
-      auth = {
-        provider,
         status: 'error',
         error: err instanceof Error ? err.message : String(err),
       };
@@ -649,7 +519,6 @@ ipcMain.handle('switch-provider', async (event, provider: unknown) => {
 
 ipcMain.handle('sign-out', async (event) => {
   if (!fromApp(event)) return;
-  const current = auth.provider ?? config.provider;
   // Immediately mark signed-out so any in-flight checking/signing-in probe
   // knows it has been superseded when authEpoch bumps.
   auth = { status: 'signed-out' };
@@ -659,16 +528,11 @@ ipcMain.handle('sign-out', async (event) => {
     await stopCore('Stopped: signed out.');
     if (epoch !== authEpoch) return;
     try {
-      if (current === 'claude') {
-        await signOutClaude({ claudeConfigDir: CLAUDE_DIR });
-      } else if (current === 'antigravity') {
-        await signOutAntigravity({ antigravityDir: AGY_DIR });
-      }
+      await signOutClaude({ claudeConfigDir: CLAUDE_DIR });
     } catch {
-      // Best-effort sign-out; clear local provider state either way.
+      // Best-effort sign-out; the app shows signed out either way.
     }
     if (epoch !== authEpoch) return;
-    updateConfig({ provider: undefined });
     auth = { status: 'signed-out' };
     broadcast();
   });
@@ -685,14 +549,13 @@ ipcMain.on('save-settings', (event, change: unknown) => {
   if (!fromApp(event)) return;
   const parsed = SettingsUpdateSchema.safeParse(change);
   if (!parsed.success) return;
-  const provider = activeProvider();
-  const patch = applyProviderModelUpdate(provider, parsed.data);
+  const patch = applyModelUpdate(parsed.data);
   if (!updateConfig(patch)) return;
   if (
     parsed.data.orchestratorModel !== undefined ||
     parsed.data.orchestratorEffort !== undefined
   ) {
-    const modelCfg = providerModelConfig(config, provider);
+    const modelCfg = modelConfig(config);
     const nextModel =
       parsed.data.orchestratorModel !== undefined
         ? modelCfg.orchestratorModel
@@ -714,7 +577,7 @@ ipcMain.on(
     const resolvedModel =
       typeof model === 'string' && model
         ? model
-        : providerModelConfig(config, activeProvider()).orchestratorModel;
+        : modelConfig(config).orchestratorModel;
     void orchestrator?.setModel(resolvedModel, effort);
   },
 );
@@ -1071,8 +934,6 @@ app.on('before-quit', (event) => {
   bridge.disconnect();
   orchestrator?.close();
   manager?.closeAll();
-  void mcpHttp?.close();
-  mcpHttp = undefined;
   if (quitting) return;
   quitting = true;
   if (!voice) return;

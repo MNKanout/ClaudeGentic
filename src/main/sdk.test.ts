@@ -193,14 +193,4 @@ describe('checkAccount', () => {
       await checkAccount({ accountInfo: () => new Promise(() => {}) }, 10),
     ).toContain('did not answer');
   });
-
-  it('uses Google/Antigravity wording when provider is antigravity', async () => {
-    const res = await checkAccount(
-      { accountInfo: async () => ({}) as never },
-      100,
-      'antigravity',
-    );
-    expect(res).toContain('Antigravity');
-    expect(res).not.toContain('claude auth login');
-  });
 });

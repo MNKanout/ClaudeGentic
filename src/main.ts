@@ -165,6 +165,24 @@ function refreshProjects(shouldBroadcast = false): string[] {
   return projectsList;
 }
 
+function buildContextSnapshot(): string {
+  const projects = refreshProjects(true);
+  const agents = manager?.list() ?? [];
+  const agentSummary =
+    agents.length === 0
+      ? 'none'
+      : agents
+          .map((a) => {
+            const waiting = a.approvals.length
+              ? `, waiting ${a.approvals.length} approval`
+              : '';
+            const taskPart = a.task ? `, "${a.task}"` : '';
+            return `${a.id} (${a.status}${waiting}${taskPart})`;
+          })
+          .join('; ');
+  return `[Context: Workspace ${workspace()}; projects: ${projects.join(', ') || 'none'}; active subagents: ${agentSummary}]`;
+}
+
 refreshProjects(false);
 
 function state(): AppState {
@@ -291,6 +309,7 @@ async function startCore(provider: Provider): Promise<void> {
       CLAUDE_DIR,
       'claude',
       modelCfg.orchestratorEffort,
+      buildContextSnapshot,
     );
   } else {
     const workerQueryFn = createAntigravityQueryFn({
@@ -332,6 +351,7 @@ async function startCore(provider: Provider): Promise<void> {
       undefined,
       'antigravity',
       modelCfg.orchestratorEffort,
+      buildContextSnapshot,
     );
   }
 
@@ -347,6 +367,11 @@ async function startCore(provider: Provider): Promise<void> {
       epoch: () => bridge.latestEpoch,
     },
     (text, tone) => addTranscript('system', text, undefined, tone),
+    undefined,
+    {
+      listProjects: () => refreshProjects(true),
+      hasTarget: () => Boolean(target),
+    },
   );
   manager.on('approval', (project, approval) =>
     commands?.announce(project, approval),

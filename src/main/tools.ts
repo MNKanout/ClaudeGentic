@@ -1,7 +1,19 @@
 // The orchestrator's tools. The handlers are plain functions (easy to test);
 // buildToolServer() wraps them as an in-process MCP server for the SDK.
 import { z } from 'zod';
-import type { AgentView, ProjectInfo } from '../shared/types';
+import {
+  EFFORT_LABEL,
+  fallbackModels,
+  findModelOption,
+  modelDisplayName,
+} from '../shared/models';
+import {
+  type AgentView,
+  EFFORT_LEVELS,
+  type EffortLevel,
+  type ModelOption,
+  type ProjectInfo,
+} from '../shared/types';
 import type { AgentManager } from './agentManager';
 import { MODE_LABEL } from './permissions';
 import { findProject, projectFolder } from './projects';
@@ -25,10 +37,12 @@ export type ToolHandlers = Omit<
 // removed project applies at once. Agents only ever work inside one of them.
 // onlyProjects: automated tests limit the orchestrator to these projects, so
 // a misheard project name can never start an agent in a real project.
+// models: the models Claude offers, for start_agent's model and effort.
 export function createToolHandlers(
   manager: AgentManager,
   projects: () => ProjectInfo[],
   onlyProjects?: string[],
+  models: () => ModelOption[] = fallbackModels,
 ) {
   function listProjects(): ProjectInfo[] {
     return projects().filter(
@@ -52,6 +66,34 @@ export function createToolHandlers(
       );
     }
     return { project: project.name, cwd: projectFolder(project) };
+  }
+
+  // The model the orchestrator asked for, by id or name ("opus", "Opus"),
+  // among the ones Claude offers. An unknown one is an error that lists them.
+  function resolveModel(name: string | undefined): string | undefined {
+    const wanted = name?.trim();
+    if (!wanted) return undefined;
+    const list = models();
+    const found =
+      list.find(
+        (m) =>
+          m.id.toLowerCase() === wanted.toLowerCase() ||
+          m.name.toLowerCase() === wanted.toLowerCase(),
+      ) ?? findModelOption(list, wanted);
+    if (!found)
+      throw new Error(
+        `No model "${wanted}". Models: ${list.map((m) => `${m.name} (${m.id})`).join(', ')}.`,
+      );
+    return found.id;
+  }
+
+  // What an agent runs on, as the reply says it: "Opus, high effort".
+  function runsOn(view: AgentView | undefined): string {
+    if (!view?.model) return "the user's default model";
+    const name = modelDisplayName(models(), view.model);
+    return view.effort
+      ? `${name}, ${EFFORT_LABEL[view.effort].toLowerCase()} effort`
+      : name;
   }
 
   return {
@@ -78,18 +120,35 @@ export function createToolHandlers(
       task: string;
       title?: string;
       new_agent?: boolean;
+      model?: string;
+      effort?: EffortLevel;
     }): Promise<string> {
       const { project, cwd } = await resolveProject(args.project);
+      const model = resolveModel(args.model);
       const { outcome, id } = manager.start(project, cwd, args.task, {
         newAgent: args.new_agent,
         title: args.title,
+        ...(model ? { model } : {}),
+        ...(args.effort ? { effort: args.effort } : {}),
       });
       if (outcome === 'sent') {
-        return `An agent was already running in ${project} (${id}); sent it the task as a follow-up.`;
+        const kept =
+          model || args.effort
+            ? ` It keeps running on ${runsOn(manager.get(id))}; for another model or effort, start a new agent (new_agent: true).`
+            : '';
+        return `An agent was already running in ${project} (${id}); sent it the task as a follow-up.${kept}`;
       }
-      return id !== project
-        ? `Started a new subagent ${id} in ${project} (${cwd}). It is working in the background, and can only reach files in that folder.`
-        : `Started an agent in ${project} (${cwd}). It is working in the background, and can only reach files in that folder.`;
+      const view = manager.get(id);
+      // A model with fixed effort, or without that level, runs without it.
+      const noEffort =
+        args.effort && view?.effort !== args.effort
+          ? ` ${EFFORT_LABEL[args.effort]} effort isn't available for that model, so it uses the model's own.`
+          : '';
+      const where =
+        id !== project
+          ? `Started a new subagent ${id} in ${project} (${cwd})`
+          : `Started an agent in ${project} (${cwd})`;
+      return `${where} on ${runsOn(view)}.${noEffort} It is working in the background, and can only reach files in that folder.`;
     },
 
     async sendToAgent(args: {
@@ -211,6 +270,18 @@ export function buildToolServer(sdk: Sdk, handlers: ToolHandlers) {
             .optional()
             .describe(
               'Set true to start an additional parallel subagent in the same project',
+            ),
+          model: z
+            .string()
+            .optional()
+            .describe(
+              "Only when the user asks for a model: its name, such as opus, sonnet or haiku. Omit to use the user's default agent model.",
+            ),
+          effort: z
+            .enum(EFFORT_LEVELS)
+            .optional()
+            .describe(
+              'Only when the user asks for a thinking effort: low, medium, high, xhigh (extra high) or max. Omit to use the default. Not every model has every level.',
             ),
         },
         (args) => run(() => handlers.startAgent(args)),

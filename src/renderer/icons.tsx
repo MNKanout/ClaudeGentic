@@ -182,3 +182,21 @@ export function SparkleIcon(props: IconProps & { size?: number }) {
     </Icon>
   );
 }
+
+export function HomeIcon(props: IconProps & { size?: number }) {
+  return (
+    <Icon {...props}>
+      <path d="M3 11l9-7 9 7" />
+      <path d="M5 10v10h14V10" />
+      <path d="M10 20v-6h4v6" />
+    </Icon>
+  );
+}
+
+export function ChevronRightIcon(props: IconProps & { size?: number }) {
+  return (
+    <Icon {...props}>
+      <path d="M9 6l6 6-6 6" />
+    </Icon>
+  );
+}

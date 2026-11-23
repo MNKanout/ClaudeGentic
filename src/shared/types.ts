@@ -97,10 +97,18 @@ export type VoiceState = {
   port?: number;
 };
 
+// A project the user added: a folder anywhere, which its agents are locked
+// inside. name is the folder's name (with its parent's when two clash).
+export type ProjectInfo = { name: string; path: string; missing?: boolean };
+
+// Who the chat box talks to: nothing (Home, the orchestrator), a project
+// (its latest running agent, or a new one), or one agent.
+export type ChatTarget = { project: string } | { agent: string };
+
 export type AppState = {
   auth: AuthState;
-  // Project folder names inside the configured workspace.
-  projects: string[];
+  // The projects the user added, in the order they were added.
+  projects: ProjectInfo[];
   agents: AgentView[];
   transcript: TranscriptEntry[];
   orchestratorBusy: boolean;
@@ -118,8 +126,8 @@ export type AppState = {
   orchestratorEffort?: EffortLevel;
   // What the Settings panel shows and changes.
   settings: Settings;
-  // The agent the user is talking to (its card was clicked), if any.
-  target?: string;
+  // The project or agent the chat box talks to; none: Home (the orchestrator).
+  target?: ChatTarget;
   // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
   configError?: string;
 };
@@ -133,9 +141,6 @@ export const MAX_AGENTS_LIMIT = 12;
 export type Settings = {
   // How many agents may run at once.
   maxAgents: number;
-  // The folder agents work in (the whole folder, or a project folder inside
-  // it), and the only one they can read or change.
-  workspace: string;
   orchestratorModel?: string;
   orchestratorEffort?: EffortLevel;
   agentModel?: string;
@@ -164,7 +169,7 @@ export type RendererApi = {
   // off stops it and releases the microphone.
   setVoice(on: boolean): void;
   // The Settings panel saves maxAgents and the model/effort
-  // defaults; the workspace is picked in the Mac's folder dialog (pickWorkspace).
+  // defaults. Projects are added with addProject.
   saveSettings(change: SettingsChange): void;
   // Live-switch the orchestrator's model and/or effort from the chat bar.
   setOrchestratorModel(
@@ -177,9 +182,11 @@ export type RendererApi = {
     model: string | undefined,
     effort?: EffortLevel | null,
   ): void;
-  // Opens the folder dialog. Resolves to why the folder was refused, if it
-  // was.
-  pickWorkspace(): Promise<string | undefined>;
+  // Opens the folder dialog to add a project. Resolves to why the folder was
+  // refused, if it was.
+  addProject(): Promise<string | undefined>;
+  // Stops the project's agents and removes it from the list.
+  removeProject(name: string): void;
   // mode undefined: back to the project's or global mode. Bypass needs
   // confirmed (the user confirmed it on the card).
   setAgentMode(
@@ -188,15 +195,9 @@ export type RendererApi = {
     confirmed?: boolean,
   ): void;
   answerApproval(project: string, id: string, allow: boolean): void;
-  // Talk to this agent instead of the orchestrator; undefined to stop.
-  setTarget(agentId: string | undefined): void;
-  // Start a new parallel task subagent inside a project folder.
-  startTask(
-    project: string,
-    task: string,
-    model?: string,
-    effort?: EffortLevel | null,
-  ): void;
+  // Talk to this project or agent instead of the orchestrator; undefined:
+  // back to Home.
+  setTarget(target: ChatTarget | undefined): void;
   // Stop/retire an individual running subagent by its id.
   stopAgent(agentId: string): void;
   // Start a stopped agent again (same id, its first task).

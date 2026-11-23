@@ -16,6 +16,7 @@
 //                               the reply (default 9; 0 = don't talk over it)
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { analyse } from './barge-in-analysis.mjs';
 import {
@@ -51,7 +52,15 @@ const parts = [4, TASK, 45, QUESTION];
 if (BARGE_AFTER > 0) parts.push(BARGE_AFTER, BARGE, 12, STORY, 2, 'Stop.');
 parts.push(25);
 const wav = makeWav(work, parts);
-const stopApp = startApp(work, wav.file);
+// The one project the app knows: the sandbox folder.
+const config = path.join(work, 'config.json');
+writeFileSync(
+  config,
+  JSON.stringify({
+    projects: [{ path: path.join(os.homedir(), 'dev', 'vo-sandbox') }],
+  }),
+);
+const stopApp = startApp(work, wav.file, { VO_TEST_CONFIG: config });
 
 const checks = {};
 let report = {};

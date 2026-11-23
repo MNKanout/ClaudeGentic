@@ -98,12 +98,31 @@ const REMOVED_KEYS = [
   'antigravityAgentEffort',
 ];
 
+// Projects used to be the subfolders of a workspace folder, with modes kept
+// by folder name. Now the user adds each project; a file from before keeps
+// the projects it gave a mode to (when their folder still exists), and the
+// workspace goes.
+function workspaceProjects(projects: unknown, workspace: unknown): unknown {
+  if (!projects || typeof projects !== 'object' || Array.isArray(projects))
+    return projects;
+  const root = expandHome(typeof workspace === 'string' ? workspace : '~/dev');
+  return Object.entries(projects as Record<string, unknown>)
+    .map(([name, value]) => ({
+      path: path.join(root, name),
+      ...(value && typeof value === 'object' ? value : {}),
+    }))
+    .filter((p) => existsSync(p.path));
+}
+
 function upgrade(raw: unknown): unknown {
   const renamed = renameProjectsRoot(raw);
   if (!renamed || typeof renamed !== 'object' || Array.isArray(renamed))
     return renamed;
   const rest = { ...(renamed as Record<string, unknown>) };
   for (const key of REMOVED_KEYS) delete rest[key];
+  if ('projects' in rest)
+    rest.projects = workspaceProjects(rest.projects, rest.workspace);
+  delete rest.workspace;
   return rest;
 }
 
@@ -123,17 +142,19 @@ export const ConfigSchema = z.preprocess(
             'must be "manual", "acceptEdits" or "auto" (Bypass can only be set for one project)',
         })
         .default('manual'),
-      // Agents run here (or in a project folder inside it) and can't read or
-      // write anything else in the home folder.
-      workspace: z.string().trim().min(1).default('~/dev'),
       maxAgents: MaxAgents.default(4),
-      // Per-project permission modes, by folder name.
+      // The projects the user added: folders anywhere (never the home folder
+      // itself), each locked for its agents, with an optional own mode.
       projects: z
-        .record(
-          z.string().min(1),
-          z.object({ permissionMode: z.enum(MODES) }).strict(),
+        .array(
+          z
+            .object({
+              path: z.string().trim().min(1),
+              permissionMode: z.enum(MODES).optional(),
+            })
+            .strict(),
         )
-        .default({}),
+        .default([]),
       kokoroVoice: z
         .enum(KOKORO_VOICES, {
           error: 'must be an English Kokoro voice such as "af_heart"',

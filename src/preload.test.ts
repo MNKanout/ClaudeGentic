@@ -97,13 +97,17 @@ describe('preload RendererApi', () => {
       agentModel: null,
     });
 
-    api.startTask('billing', 'fix tests', undefined, 'low');
+    api.setTarget({ project: 'billing' });
+    expect(electronMock.send).toHaveBeenLastCalledWith('set-target', {
+      project: 'billing',
+    });
+    api.setTarget(undefined);
+    expect(electronMock.send).toHaveBeenLastCalledWith('set-target', null);
+
+    api.removeProject('billing');
     expect(electronMock.send).toHaveBeenLastCalledWith(
-      'start-task',
+      'remove-project',
       'billing',
-      'fix tests',
-      null,
-      'low',
     );
 
     api.stopAgent('billing#2');

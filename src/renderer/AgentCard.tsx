@@ -95,7 +95,7 @@ export function AgentCard({
 
   // A click on the card talks to this agent; another click stops.
   const toggleTarget = () =>
-    window.api.setTarget(targeted ? undefined : agent.id);
+    window.api.setTarget(targeted ? undefined : { agent: agent.id });
   const onCardClick = (event: React.MouseEvent) => {
     if (stopped) return;
     if ((event.target as Element).closest(CONTROLS)) return;

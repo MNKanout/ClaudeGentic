@@ -7,12 +7,13 @@ import {
   session,
   systemPreferences,
 } from 'electron';
-import { readdirSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 import {
   type AppState,
   type AuthState,
+  type ChatTarget,
   EFFORT_LEVELS,
   type EffortLevel,
   MODES,
@@ -36,13 +37,18 @@ import {
   claudeDataDir,
   linkUserClaudeMd,
   configPath,
-  expandHome,
   loadConfig,
   modelConfig,
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
-import { LINES, checkWorkspace } from './main/permissions';
+import {
+  checkProjectFolder,
+  projectList,
+  sendToTarget,
+  userClaudeMd,
+} from './main/projects';
+import { LINES } from './main/permissions';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, createToolHandlers } from './main/tools';
@@ -91,8 +97,8 @@ const RUN_CLAUDE_DIR = TEST_MODE ? undefined : CLAUDE_DIR;
 const loaded = loadConfig(CONFIG_FILE);
 let config: Config = loaded.config;
 let configError = loaded.error;
-// The folder agents work in, and the only one they can reach.
-const workspace = () => expandHome(config.workspace);
+// The projects the user added; agents only ever work inside one of them.
+const projects = () => projectList(config.projects);
 const MAX_TRANSCRIPT = 200;
 
 let mainWindow: BrowserWindow | undefined;
@@ -119,41 +125,16 @@ if (TEST_ECHO)
     bridge.say(text, epoch),
   );
 const transcript: TranscriptEntry[] = [];
-// The agent the user clicked: what they say or type goes to it instead of
-// the orchestrator, until they clear it.
-let target: string | undefined;
+// The project or agent the user picked: what they say or type goes to it
+// instead of the orchestrator (Home), until they go back to Home.
+let target: ChatTarget | undefined;
 // The orchestrator's tools, also used for Start again on a stopped card.
 let toolHandlers: ReturnType<typeof createToolHandlers> | undefined;
 let availableModels: ModelOption[] = [];
-let projectsList: string[] = [];
-
-function readWorkspaceProjects(): string[] {
-  const dir = workspace();
-  if (checkWorkspace(dir, undefined, APP_DIR)) return [];
-  try {
-    const entries = readdirSync(dir, { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-      .map((entry) => entry.name)
-      .filter((name) => !TEST_MODE || name === 'vo-sandbox')
-      .sort();
-  } catch {
-    return [];
-  }
-}
-
-function refreshProjects(shouldBroadcast = false): string[] {
-  const next = readWorkspaceProjects();
-  const changed =
-    next.length !== projectsList.length ||
-    next.some((name, i) => name !== projectsList[i]);
-  projectsList = next;
-  if (changed && shouldBroadcast) broadcast();
-  return projectsList;
-}
-
 function buildContextSnapshot(): string {
-  const projects = refreshProjects(true);
+  const names = projects()
+    .filter((p) => !p.missing)
+    .map((p) => p.name);
   const agents = manager?.list() ?? [];
   const agentSummary =
     agents.length === 0
@@ -167,16 +148,14 @@ function buildContextSnapshot(): string {
             return `${a.id} (${a.status}${waiting}${taskPart})`;
           })
           .join('; ');
-  return `[Context: Workspace ${workspace()}; projects: ${projects.join(', ') || 'none'}; active subagents: ${agentSummary}]`;
+  return `[Context: projects: ${names.join(', ') || 'none (the user adds them in the sidebar)'}; active subagents: ${agentSummary}]`;
 }
-
-refreshProjects(false);
 
 function state(): AppState {
   const modelCfg = modelConfig(config);
   return {
     auth,
-    projects: projectsList,
+    projects: projects(),
     agents: manager?.list() ?? [],
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
@@ -193,7 +172,6 @@ function state(): AppState {
       : modelCfg.orchestratorEffort,
     settings: {
       maxAgents: config.maxAgents,
-      workspace: workspace(),
       orchestratorModel: modelCfg.orchestratorModel,
       ...(modelCfg.orchestratorEffort
         ? { orchestratorEffort: modelCfg.orchestratorEffort }
@@ -245,12 +223,11 @@ async function stopCore(reason = 'Stopped.'): Promise<void> {
 // Build the agent manager and orchestrator once the user is signed in.
 async function startCore(): Promise<void> {
   await stopCore('Stopped: restarting.');
-  refreshProjects(false);
   const projectModes = Object.fromEntries(
-    Object.entries(config.projects).map(([name, p]) => [
-      name,
-      p.permissionMode,
-    ]),
+    projects().flatMap((p, i) => {
+      const mode = config.projects[i]?.permissionMode;
+      return mode ? [[p.name, mode]] : [];
+    }),
   );
 
   const modelCfg = modelConfig(config);
@@ -286,7 +263,7 @@ async function startCore(): Promise<void> {
   });
   const handlers = (toolHandlers = createToolHandlers(
     manager,
-    workspace,
+    projects,
     TEST_MODE ? ['vo-sandbox'] : undefined,
   ));
   orchestrator = new Orchestrator(
@@ -297,6 +274,9 @@ async function startCore(): Promise<void> {
     RUN_CLAUDE_DIR,
     modelCfg.orchestratorEffort,
     buildContextSnapshot,
+    // At Home the orchestrator follows the user's global CLAUDE.md, like
+    // Claude Code; tests keep it out.
+    TEST_MODE ? undefined : userClaudeMd,
   );
 
   manager.on('change', broadcast);
@@ -313,7 +293,10 @@ async function startCore(): Promise<void> {
     (text, tone) => addTranscript('system', text, undefined, tone),
     undefined,
     {
-      listProjects: () => refreshProjects(true),
+      listProjects: () =>
+        projects()
+          .filter((p) => !p.missing)
+          .map((p) => p.name),
       hasTarget: () => Boolean(target),
     },
   );
@@ -365,12 +348,9 @@ async function startCore(): Promise<void> {
       addTranscript,
       commands,
       {
-        current: () => target,
-        send: (project, text) => {
-          if (!agents.isRunning(project)) return false;
-          agents.send(project, text, true);
-          return true;
-        },
+        current: () =>
+          target && ('agent' in target ? target.agent : target.project),
+        send: (_name, text) => sendToTarget(agents, projects(), target, text),
       },
     );
     orchestrator.start();
@@ -604,37 +584,47 @@ ipcMain.on(
   },
 );
 
-function realFolder(dir: string): string | undefined {
-  try {
-    return realpathSync(dir);
-  } catch {
-    return undefined;
-  }
-}
-
-// "Change folder…" in Settings: the user picks the workspace in the Mac's own
-// folder dialog (the window never sends a path). Running agents are stopped:
-// their folders may be outside the new one. Returns why a folder was refused.
-ipcMain.handle('pick-workspace', async (event) => {
+// "Add project" in the sidebar: the user picks a folder in the Mac's own
+// dialog (the window never sends a path). Returns why a folder was refused.
+ipcMain.handle('add-project', async (event) => {
   if (!fromApp(event) || !mainWindow) return undefined;
   const picked = await dialog.showOpenDialog(mainWindow, {
-    title: 'Choose the folder agents can work in',
-    defaultPath: workspace(),
+    title: 'Add a project folder',
     properties: ['openDirectory', 'createDirectory'],
   });
   const chosen = picked.filePaths[0];
   if (picked.canceled || !chosen) return undefined;
-  const problem = checkWorkspace(chosen, undefined, path.dirname(CONFIG_FILE));
+  const problem = checkProjectFolder(
+    chosen,
+    config.projects,
+    undefined,
+    APP_DIR,
+  );
   if (problem) return problem;
-  const real = realpathSync(chosen);
-  if (real === realFolder(workspace())) return undefined;
-  if (updateConfig({ workspace: real })) {
-    refreshProjects(false);
-    manager?.stopAll('Stopped: the workspace folder changed.');
-    target = undefined;
-    broadcast();
-  }
+  updateConfig({
+    projects: [...config.projects, { path: realpathSync(chosen) }],
+  });
   return undefined;
+});
+
+// Remove a project from the list: its running agents stop first (their
+// folder is no longer one the user offered).
+ipcMain.on('remove-project', (event, name: unknown) => {
+  if (!fromApp(event) || typeof name !== 'string') return;
+  const list = projects();
+  const index = list.findIndex((p) => p.name === name);
+  if (index < 0) return;
+  for (const agent of manager?.list() ?? [])
+    if (agent.project === name)
+      manager?.stopAgent(agent.id, 'Stopped: the project was removed.');
+  if (
+    target &&
+    ('project' in target
+      ? target.project === name
+      : manager?.get(target.agent)?.project === name)
+  )
+    target = undefined;
+  updateConfig({ projects: config.projects.filter((_, i) => i !== index) });
 });
 
 // A card's mode control: a mode, or null for the project's or global mode.
@@ -672,99 +662,30 @@ ipcMain.on(
   },
 );
 
-// A click on a card talks to that agent; null (or a click on the targeted
-// card) goes back to the orchestrator. Only the window sets it, never voice.
-ipcMain.on('set-target', (event, agentId: unknown) => {
+// The sidebar or a card picks who the chat box talks to: a project, an
+// agent, or null for Home (the orchestrator). Only the window sets it, never
+// voice.
+ipcMain.on('set-target', (event, next: unknown) => {
   if (!fromApp(event)) return;
-  if (agentId === null) target = undefined;
-  else if (typeof agentId === 'string') {
-    // A stopped agent is read-only, like an archived session: nothing can
-    // be sent to it.
-    if (!manager?.isRunning(agentId)) return;
-    target = agentId;
+  if (next === null) target = undefined;
+  else if (next && typeof next === 'object') {
+    const pick = next as Record<string, unknown>;
+    if (typeof pick.agent === 'string') {
+      // A stopped agent is read-only, like an archived session: nothing can
+      // be sent to it.
+      if (!manager?.isRunning(pick.agent)) return;
+      target = { agent: pick.agent };
+    } else if (typeof pick.project === 'string') {
+      const project = projects().find((p) => p.name === pick.project);
+      if (!project || project.missing) return;
+      target = { project: project.name };
+    } else return;
   } else return;
   broadcast();
 });
 
-// Start a new parallel task subagent inside a project folder from the UI.
-ipcMain.on(
-  'start-task',
-  async (
-    event,
-    project: unknown,
-    task: unknown,
-    model: unknown,
-    effort: unknown,
-  ) => {
-    if (!fromApp(event)) return;
-    if (typeof project !== 'string' || typeof task !== 'string') return;
-    const trimmedTask = task.trim();
-    if (!trimmedTask) return;
-    if (!isValidModelInput(model) || !isValidEffortInput(effort)) return;
-    await coreReady;
-    if (!manager) return;
-    try {
-      const root = workspace();
-      const problem = checkWorkspace(root, undefined, APP_DIR);
-      if (problem) {
-        addTranscript('system', problem, undefined, 'error');
-        return;
-      }
-      const projects = refreshProjects(true);
-      const wanted = project.trim().toLowerCase();
-      const folder = realpathSync(root);
-      let resolvedProject: string;
-      let cwd: string;
-      if (!TEST_MODE && wanted === '.') {
-        const base = path.basename(root);
-        resolvedProject = projects.some(
-          (p) => p.toLowerCase() === base.toLowerCase(),
-        )
-          ? `${base} (whole workspace)`
-          : base;
-        cwd = folder;
-      } else {
-        const match = projects.find((p) => p.toLowerCase() === wanted);
-        if (!match) {
-          addTranscript(
-            'system',
-            `No project named "${project}".`,
-            undefined,
-            'error',
-          );
-          return;
-        }
-        const candidate = realpathSync(path.join(folder, match));
-        if (path.dirname(candidate) !== folder) {
-          addTranscript(
-            'system',
-            `"${project}" is outside ${root}.`,
-            undefined,
-            'error',
-          );
-          return;
-        }
-        resolvedProject = match;
-        cwd = candidate;
-      }
-      manager.start(resolvedProject, cwd, trimmedTask, {
-        newAgent: true,
-        model: typeof model === 'string' && model ? model : undefined,
-        effort: isEffort(effort) ? effort : undefined,
-      });
-    } catch (err) {
-      addTranscript(
-        'system',
-        err instanceof Error ? err.message : String(err),
-        undefined,
-        'error',
-      );
-    }
-  },
-);
-
 // Start again on a stopped card: the same agent id and first task, in its
-// project folder as it resolves in the current workspace.
+// project's folder (the project must still be in the list).
 ipcMain.on('restart-agent', async (event, agentId: unknown) => {
   if (!fromApp(event) || typeof agentId !== 'string') return;
   await coreReady;
@@ -783,7 +704,12 @@ ipcMain.on('restart-agent', async (event, agentId: unknown) => {
 // Stop/retire an individual running subagent by its id.
 ipcMain.on('stop-agent', (event, agentId: unknown) => {
   if (!fromApp(event) || typeof agentId !== 'string') return;
-  if (manager?.stopAgent(agentId) && target === agentId) {
+  if (
+    manager?.stopAgent(agentId) &&
+    target &&
+    'agent' in target &&
+    target.agent === agentId
+  ) {
     target = undefined;
     broadcast();
   }

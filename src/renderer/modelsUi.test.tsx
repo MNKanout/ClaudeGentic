@@ -5,7 +5,7 @@ import type { AgentView, ModelOption } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { Login } from './Login';
 import { Settings } from './Settings';
-import { Sidebar, allProjectNames } from './Sidebar';
+import { Sidebar } from './Sidebar';
 import { Transcript } from './Transcript';
 
 // The Claude models plus one with a fixed thinking budget (no effort).
@@ -153,17 +153,27 @@ describe('renderer UI components', () => {
     expect(emptyLogs).toContain('No activity logged yet.');
   });
 
-  it('Sidebar renders All Projects, project rows, active counts, approval badges, and footer', () => {
+  it('Sidebar shows Home, the added projects folded open with their agents, and Add project', () => {
     const html = renderToStaticMarkup(
       <Sidebar
         auth={{ status: 'signed-in', plan: 'Max' }}
-        projects={['billing', 'frontend']}
+        projects={[
+          { name: 'billing', path: '/Users/me/dev/billing' },
+          { name: 'frontend', path: '/Users/me/work/frontend' },
+          { name: 'old', path: '/Volumes/gone/old', missing: true },
+        ]}
         agents={[
-          baseAgent({ id: 'billing', project: 'billing', status: 'working' }),
+          baseAgent({
+            id: 'billing',
+            project: 'billing',
+            status: 'working',
+            task: 'Fix checkout',
+          }),
           baseAgent({
             id: 'billing#2',
             project: 'billing',
             status: 'starting',
+            task: 'Audit PDFs',
             approvals: [
               {
                 id: 'a1',
@@ -175,31 +185,56 @@ describe('renderer UI components', () => {
             ],
           }),
           baseAgent({
-            id: 'workspace-root',
-            project: 'dev (whole workspace)',
-            status: 'idle',
+            id: 'billing#3',
+            project: 'billing',
+            status: 'stopped',
+            task: 'Old task',
           }),
         ]}
-        selectedProject="billing"
-        onSelectProject={() => {}}
-        workspace="/Users/me/dev"
+        target={{ agent: 'billing#2' }}
+        onTarget={() => {}}
         showSettings={false}
         onToggleSettings={() => {}}
       />,
     );
 
-    expect(html).toContain('Voice Orchestrator');
-    expect(html).toContain('Claude');
-    expect(html).toContain('Max');
-    expect(html).toContain('data-testid="nav-all-projects"');
+    expect(html).toContain('data-testid="nav-home"');
+    expect(html).toContain('data-testid="add-project"');
     expect(html).toContain('data-testid="nav-project-billing"');
     expect(html).toContain('data-testid="nav-project-frontend"');
-    expect(html).toContain('data-testid="nav-project-dev (whole workspace)"');
-    expect(html).toContain('aria-current="page"');
+    expect(html).toContain('data-testid="fold-billing"');
+    expect(html).toContain('aria-expanded="true"');
+    // Agents fold open under their project; the picked one is current.
+    expect(html).toContain('data-testid="nav-agent-billing#2"');
+    expect(html).toContain('Audit PDFs');
+    expect(html).toMatch(
+      /aria-current="page"[^>]*data-testid="nav-agent-billing#2"/,
+    );
+    // A stopped agent is shown but can't be picked.
+    expect(html).toMatch(/disabled=""[^>]*data-testid="nav-agent-billing#3"/);
+    // A missing folder can't be picked.
+    expect(html).toMatch(/disabled=""[^>]*data-testid="target-project-old"/);
     expect(html).toContain('Pending approval');
     expect(html).toContain('2 active');
-    expect(html).toContain('/Users/me/dev');
+    expect(html).toContain('data-testid="remove-project-frontend"');
+    expect(html).toContain('No agents yet');
+    expect(html).not.toContain('Workspace');
     expect(html).toContain('data-testid="settings-toggle"');
+  });
+
+  it('Sidebar at Home with no projects invites adding one', () => {
+    const html = renderToStaticMarkup(
+      <Sidebar
+        auth={{ status: 'signed-in' }}
+        projects={[]}
+        agents={[]}
+        onTarget={() => {}}
+        showSettings={false}
+        onToggleSettings={() => {}}
+      />,
+    );
+    expect(html).toMatch(/aria-current="page"[^>]*data-testid="nav-home"/);
+    expect(html).toContain('data-testid="add-first-project"');
   });
 
   it('Transcript switches chat model/effort bar between Orchestrator and targeted Agent and shows target pill', () => {
@@ -260,7 +295,6 @@ describe('renderer UI components', () => {
         auth={{ status: 'signed-in', plan: 'Max' }}
         settings={{
           maxAgents: 4,
-          workspace: '/dev',
           orchestratorModel: 'haiku',
           agentModel: 'claude-custom-1',
         }}
@@ -281,7 +315,6 @@ describe('renderer UI components', () => {
         auth={{ status: 'signed-in', plan: 'Max' }}
         settings={{
           maxAgents: 4,
-          workspace: '/dev',
           orchestratorModel: 'opus',
           orchestratorEffort: 'xhigh',
           agentModel: 'sonnet',
@@ -385,19 +418,5 @@ describe('renderer UI components', () => {
       /<input[^>]*disabled=""[^>]*data-testid="composer-input"/,
     );
     expect(html).toContain('billing#2 has stopped.');
-  });
-
-  it('Sidebar allProjectNames combines workspace folders with agent projects and omits missing projects after workspace change', () => {
-    expect(
-      allProjectNames(
-        ['api', 'web'],
-        [
-          baseAgent({ id: 'api', project: 'api' }),
-          baseAgent({ id: 'legacy', project: 'legacy' }),
-        ],
-      ),
-    ).toEqual(['api', 'web', 'legacy']);
-
-    expect(allProjectNames(['api', 'web'], [])).toEqual(['api', 'web']);
   });
 });

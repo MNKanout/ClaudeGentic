@@ -52,9 +52,8 @@ describe('loadConfig', () => {
     expect(DEFAULT_CONFIG).toEqual({
       orchestratorModel: 'haiku',
       defaultPermissionMode: 'manual',
-      workspace: '~/dev',
       maxAgents: 4,
-      projects: {},
+      projects: [],
       kokoroVoice: 'af_heart',
       whisperModel: 'mlx-community/whisper-large-v3-turbo',
     });
@@ -63,13 +62,13 @@ describe('loadConfig', () => {
   it('reads a valid file and fills in missing fields', () => {
     const file = write({
       orchestratorModel: 'sonnet',
-      projects: { billing: { permissionMode: 'bypass' } },
+      projects: [{ path: '/Users/me/dev/billing', permissionMode: 'bypass' }],
     });
     expect(loadConfig(file)).toEqual({
       config: {
         ...DEFAULT_CONFIG,
         orchestratorModel: 'sonnet',
-        projects: { billing: { permissionMode: 'bypass' } },
+        projects: [{ path: '/Users/me/dev/billing', permissionMode: 'bypass' }],
       },
     });
   });
@@ -83,8 +82,8 @@ describe('loadConfig', () => {
     ],
     [
       'an unknown mode',
-      { projects: { a: { permissionMode: 'yolo' } } },
-      'projects.a.permissionMode',
+      { projects: [{ path: '/a', permissionMode: 'yolo' }] },
+      'projects.0.permissionMode',
     ],
     ['an unknown voice', { kokoroVoice: 'zz_nobody' }, 'kokoroVoice'],
     [
@@ -148,24 +147,24 @@ describe('loadConfig, review', () => {
   it('uses none of a file with one bad field (a configured Bypass included)', () => {
     const { config, error } = loadConfig(
       write({
-        projects: { billing: { permissionMode: 'bypass' } },
+        projects: [{ path: '/Users/me/dev/billing', permissionMode: 'bypass' }],
         kokoroVoice: 'nobody',
       }),
     );
     expect(error).toContain('kokoroVoice');
-    expect(config.projects).toEqual({});
+    expect(config.projects).toEqual([]);
   });
 
   it.each([
     ['null', 'null'],
     ['a string', '"manual"'],
-    ['a project without a mode', { projects: { billing: {} } }],
+    ['a project without a folder', { projects: [{}] }],
     [
       'a project with extra fields',
-      { projects: { billing: { permissionMode: 'auto', note: 1 } } },
+      { projects: [{ path: '/a', permissionMode: 'auto', note: 1 }] },
     ],
-    ['an empty project name', { projects: { '': { permissionMode: 'auto' } } }],
-    ['an empty projects root', { projectsRoot: '' }],
+    ['an empty project folder', { projects: [{ path: ' ' }] }],
+    ['a project that is not an object', { projects: ['/a'] }],
   ])('falls back to the defaults on %s', (_name, value) => {
     const { config, error } = loadConfig(write(value));
     expect(config).toEqual(DEFAULT_CONFIG);
@@ -178,16 +177,6 @@ describe('loadConfig, review', () => {
     const { config, error } = loadConfig(path.join(dir, 'config.json'));
     expect(config).toEqual(DEFAULT_CONFIG);
     expect(error).toContain('could not be read');
-  });
-
-  it('a "__proto__" project entry gives no mode to every other project', () => {
-    const file = write(
-      '{"projects": {"__proto__": {"permissionMode": "bypass"}}}',
-    );
-    const { config } = loadConfig(file);
-    expect(Object.entries(config.projects)).toEqual([]);
-    expect(Object.getPrototypeOf(config.projects)).toBe(Object.prototype);
-    expect(({} as Record<string, unknown>).permissionMode).toBeUndefined();
   });
 
   // The list matches the English voices in the cached voices-v1.0.bin
@@ -229,7 +218,7 @@ describe('SettingsUpdateSchema (what the Settings panel may change)', () => {
     [{ maxAgents: 13 }],
     [{ maxAgents: 'lots' }],
     // Anything else in the file is out of its reach.
-    [{ projects: { billing: { permissionMode: 'bypass' } } }],
+    [{ projects: [{ path: '/', permissionMode: 'bypass' }] }],
     [{ defaultPermissionMode: 'bypass' }],
   ])('refuses %j', (change) => {
     expect(SettingsUpdateSchema.safeParse(change).success).toBe(false);
@@ -253,23 +242,47 @@ describe('saveConfig', () => {
   });
 });
 
-describe('workspace', () => {
-  it('reads an older file that still calls it projectsRoot', () => {
-    const file = write({ projectsRoot: '~/code' });
+describe('files from the version with a workspace folder', () => {
+  it('keep the projects they gave a mode to, as folders, and drop the workspace', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'vo-old-workspace-'));
+    mkdirSync(path.join(root, 'billing'));
+    const file = write({
+      workspace: root,
+      projects: {
+        billing: { permissionMode: 'acceptEdits' },
+        gone: { permissionMode: 'auto' },
+      },
+    });
     expect(loadConfig(file)).toEqual({
-      config: { ...DEFAULT_CONFIG, workspace: '~/code' },
+      config: {
+        ...DEFAULT_CONFIG,
+        projects: [
+          { path: path.join(root, 'billing'), permissionMode: 'acceptEdits' },
+        ],
+      },
     });
   });
 
-  it('refuses a file that sets both names', () => {
+  it('still read the older projectsRoot name', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'vo-old-root-'));
+    mkdirSync(path.join(root, 'api'));
+    const file = write({
+      projectsRoot: root,
+      projects: { api: { permissionMode: 'auto' } },
+    });
+    expect(loadConfig(file).config.projects).toEqual([
+      { path: path.join(root, 'api'), permissionMode: 'auto' },
+    ]);
+  });
+
+  it('refuse a file that sets both old names', () => {
     const file = write({ projectsRoot: '~/code', workspace: '~/dev' });
     expect(loadConfig(file).error).toContain('projectsRoot');
   });
 
-  it('is not something the Settings panel can send', () => {
-    expect(SettingsUpdateSchema.safeParse({ workspace: '/' }).success).toBe(
-      false,
-    );
+  it('projects are not something the Settings panel can send', () => {
+    for (const change of [{ workspace: '/' }, { projects: [{ path: '/' }] }])
+      expect(SettingsUpdateSchema.safeParse(change).success).toBe(false);
   });
 });
 
@@ -369,7 +382,7 @@ describe('model and effort config fields', () => {
     });
     const loaded = loadConfig(legacy);
     expect(loaded.error).toBeUndefined();
-    expect(loaded.config.workspace).toBe('~/code');
+    expect(loaded.config.projects).toEqual([]);
     expect(loaded.config.orchestratorEffort).toBeUndefined();
     expect(loaded.config.agentModel).toBeUndefined();
     expect(loaded.config.agentEffort).toBeUndefined();

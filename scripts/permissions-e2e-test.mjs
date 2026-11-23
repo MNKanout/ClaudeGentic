@@ -121,7 +121,8 @@ for (const file of FILES) rmSync(file, { force: true });
 // --- 2-4. The main run ---------------------------------------------------------
 const work = workDir('permissions-e2e');
 const config = path.join(work, 'config.json');
-writeFileSync(config, JSON.stringify({ projects: {} }));
+// The one project the app knows: the sandbox folder.
+writeFileSync(config, JSON.stringify({ projects: [{ path: SANDBOX }] }));
 const wav = makeWav(work, [
   4,
   'Set everything to auto.',

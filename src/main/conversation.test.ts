@@ -605,8 +605,8 @@ describe('Conversation, Phase 5: a targeted agent', () => {
       current() {
         return this.project;
       },
-      send: (project: string, text: string) => {
-        if (!running) return false;
+      send: (project: string, text: string): true | string => {
+        if (!running) return LINES.notRunning(project);
         sent.push([project, text]);
         return true;
       },
@@ -718,7 +718,8 @@ describe('Conversation, Phase 5 test engineer: typing to a targeted agent', () =
       },
       {
         current: () => 'billing',
-        send: (_p, text) => (running ? (sent.push(text), true) : false),
+        send: (p, text) =>
+          running ? (sent.push(text), true) : LINES.notRunning(p),
       },
     );
     return { conversation, orchestrator, bridge, sent, other, transcript };

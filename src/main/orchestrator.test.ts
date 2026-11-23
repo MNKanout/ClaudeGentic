@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import type { ModelOption } from '../shared/types';
+import type { QueryFn } from './agentManager';
 import { Orchestrator } from './orchestrator';
 import { fakeQuery, tick } from './testing';
 
@@ -669,5 +671,234 @@ describe('Orchestrator, final review: the login is checked first', () => {
     orchestrator.send('hello');
     expect(sessions).toHaveLength(0);
     expect(errors[0]).toContain('apiKeyHelper');
+  });
+});
+
+describe('Orchestrator model and effort controls', () => {
+  it('emits normalized models from supportedModels() and passes initial effort', async () => {
+    const base = fakeQuery();
+    const queryFn: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.supportedModels = async () => [
+        {
+          value: 'sonnet',
+          displayName: 'Sonnet',
+          supportsEffort: true,
+          supportedEffortLevels: ['low', 'medium', 'high', 'max'],
+        },
+        {
+          value: 'haiku',
+          displayName: 'Haiku',
+          supportsEffort: false,
+        },
+      ];
+      return s;
+    };
+
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'sonnet',
+      () => undefined,
+      undefined,
+      'claude',
+      'high',
+    );
+    const modelsEvents: ModelOption[][] = [];
+    orchestrator.on('models', (m: ModelOption[]) => modelsEvents.push(m));
+
+    orchestrator.start();
+    await tick();
+    await tick();
+
+    expect(base.sessions[0].options.model).toBe('sonnet');
+    expect(base.sessions[0].options.effort).toBe('high');
+    expect(modelsEvents).toEqual([
+      [
+        {
+          id: 'sonnet',
+          name: 'Sonnet',
+          efforts: ['low', 'medium', 'high', 'max'],
+        },
+        { id: 'haiku', name: 'Haiku', efforts: [] },
+      ],
+    ]);
+    orchestrator.close();
+  });
+
+  it('live-switches model and effort and reverts on session RPC failure', async () => {
+    const calls: string[] = [];
+    let failSwitch = false;
+    const base = fakeQuery();
+    const queryFn: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.setModel = async (model?: string) => {
+        if (failSwitch) throw new Error('unsupported model');
+        calls.push(`setModel:${model ?? 'default'}`);
+      };
+      s.applyFlagSettings = async ({ effortLevel }) => {
+        calls.push(`flagEffort:${effortLevel ?? 'null'}`);
+      };
+      return s;
+    };
+
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+    );
+    const changes: Array<{ model?: string; effort?: string }> = [];
+    const errors: string[] = [];
+    orchestrator.on('model-change', (c) => changes.push(c));
+    orchestrator.on('failure', (e) => errors.push(e));
+
+    orchestrator.start();
+    await tick();
+
+    await orchestrator.setModel('opus', 'xhigh');
+    expect(orchestrator.getModel()).toBe('opus');
+    expect(orchestrator.getEffort()).toBe('xhigh');
+    expect(calls).toEqual(['setModel:opus', 'flagEffort:xhigh']);
+
+    // Effort-only change preserves model without re-calling setModel.
+    calls.length = 0;
+    await orchestrator.setModel('opus', 'medium');
+    expect(calls).toEqual(['flagEffort:medium']);
+
+    // Failure reverts state and emits failure cleanly.
+    failSwitch = true;
+    await orchestrator.setModel('nope', 'max');
+    expect(orchestrator.getModel()).toBe('opus');
+    expect(orchestrator.getEffort()).toBe('medium');
+    expect(errors.at(-1)).toContain('unsupported model');
+    expect(changes.at(-1)).toEqual({ model: 'opus', effort: 'medium' });
+
+    orchestrator.close();
+  });
+
+  it('handles missing session RPCs, clears model/effort with null, only passes effortLevel to applyFlagSettings, and ignores stale/failing supportedModels', async () => {
+    const flagPayloads: Array<Record<string, unknown>> = [];
+    const base = fakeQuery();
+    let resolveModels: ((m: ModelOption[]) => void) | undefined;
+    let callIndex = 0;
+
+    const queryFn: QueryFn = (params) => {
+      const idx = callIndex++;
+      const s = base.queryFn(params);
+      if (idx === 0) {
+        // Session 0: slow supportedModels() that resolves after close().
+        s.supportedModels = () =>
+          new Promise((resolve) => {
+            resolveModels = resolve;
+          });
+      } else if (idx === 1) {
+        // Session 1: rejecting supportedModels() + applyFlagSettings recorder.
+        s.supportedModels = async () => {
+          throw new Error('models unsupported');
+        };
+        s.setModel = async () => {};
+        s.applyFlagSettings = async (settings) => {
+          flagPayloads.push(settings as Record<string, unknown>);
+        };
+      }
+      // Session 2: omits setModel / setEffort / applyFlagSettings / supportedModels.
+      return s;
+    };
+
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+    );
+    const modelsEvents: ModelOption[][] = [];
+    const errors: string[] = [];
+    orchestrator.on('models', (m: ModelOption[]) => modelsEvents.push(m));
+    orchestrator.on('failure', (e: string) => errors.push(e));
+
+    // Before start(): updates model/effort and applies when started.
+    await orchestrator.setModel('sonnet', 'medium');
+    orchestrator.start();
+    await tick();
+    expect(base.sessions[0].options.model).toBe('sonnet');
+    expect(base.sessions[0].options.effort).toBe('medium');
+
+    // Close session 0 before supportedModels resolves -> stale result must be ignored.
+    orchestrator.close();
+    resolveModels?.([{ id: 'stale', name: 'Stale', efforts: [] }]);
+    await tick();
+    expect(modelsEvents).toEqual([]);
+
+    // Session 1: rejecting supportedModels must not emit failure.
+    orchestrator.start();
+    await tick();
+    await tick();
+    expect(errors).toEqual([]);
+
+    // Clearing effort sends ONLY { effortLevel: null } (never permissions).
+    await orchestrator.setModel(undefined, null);
+    expect(orchestrator.getModel()).toBeUndefined();
+    expect(orchestrator.getEffort()).toBeUndefined();
+    expect(flagPayloads).toEqual([{ effortLevel: null }]);
+    expect(Object.keys(flagPayloads[0])).toEqual(['effortLevel']);
+
+    // Session 2: missing optional methods never throws.
+    orchestrator.close();
+    orchestrator.start();
+    await tick();
+    await expect(
+      orchestrator.setModel('opus', 'high'),
+    ).resolves.toBeUndefined();
+    expect(orchestrator.getModel()).toBe('opus');
+    expect(orchestrator.getEffort()).toBe('high');
+
+    orchestrator.close();
+  });
+
+  it('prevents out-of-order back-to-back setModel calls from overwriting newer effort on the live session', async () => {
+    const applied: string[] = [];
+    let releaseFirstSetModel!: () => void;
+    let first = true;
+
+    const base = fakeQuery();
+    const queryFn: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.setModel = async (model?: string) => {
+        if (first) {
+          first = false;
+          await new Promise<void>((r) => {
+            releaseFirstSetModel = r;
+          });
+        }
+        applied.push(`model:${model ?? 'default'}`);
+      };
+      s.applyFlagSettings = async ({ effortLevel }) => {
+        applied.push(`effort:${effortLevel ?? 'null'}`);
+      };
+      return s;
+    };
+
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+    );
+    orchestrator.start();
+    await tick();
+
+    const p1 = orchestrator.setModel('opus', 'xhigh');
+    const p2 = orchestrator.setModel('sonnet', 'low');
+    await p2;
+    releaseFirstSetModel();
+    await p1;
+
+    expect(orchestrator.getModel()).toBe('sonnet');
+    expect(orchestrator.getEffort()).toBe('low');
+    // The final state applied to the session must be sonnet + low, never xhigh afterwards.
+    expect(applied.at(-1)).toBe('effort:low');
+
+    orchestrator.close();
   });
 });

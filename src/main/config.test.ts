@@ -14,9 +14,11 @@ import {
   KOKORO_VOICES,
   SettingsUpdateSchema,
   antigravityDataDir,
+  applyProviderModelUpdate,
   claudeDataDir,
   expandHome,
   loadConfig,
+  providerModelConfig,
   saveConfig,
 } from './config';
 
@@ -310,5 +312,153 @@ describe('provider config and data dirs', () => {
     expect(loadConfig(file).config.provider).toBe('antigravity');
 
     expect(loadConfig(write({ provider: null })).error).toContain('provider');
+  });
+});
+
+describe('model and effort config fields', () => {
+  it('loads and validates new model and effort fields while preserving legacy compatibility', () => {
+    const file = write({
+      provider: 'antigravity',
+      orchestratorModel: 'sonnet',
+      orchestratorEffort: 'medium',
+      agentModel: 'opus',
+      agentEffort: 'max',
+      antigravityOrchestratorModel: 'gemini-4-neon',
+      antigravityOrchestratorEffort: 'high',
+      antigravityAgentModel: 'gemini-4-argon',
+      antigravityAgentEffort: 'low',
+    });
+    const { config, error } = loadConfig(file);
+    expect(error).toBeUndefined();
+    expect(config.orchestratorEffort).toBe('medium');
+    expect(config.agentModel).toBe('opus');
+    expect(config.agentEffort).toBe('max');
+    expect(config.antigravityOrchestratorEffort).toBe('high');
+    expect(config.antigravityAgentModel).toBe('gemini-4-argon');
+    expect(config.antigravityAgentEffort).toBe('low');
+
+    expect(providerModelConfig(config, 'claude')).toEqual({
+      orchestratorModel: 'sonnet',
+      orchestratorEffort: 'medium',
+      agentModel: 'opus',
+      agentEffort: 'max',
+    });
+    expect(providerModelConfig(config, 'antigravity')).toEqual({
+      orchestratorModel: 'gemini-4-neon',
+      orchestratorEffort: 'high',
+      agentModel: 'gemini-4-argon',
+      agentEffort: 'low',
+    });
+  });
+
+  it('rejects ".", "..", leading dots/hyphens, and unknown effort levels', () => {
+    for (const badModel of ['.', '..', '.hidden', '-flag', 'bad model!']) {
+      expect(
+        loadConfig(write({ orchestratorModel: badModel })).error,
+      ).toContain('orchestratorModel');
+      expect(loadConfig(write({ agentModel: badModel })).error).toContain(
+        'agentModel',
+      );
+      expect(
+        SettingsUpdateSchema.safeParse({ orchestratorModel: badModel }).success,
+      ).toBe(false);
+    }
+    expect(loadConfig(write({ orchestratorEffort: 'ultra' })).error).toContain(
+      'orchestratorEffort',
+    );
+    expect(
+      SettingsUpdateSchema.safeParse({ agentEffort: 'ultra' }).success,
+    ).toBe(false);
+  });
+
+  it('updates active provider model/effort settings without clobbering the other provider', () => {
+    const parsed = SettingsUpdateSchema.parse({
+      orchestratorModel: 'opus',
+      orchestratorEffort: 'xhigh',
+      agentModel: null,
+      agentEffort: 'medium',
+    });
+    const claudePatch = applyProviderModelUpdate('claude', parsed);
+    expect(claudePatch).toEqual({
+      orchestratorModel: 'opus',
+      orchestratorEffort: 'xhigh',
+      agentModel: undefined,
+      agentEffort: 'medium',
+    });
+
+    const agyPatch = applyProviderModelUpdate('antigravity', {
+      orchestratorModel: '',
+      orchestratorEffort: null,
+      agentModel: 'gemini-4-neon',
+      agentEffort: null,
+    });
+    expect(agyPatch).toEqual({
+      antigravityOrchestratorModel: 'gemini-3.8-flash',
+      antigravityOrchestratorEffort: undefined,
+      antigravityAgentModel: 'gemini-4-neon',
+      antigravityAgentEffort: undefined,
+    });
+  });
+
+  it('keeps backwards compatibility with pre-feature config.json files and rejects privileged/injection inputs', () => {
+    // Legacy config using projectsRoot and omitting provider + all new model/effort fields.
+    const legacy = write({
+      projectsRoot: '~/code',
+      orchestratorModel: 'sonnet',
+      defaultPermissionMode: 'acceptEdits',
+    });
+    const loaded = loadConfig(legacy);
+    expect(loaded.error).toBeUndefined();
+    expect(loaded.config.workspace).toBe('~/code');
+    expect(loaded.config.provider).toBeUndefined();
+    expect(loaded.config.antigravityOrchestratorModel).toBe('gemini-3.8-flash');
+    expect(loaded.config.orchestratorEffort).toBeUndefined();
+    expect(loaded.config.agentModel).toBeUndefined();
+    expect(loaded.config.agentEffort).toBeUndefined();
+
+    // Valid bracketed/dotted/hyphenated model names pass.
+    for (const okModel of [
+      'claude-sonnet-4-5[1m]',
+      'gemini-3.8-flash',
+      'gpt-oss-120b-medium',
+    ]) {
+      expect(
+        SettingsUpdateSchema.safeParse({ agentModel: okModel }).success,
+      ).toBe(true);
+    }
+
+    // Path traversal, whitespace, newlines, slashes, empty effort, and extra keys fail.
+    for (const bad of [
+      '../opus',
+      'foo/bar',
+      'foo\\bar',
+      'opus\n--dangerously-skip-permissions',
+      'has space',
+    ]) {
+      expect(
+        SettingsUpdateSchema.safeParse({ orchestratorModel: bad }).success,
+      ).toBe(false);
+    }
+    expect(
+      SettingsUpdateSchema.safeParse({ orchestratorEffort: '' }).success,
+    ).toBe(false);
+    expect(
+      SettingsUpdateSchema.safeParse({
+        maxAgents: 2,
+        provider: 'antigravity',
+      }).success,
+    ).toBe(false);
+    expect(
+      SettingsUpdateSchema.safeParse({
+        maxAgents: 2,
+        workspace: '/etc',
+      }).success,
+    ).toBe(false);
+    expect(
+      SettingsUpdateSchema.safeParse({
+        maxAgents: 2,
+        defaultPermissionMode: 'bypass',
+      }).success,
+    ).toBe(false);
   });
 });

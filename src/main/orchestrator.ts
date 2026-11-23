@@ -10,7 +10,8 @@ import type {
   McpSdkServerConfigWithInstance,
   SDKMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { Provider } from '../shared/types';
+import type { EffortLevel, Provider } from '../shared/types';
+import { normalizeSupportedModels } from '../shared/models';
 import type { QueryFn } from './agentManager';
 import {
   MessageQueue,
@@ -58,17 +59,20 @@ export class Orchestrator extends EventEmitter {
   // ends the turn (a 'success' marked is_error, carrying the raw error text)
   // is not reported, and spoken, a second time.
   private apiErrorReported = false;
+  // Monotonic counter to serialize/fence concurrent live model switches.
+  private modelSwitchSeq = 0;
 
   private billingFn: () => string | undefined;
 
   constructor(
     private queryFn: QueryFn,
     private toolServer: McpSdkServerConfigWithInstance,
-    private model: string,
+    private model: string | undefined,
     // It loads no settings files, but managed settings still apply.
     billing?: () => string | undefined,
     private claudeConfigDir?: string,
     private provider: Provider = 'claude',
+    private effort?: EffortLevel,
   ) {
     super();
     this.billingFn =
@@ -77,6 +81,72 @@ export class Orchestrator extends EventEmitter {
         paidSettings(
           settingsFiles(undefined, undefined, this.claudeConfigDir),
         ));
+  }
+
+  getModel(): string | undefined {
+    return this.model;
+  }
+
+  getEffort(): EffortLevel | undefined {
+    return this.effort;
+  }
+
+  async setModel(model?: string, effort?: EffortLevel | null): Promise<void> {
+    const seq = ++this.modelSwitchSeq;
+    const prevModel = this.model;
+    const prevEffort = this.effort;
+    const nextModel = model || undefined;
+    const nextEffort =
+      effort === undefined ? prevEffort : (effort ?? undefined);
+    this.model = nextModel;
+    this.effort = nextEffort;
+    this.emit('model-change', { model: this.model, effort: this.effort });
+
+    const session = this.session;
+    if (!session) return;
+
+    const applyEffort = async (targetEffort: EffortLevel | undefined) => {
+      if (session.setEffort) {
+        await session.setEffort(targetEffort ?? null);
+      } else if (session.applyFlagSettings) {
+        await session.applyFlagSettings({ effortLevel: targetEffort ?? null });
+      }
+    };
+
+    const modelChanged = nextModel !== prevModel;
+    const effortChanged = nextEffort !== prevEffort;
+    try {
+      if (modelChanged && session.setModel) {
+        await session.setModel(nextModel);
+        if (seq !== this.modelSwitchSeq || this.session !== session) {
+          const syncSeq = this.modelSwitchSeq;
+          if (this.session === session && session.setModel) {
+            await session.setModel(this.model);
+          }
+          if (syncSeq === this.modelSwitchSeq && this.session === session) {
+            await applyEffort(this.effort);
+          }
+          return;
+        }
+      }
+      if (effortChanged || (modelChanged && nextEffort !== undefined)) {
+        await applyEffort(nextEffort);
+        if (seq !== this.modelSwitchSeq || this.session !== session) {
+          if (this.session === session) {
+            await applyEffort(this.effort);
+          }
+        }
+      }
+    } catch (err) {
+      if (seq !== this.modelSwitchSeq || this.session !== session) return;
+      this.model = prevModel;
+      this.effort = prevEffort;
+      this.emit('model-change', { model: this.model, effort: this.effort });
+      this.emit(
+        'failure',
+        `Could not switch orchestrator model: ${message(err)}`,
+      );
+    }
   }
 
   isBusy(): boolean {
@@ -131,6 +201,7 @@ export class Orchestrator extends EventEmitter {
   }
 
   close(): void {
+    ++this.modelSwitchSeq;
     this.queue?.close();
     this.session?.close();
     this.queue = undefined;
@@ -144,7 +215,8 @@ export class Orchestrator extends EventEmitter {
     const session = this.queryFn({
       prompt: queue,
       options: {
-        model: this.model,
+        ...(this.model ? { model: this.model } : {}),
+        ...(this.effort ? { effort: this.effort } : {}),
         systemPrompt: SYSTEM_PROMPT,
         env: cleanEnv(
           process.env,
@@ -176,6 +248,8 @@ export class Orchestrator extends EventEmitter {
           this.queue = undefined;
           this.session = undefined;
           this.setBusy(false);
+        } else if (!reason && this.session === session) {
+          void this.fetchModels(session);
         }
         return reason;
       },
@@ -184,6 +258,18 @@ export class Orchestrator extends EventEmitter {
     this.interrupted = false;
     this.apiErrorReported = false;
     void this.consume(session);
+  }
+
+  private async fetchModels(session: ReturnType<QueryFn>): Promise<void> {
+    if (!session.supportedModels) return;
+    try {
+      const raw = await session.supportedModels();
+      if (this.session !== session) return;
+      const models = normalizeSupportedModels(raw);
+      if (models.length > 0) this.emit('models', models);
+    } catch {
+      // Keep fallback model list if the provider doesn't support querying models.
+    }
   }
 
   private async consume(session: ReturnType<QueryFn>): Promise<void> {

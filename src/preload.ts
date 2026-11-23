@@ -15,6 +15,10 @@ const api: RendererApi = {
   setGlobalMode: (mode) => ipcRenderer.send('set-global-mode', mode),
   setVoice: (on) => ipcRenderer.send('set-voice', on),
   saveSettings: (change) => ipcRenderer.send('save-settings', change),
+  setOrchestratorModel: (model, effort) =>
+    ipcRenderer.send('set-orchestrator-model', model ?? null, effort),
+  setAgentModel: (project, model, effort) =>
+    ipcRenderer.send('set-agent-model', project, model ?? null, effort),
   pickWorkspace: () => ipcRenderer.invoke('pick-workspace'),
   setAgentMode: (project, mode, confirmed) =>
     ipcRenderer.send(

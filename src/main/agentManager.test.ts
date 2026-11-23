@@ -2,7 +2,13 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentManager, fullInput, inputExtras } from './agentManager';
+import {
+  AgentManager,
+  type QueryFn,
+  fullInput,
+  inputExtras,
+} from './agentManager';
+import type { EffortLevel } from '../shared/types';
 import { FakeSession, fakeQuery, tick } from './testing';
 
 const texts = (manager: AgentManager, project: string) =>
@@ -2125,5 +2131,304 @@ describe('AgentManager, the folder lock', () => {
       'Stopped: the workspace folder changed.',
     );
     expect(finished).toEqual([]);
+  });
+});
+
+describe('AgentManager model and effort controls', () => {
+  it('passes configured default agentModel and agentEffort to queryFn and stores them on view', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    let defaultModel: string | undefined = 'sonnet';
+    let defaultEffort: EffortLevel | undefined = 'medium';
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      agentModel: () => defaultModel,
+      agentEffort: () => defaultEffort,
+    });
+
+    manager.start('billing', '/dev/billing', 'fix bug');
+    await tick();
+
+    expect(sessions[0].options.model).toBe('sonnet');
+    expect(sessions[0].options.effort).toBe('medium');
+    expect(manager.get('billing')?.model).toBe('sonnet');
+    expect(manager.get('billing')?.effort).toBe('medium');
+
+    // Updating defaults applies to the next started agent.
+    defaultModel = 'opus';
+    defaultEffort = 'xhigh';
+    manager.start('api', '/dev/api', 'add test');
+    await tick();
+    expect(sessions[1].options.model).toBe('opus');
+    expect(sessions[1].options.effort).toBe('xhigh');
+    manager.closeAll();
+  });
+
+  it('live-switches via setModel + applyFlagSettings (Claude) or setEffort (ACP), preserves overrides across restarts, and rolls back on failure', async () => {
+    const calls: string[] = [];
+    let shouldFail = false;
+    const base = fakeQuery();
+    const wrappedQuery: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.setModel = async (model?: string) => {
+        if (shouldFail) throw new Error('bad model');
+        calls.push(`setModel:${model ?? 'default'}`);
+      };
+      s.applyFlagSettings = async ({ effortLevel }) => {
+        calls.push(`flagEffort:${effortLevel ?? 'null'}`);
+      };
+      return s;
+    };
+
+    const manager = new AgentManager(wrappedQuery, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      agentModel: () => 'sonnet',
+      agentEffort: () => 'low',
+    });
+
+    manager.start('billing', '/dev/billing', 'task');
+    await tick();
+
+    // Change only model -> keeps current effort 'low' and logs activity.
+    manager.setAgentModel('billing', 'opus');
+    await tick();
+    expect(manager.get('billing')?.model).toBe('opus');
+    expect(manager.get('billing')?.effort).toBe('low');
+    expect(calls).toEqual(['setModel:opus', 'flagEffort:low']);
+    expect(texts(manager, 'billing').at(-1)).toBe('Model: opus (low)');
+
+    // Change only effort -> does not re-call setModel.
+    calls.length = 0;
+    manager.setAgentModel('billing', 'opus', 'high');
+    await tick();
+    expect(manager.get('billing')?.effort).toBe('high');
+    expect(calls).toEqual(['flagEffort:high']);
+
+    // Failed live switch rolls back view and overrides without crashing.
+    shouldFail = true;
+    manager.setAgentModel('billing', 'bad-model', 'max');
+    await tick();
+    expect(manager.get('billing')?.model).toBe('opus');
+    expect(manager.get('billing')?.effort).toBe('high');
+    expect(texts(manager, 'billing').at(-1)).toContain(
+      'Could not switch model (bad model)',
+    );
+    shouldFail = false;
+
+    // Overrides survive restart after agent stops.
+    base.sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'done',
+    });
+    await tick();
+    base.sessions[0].close();
+    await tick();
+    manager.start('billing', '/dev/billing', 'next task');
+    await tick();
+    expect(base.sessions[1].options.model).toBe('opus');
+    expect(base.sessions[1].options.effort).toBe('high');
+
+    // Clearing overrides reverts to configured defaults.
+    manager.setAgentModel('billing', undefined, null);
+    await tick();
+    expect(manager.get('billing')?.model).toBe('sonnet');
+    expect(manager.get('billing')?.effort).toBe('low');
+    manager.closeAll();
+  });
+
+  it('uses setEffort when provided (Antigravity ACP) and runs setModel before setEffort', async () => {
+    const order: string[] = [];
+    const base = fakeQuery();
+    const wrappedQuery: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.setModel = async (model?: string) => {
+        await tick();
+        order.push(`model:${model ?? 'default'}`);
+      };
+      s.setEffort = async (effort) => {
+        order.push(`effort:${effort ?? 'null'}`);
+      };
+      return s;
+    };
+
+    const manager = new AgentManager(wrappedQuery, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    await tick();
+
+    manager.setAgentModel('billing', 'gemini-4-neon', 'xhigh');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(order).toEqual(['model:gemini-4-neon', 'effort:xhigh']);
+    manager.closeAll();
+  });
+
+  it('preserves managedSettings/boundary guardrails on applyFlagSettings, handles stopped agents, and throws on unknown project', async () => {
+    const flagPayloads: Array<Record<string, unknown>> = [];
+    const base = fakeQuery();
+    const wrappedQuery: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.setModel = async () => {};
+      s.applyFlagSettings = async (settings) => {
+        flagPayloads.push(settings as Record<string, unknown>);
+      };
+      return s;
+    };
+
+    const manager = new AgentManager(wrappedQuery, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: '/app-protected',
+      rules: () => ({ deny: ['Bash(rm -rf *)'], ask: [] }),
+      billing: () => undefined,
+    });
+
+    expect(() => manager.setAgentModel('missing', 'opus', 'high')).toThrow(
+      'No agent for missing.',
+    );
+
+    manager.start('billing', '/dev/billing', 'task');
+    await tick();
+
+    // Verify managedSettings permissions and boundary options are present at start.
+    expect(base.sessions[0].options.managedSettings).toEqual({
+      allowManagedPermissionRulesOnly: true,
+      permissions: { deny: ['Bash(rm -rf *)'], ask: [] },
+    });
+
+    manager.setAgentModel('billing', 'opus', 'high');
+    await tick();
+    expect(flagPayloads).toEqual([{ effortLevel: 'high' }]);
+    expect(Object.keys(flagPayloads[0])).toEqual(['effortLevel']);
+
+    // Stop the agent, change model/effort while stopped, then restart -> applies on new session.
+    base.sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'done',
+    });
+    await tick();
+    base.sessions[0].close();
+    await tick();
+
+    manager.setAgentModel('billing', 'sonnet', 'medium');
+    expect(manager.get('billing')?.model).toBe('sonnet');
+    expect(manager.get('billing')?.effort).toBe('medium');
+
+    manager.start('billing', '/dev/billing', 'next');
+    await tick();
+    expect(base.sessions[1].options.model).toBe('sonnet');
+    expect(base.sessions[1].options.effort).toBe('medium');
+    manager.closeAll();
+  });
+
+  it('prevents out-of-order back-to-back setAgentModel calls from applying stale effort over a newer switch', async () => {
+    const applied: string[] = [];
+    let releaseFirstSetModel!: () => void;
+    let first = true;
+
+    const base = fakeQuery();
+    const wrappedQuery: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.setModel = async (model?: string) => {
+        if (first) {
+          first = false;
+          await new Promise<void>((r) => {
+            releaseFirstSetModel = r;
+          });
+        }
+        applied.push(`model:${model ?? 'default'}`);
+      };
+      s.setEffort = async (effort) => {
+        applied.push(`effort:${effort ?? 'null'}`);
+      };
+      return s;
+    };
+
+    const manager = new AgentManager(wrappedQuery, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    await tick();
+
+    manager.setAgentModel('billing', 'gemini-4-neon', 'xhigh');
+    manager.setAgentModel('billing', 'gemini-4-argon', 'low');
+    await tick();
+    releaseFirstSetModel();
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(manager.get('billing')?.model).toBe('gemini-4-argon');
+    expect(manager.get('billing')?.effort).toBe('low');
+    expect(applied.at(-1)).toBe('effort:low');
+    manager.closeAll();
+  });
+
+  it('clears incompatible default effort instead of resurrecting it when switching to a restricted model', async () => {
+    const calls: string[] = [];
+    const base = fakeQuery();
+    const wrappedQuery: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.setModel = async (model?: string) => {
+        calls.push(`model:${model ?? 'default'}`);
+      };
+      s.setEffort = async (effort) => {
+        calls.push(`effort:${effort ?? 'null'}`);
+      };
+      return s;
+    };
+
+    const effortsByModel: Record<string, EffortLevel[]> = {
+      'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+      'gemini-4-argon': ['low', 'medium', 'high'],
+      sonnet: ['low', 'medium', 'high', 'max'],
+    };
+
+    const manager = new AgentManager(wrappedQuery, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      agentModel: () => 'gemini-4-neon',
+      agentEffort: () => 'xhigh',
+      supportedEfforts: (model) => (model ? effortsByModel[model] : undefined),
+    });
+
+    manager.start('billing', '/dev/billing', 'task');
+    await tick();
+    expect(manager.get('billing')?.model).toBe('gemini-4-neon');
+    expect(manager.get('billing')?.effort).toBe('xhigh');
+
+    // UI passes null when clearing incompatible effort on switch to gemini-4-argon.
+    manager.setAgentModel('billing', 'gemini-4-argon', null);
+    await tick();
+    expect(manager.get('billing')?.model).toBe('gemini-4-argon');
+    expect(manager.get('billing')?.effort).toBeUndefined();
+    expect(calls).toEqual(['model:gemini-4-argon', 'effort:null']);
+
+    // Even switching with effort=undefined (preserving) clears incompatible xhigh on sonnet.
+    calls.length = 0;
+    manager.setAgentModel('billing', 'gemini-4-neon', 'xhigh');
+    await tick();
+    calls.length = 0;
+    manager.setAgentModel('billing', 'sonnet');
+    await tick();
+    expect(manager.get('billing')?.model).toBe('sonnet');
+    expect(manager.get('billing')?.effort).toBeUndefined();
+    expect(calls).toEqual(['model:sonnet', 'effort:null']);
+    manager.closeAll();
   });
 });

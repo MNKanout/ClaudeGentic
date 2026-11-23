@@ -14,6 +14,7 @@ const EMPTY: AppState = {
   voice: { status: 'stopped' },
   voiceOn: false,
   globalMode: 'manual',
+  availableModels: [],
   settings: { maxAgents: 4, workspace: '' },
 };
 
@@ -67,6 +68,10 @@ export function App() {
   const voiceDetail =
     state.voice.status === 'ready' ? mic.detail : state.voice.text;
 
+  const targetedAgent = state.target
+    ? state.agents.find((a) => a.project === state.target)
+    : undefined;
+
   if (state.auth.status !== 'signed-in' && !window.api.testMode) {
     return <Login auth={state.auth} />;
   }
@@ -113,6 +118,7 @@ export function App() {
             auth={state.auth}
             settings={state.settings}
             globalMode={state.globalMode}
+            availableModels={state.availableModels}
           />
         )}
         {state.target && (
@@ -158,6 +164,9 @@ export function App() {
                 key={agent.project}
                 agent={agent}
                 targeted={state.target === agent.project}
+                availableModels={state.availableModels}
+                defaultModel={state.settings.agentModel}
+                defaultEffort={state.settings.agentEffort}
               />
             ))}
           </div>
@@ -167,6 +176,12 @@ export function App() {
         entries={state.transcript}
         busy={state.orchestratorBusy}
         target={state.target}
+        targetedAgent={targetedAgent}
+        availableModels={state.availableModels}
+        orchestratorModel={state.orchestratorModel}
+        orchestratorEffort={state.orchestratorEffort}
+        defaultAgentModel={state.settings.agentModel}
+        defaultAgentEffort={state.settings.agentEffort}
         onSend={(text) => window.api.send(text)}
       />
     </div>

@@ -4,6 +4,21 @@
 export const PROVIDERS = ['claude', 'antigravity'] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
+// Canonical thinking / reasoning effort levels supported across providers.
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
+export type ModelOption = {
+  // Wire model ID (for Antigravity: base model value like 'gemini-4-neon' or
+  // 'gemini-3.8-flash'; for Claude: SDK value like 'haiku', 'sonnet', 'opus',
+  // or full model ID).
+  id: string;
+  name: string;
+  // Supported thinking/effort levels for this model; empty/undefined if fixed
+  // or unsupported (e.g. Antigravity Orchestrator models have a fixed budget).
+  efforts?: EffortLevel[];
+};
+
 export type AuthStatus =
   | 'checking'
   | 'signed-out'
@@ -61,6 +76,8 @@ export type AgentView = {
   modeSource: ModeSource;
   // The mode it would have without its own override.
   defaultMode: Mode;
+  model?: string;
+  effort?: EffortLevel;
   approvals: ApprovalView[];
 };
 
@@ -92,6 +109,13 @@ export type AppState = {
   voiceOn: boolean;
   // The mode new agents get when neither they nor their project set one.
   globalMode: Mode;
+  // Live models offered by the active provider session (fetched from agy acp
+  // or Claude SDK supportedModels()).
+  availableModels: ModelOption[];
+  // Current live model and effort of the orchestrator (may be changed live
+  // from the chat bar or Settings).
+  orchestratorModel?: string;
+  orchestratorEffort?: EffortLevel;
   // What the Settings panel shows and changes.
   settings: Settings;
   // The agent the user is talking to (its card was clicked), if any.
@@ -105,13 +129,25 @@ export type AppState = {
 export const MAX_AGENTS_LIMIT = 12;
 
 // The settings the Settings panel shows and changes (saved to the config
-// file).
+// file). Model & effort fields reflect the active provider.
 export type Settings = {
   // How many agents may run at once.
   maxAgents: number;
   // The folder agents work in (the whole folder, or a project folder inside
   // it), and the only one they can read or change.
   workspace: string;
+  orchestratorModel?: string;
+  orchestratorEffort?: EffortLevel;
+  agentModel?: string;
+  agentEffort?: EffortLevel;
+};
+
+export type SettingsChange = {
+  maxAgents?: number;
+  orchestratorModel?: string | null;
+  orchestratorEffort?: EffortLevel | null;
+  agentModel?: string | null;
+  agentEffort?: EffortLevel | null;
 };
 
 // Where the renderer reaches the voice process, and the secret it must send.
@@ -127,9 +163,20 @@ export type RendererApi = {
   // The voice switch: on starts the voice process (and the microphone),
   // off stops it and releases the microphone.
   setVoice(on: boolean): void;
-  // The Settings panel may change only the limit; the workspace is picked in
-  // the Mac's folder dialog (pickWorkspace).
-  saveSettings(change: Pick<Partial<Settings>, 'maxAgents'>): void;
+  // The Settings panel saves maxAgents and the active provider's model/effort
+  // defaults; the workspace is picked in the Mac's folder dialog (pickWorkspace).
+  saveSettings(change: SettingsChange): void;
+  // Live-switch the orchestrator's model and/or effort from the chat bar.
+  setOrchestratorModel(
+    model: string | undefined,
+    effort?: EffortLevel | null,
+  ): void;
+  // Live-switch an agent's model and/or effort from its card or the chat bar.
+  setAgentModel(
+    project: string,
+    model: string | undefined,
+    effort?: EffortLevel | null,
+  ): void;
   // Opens the folder dialog. Resolves to why the folder was refused, if it
   // was.
   pickWorkspace(): Promise<string | undefined>;

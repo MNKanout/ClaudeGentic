@@ -1,0 +1,114 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RendererApi } from './shared/types';
+
+const electronMock = vi.hoisted(() => {
+  const send = vi.fn();
+  const invoke = vi.fn();
+  const sendSync = vi.fn(() => false);
+  const on = vi.fn();
+  const removeListener = vi.fn();
+  const exposeInMainWorld = vi.fn();
+  return {
+    send,
+    invoke,
+    sendSync,
+    on,
+    removeListener,
+    exposeInMainWorld,
+  };
+});
+
+vi.mock('electron', () => ({
+  contextBridge: { exposeInMainWorld: electronMock.exposeInMainWorld },
+  ipcRenderer: {
+    send: electronMock.send,
+    invoke: electronMock.invoke,
+    sendSync: electronMock.sendSync,
+    on: electronMock.on,
+    removeListener: electronMock.removeListener,
+  },
+}));
+
+describe('preload RendererApi', () => {
+  let api: RendererApi;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    electronMock.send.mockClear();
+    electronMock.invoke.mockClear();
+    electronMock.on.mockClear();
+    electronMock.removeListener.mockClear();
+    electronMock.exposeInMainWorld.mockClear();
+    await import('./preload');
+    api = electronMock.exposeInMainWorld.mock.calls[0][1] as RendererApi;
+  });
+
+  it('exposes window.api and translates undefined model/project/mode to null while preserving effort undefined vs null', () => {
+    expect(electronMock.exposeInMainWorld).toHaveBeenCalledWith(
+      'api',
+      expect.any(Object),
+    );
+
+    api.setOrchestratorModel(undefined, 'high');
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'set-orchestrator-model',
+      null,
+      'high',
+    );
+
+    api.setOrchestratorModel('opus', null);
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'set-orchestrator-model',
+      'opus',
+      null,
+    );
+
+    api.setOrchestratorModel('sonnet', undefined);
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'set-orchestrator-model',
+      'sonnet',
+      undefined,
+    );
+
+    api.setAgentModel('billing', undefined, null);
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'set-agent-model',
+      'billing',
+      null,
+      null,
+    );
+
+    api.setAgentModel('billing', 'gemini-4-neon', 'xhigh');
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'set-agent-model',
+      'billing',
+      'gemini-4-neon',
+      'xhigh',
+    );
+
+    api.saveSettings({
+      orchestratorModel: 'opus',
+      orchestratorEffort: null,
+      agentModel: null,
+    });
+    expect(electronMock.send).toHaveBeenLastCalledWith('save-settings', {
+      orchestratorModel: 'opus',
+      orchestratorEffort: null,
+      agentModel: null,
+    });
+  });
+
+  it('registers and unsubscribes onState listeners cleanly', () => {
+    const cb = vi.fn();
+    const dispose = api.onState(cb);
+    expect(electronMock.on).toHaveBeenCalledWith('state', expect.any(Function));
+    const listener = electronMock.on.mock.calls[0][1] as (
+      e: unknown,
+      s: unknown,
+    ) => void;
+    listener({}, { fake: true });
+    expect(cb).toHaveBeenCalledWith({ fake: true });
+    dispose();
+    expect(electronMock.removeListener).toHaveBeenCalledWith('state', listener);
+  });
+});

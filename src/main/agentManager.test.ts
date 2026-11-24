@@ -258,6 +258,129 @@ describe('AgentManager', () => {
   });
 });
 
+describe('AgentManager, leads and their helpers', () => {
+  it("tells every agent it is the lead of its project, with Claude Code's own instructions", () => {
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn).start('billing', '/dev/billing', 'task');
+    const prompt = sessions[0].options.systemPrompt as {
+      type: string;
+      preset: string;
+      append: string;
+    };
+    expect(prompt.type).toBe('preset');
+    expect(prompt.preset).toBe('claude_code');
+    expect(prompt.append).toContain('the lead agent for "billing"');
+    expect(prompt.append).toContain('helpers with the Agent tool');
+    expect(prompt.append).toMatch(/Findings:.*Decisions needed:.*Next steps:/s);
+  });
+
+  it('tracks the helpers a lead starts, while they work and when they end', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    const task = (subtype: string, fields: Record<string, unknown>) =>
+      sessions[0].emit({ type: 'system', subtype, ...fields });
+    task('task_started', {
+      task_id: 't1',
+      task_type: 'local_agent',
+      subagent_type: 'general-purpose',
+      description: 'Read the invoices',
+    });
+    task('task_started', {
+      task_id: 't2',
+      task_type: 'local_agent',
+      description: 'Check the tests',
+    });
+    // Not helpers: a shell command in the background, housekeeping.
+    task('task_started', {
+      task_id: 's1',
+      task_type: 'local_bash',
+      description: 'npm test',
+    });
+    task('task_started', {
+      task_id: 'a1',
+      task_type: 'local_agent',
+      description: 'x',
+      ambient: true,
+    });
+    await tick();
+    let helpers = manager.get('billing')!.helpers!;
+    expect(helpers.map((h) => [h.id, h.description, h.status])).toEqual([
+      ['t1', 'Read the invoices', 'working'],
+      ['t2', 'Check the tests', 'working'],
+    ]);
+    expect(helpers[0].type).toBe('general-purpose');
+    task('task_progress', {
+      task_id: 't1',
+      description: 'Read the invoices',
+      last_tool_name: 'Read',
+      usage: {},
+    });
+    task('task_notification', {
+      task_id: 't2',
+      status: 'failed',
+      summary: 'No tests found',
+      output_file: '',
+    });
+    await tick();
+    helpers = manager.get('billing')!.helpers!;
+    expect(helpers[0]).toMatchObject({ status: 'working', lastTool: 'Read' });
+    expect(helpers[1]).toMatchObject({
+      status: 'failed',
+      summary: 'No tests found',
+    });
+    task('task_notification', {
+      task_id: 't1',
+      status: 'completed',
+      summary: 'Three invoices',
+      output_file: '',
+    });
+    await tick();
+    expect(manager.get('billing')!.helpers![0]).toMatchObject({
+      status: 'done',
+      summary: 'Three invoices',
+    });
+    expect(manager.get('billing')!.helpers![0].lastTool).toBeUndefined();
+    expect(texts(manager, 'billing')).toEqual(
+      expect.arrayContaining([
+        'Helper started: Read the invoices',
+        'Helper failed: Check the tests',
+        'Helper finished: Read the invoices',
+      ]),
+    );
+  });
+
+  it('keeps the working helpers and only the latest that ended', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    for (let i = 0; i < 20; i++) {
+      sessions[0].emit({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: `t${i}`,
+        task_type: 'local_agent',
+        description: `job ${i}`,
+      });
+      if (i < 18)
+        sessions[0].emit({
+          type: 'system',
+          subtype: 'task_notification',
+          task_id: `t${i}`,
+          status: 'completed',
+          summary: '',
+          output_file: '',
+        });
+    }
+    await tick();
+    const helpers = manager.get('billing')!.helpers!;
+    expect(helpers.length).toBeLessThanOrEqual(12);
+    expect(
+      helpers.filter((h) => h.status === 'working').map((h) => h.id),
+    ).toEqual(['t18', 't19']);
+  });
+});
+
 describe('AgentManager, permission mode', () => {
   it('asks for Manual (default) mode explicitly, never Bypass', () => {
     const { queryFn, sessions } = fakeQuery();

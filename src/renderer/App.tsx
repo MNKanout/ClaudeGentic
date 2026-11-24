@@ -8,7 +8,9 @@ import {
 } from 'react';
 import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
+import { FlowView } from './FlowView';
 import { Login } from './Login';
+import { Segmented } from './Segmented';
 import PluginsPage from './PluginsView';
 import { ProjectTiles } from './ProjectsView';
 import { Settings } from './Settings';
@@ -79,6 +81,8 @@ export function App() {
   const [sidebarFolded, setSidebarFolded] =
     usePersistentFlag('vo-fold-sidebar');
   const [chatFolded, setChatFolded] = usePersistentFlag('vo-fold-chat');
+  // The Agents view as cards, instead of the Flow (who works for whom).
+  const [cardsOn, setCardsOn] = usePersistentFlag('vo-agents-cards');
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.code !== 'KeyB') return;
@@ -324,6 +328,20 @@ export function App() {
             mic.status === 'error' &&
             mic.detail && <p className="banner banner-error">{mic.detail}</p>}
 
+          {view === 'agents' && !pluginsOpen && !showSettings && (
+            <div className="agents-toolbar">
+              <Segmented
+                label="Show agents as"
+                options={[
+                  { value: 'flow', label: 'Flow' },
+                  { value: 'cards', label: 'Cards' },
+                ]}
+                value={cardsOn ? 'cards' : 'flow'}
+                onChange={(v) => setCardsOn(v === 'cards')}
+                testId="agents-as"
+              />
+            </div>
+          )}
           {pluginsOpen ? (
             showSettings ? null : (
               <PluginsPage />
@@ -343,6 +361,17 @@ export function App() {
               agents={state.agents}
               onPick={(name) => window.api.setTarget({ project: name })}
             />
+          ) : view === 'agents' && !cardsOn ? (
+            showSettings ? null : (
+              <FlowView
+                agents={state.agents}
+                projects={state.projects}
+                orchestratorBusy={state.orchestratorBusy}
+                orchestratorTurn={state.orchestratorTurn}
+                target={state.target}
+                onTarget={(next) => window.api.setTarget(next)}
+              />
+            )
           ) : visibleAgents.length === 0 ? (
             <div className="empty-state">
               <span className="empty-state-icon" aria-hidden="true">

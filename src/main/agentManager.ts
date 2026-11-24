@@ -170,6 +170,8 @@ export type Outcome = 'done' | 'error';
 
 // The chat pane shows this as the agent's conversation, so keep a fair amount.
 const MAX_ACTIVITY = 200;
+// Helpers kept per agent: all that work, and the latest that ended.
+const MAX_HELPERS = 12;
 const DEFAULT_MAX_AGENTS = 4;
 const MAX_TEXT = 300;
 // The agent's own words (its messages and its answer) are its conversation
@@ -551,6 +553,7 @@ export class AgentManager extends EventEmitter {
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         approvals: [],
+        ...(options?.fromHuman ? {} : { lastOrder: Date.now() }),
       },
       queue,
       session: { close: () => {}, setPermissionMode: async () => {} },
@@ -600,6 +603,13 @@ export class AgentManager extends EventEmitter {
               : undefined,
           ),
           canUseTool,
+          // Claude Code's own instructions, plus what it is here: the lead
+          // of its project or chat, under the user's main orchestrator.
+          systemPrompt: {
+            type: 'preset',
+            preset: 'claude_code',
+            append: leadBrief(project),
+          },
           // An explicit mode: a project's own settings may not pick one for
           // an agent started by voice.
           permissionMode: SDK_MODE[mode],
@@ -737,7 +747,16 @@ export class AgentManager extends EventEmitter {
     }
     this.push(agent, userMessage(text, fromHuman));
     agent.view.status = 'working';
+    if (!fromHuman) agent.view.lastOrder = Date.now();
     this.log(agent, `Follow-up: ${text}`, fromHuman ? 'you' : 'orchestrator');
+  }
+
+  // Its report went up to the orchestrator (main.ts).
+  markReported(id: string): void {
+    const agent = this.byId(id);
+    if (!agent) return;
+    agent.view.lastReport = Date.now();
+    this.changed();
   }
 
   // Messages wait until the session's login is confirmed, in order.
@@ -1110,6 +1129,13 @@ export class AgentManager extends EventEmitter {
       }
     } else if (
       message.type === 'system' &&
+      (message.subtype === 'task_started' ||
+        message.subtype === 'task_progress' ||
+        message.subtype === 'task_notification')
+    ) {
+      this.helperEvent(agent, message);
+    } else if (
+      message.type === 'system' &&
       message.subtype === 'permission_denied'
     ) {
       // Denials we made ourselves are already logged by canUseTool.
@@ -1141,6 +1167,61 @@ export class AgentManager extends EventEmitter {
     }
   }
 
+  // A helper (Claude Code sub agent) the lead started, working or ending.
+  // Shell commands and other background tasks aren't helpers.
+  private helperEvent(
+    agent: Agent,
+    message: Extract<
+      SDKMessage,
+      { subtype: 'task_started' | 'task_progress' | 'task_notification' }
+    >,
+  ): void {
+    const helpers = (agent.view.helpers ??= []);
+    const known = helpers.find((h) => h.id === message.task_id);
+    if (message.subtype === 'task_started') {
+      const isAgent =
+        message.task_type === 'local_agent' || Boolean(message.subagent_type);
+      if (!isAgent || message.ambient || message.skip_transcript || known)
+        return;
+      helpers.push({
+        id: message.task_id,
+        description: truncate(message.description || 'A helper', 120),
+        ...(message.subagent_type ? { type: message.subagent_type } : {}),
+        status: 'working',
+        startedAt: Date.now(),
+      });
+      // Keep the working ones, and the latest that ended.
+      while (helpers.length > MAX_HELPERS) {
+        const old = helpers.findIndex((h) => h.status !== 'working');
+        if (old < 0) break;
+        helpers.splice(old, 1);
+      }
+      this.log(agent, `Helper started: ${message.description}`, 'note');
+      return;
+    }
+    if (!known) return;
+    if (message.subtype === 'task_progress') {
+      if (message.last_tool_name) known.lastTool = message.last_tool_name;
+      if (message.summary) known.summary = truncate(message.summary, 160);
+      this.changed();
+      return;
+    }
+    known.status =
+      message.status === 'completed'
+        ? 'done'
+        : message.status === 'failed'
+          ? 'failed'
+          : 'stopped';
+    known.endedAt = Date.now();
+    known.lastTool = undefined;
+    if (message.summary) known.summary = truncate(message.summary, 160);
+    this.log(
+      agent,
+      `Helper ${known.status === 'done' ? 'finished' : known.status}: ${known.description}`,
+      'note',
+    );
+  }
+
   private log(agent: Agent, text: string, kind: ActivityKind = 'note'): void {
     agent.view.activity.push({
       time: Date.now(),
@@ -1158,6 +1239,20 @@ export class AgentManager extends EventEmitter {
   private changed(): void {
     this.emit('change');
   }
+}
+
+// What every agent is told about its place: the one lead (mini boss) of its
+// project or chat. The main orchestrator hands it the user's work and reads
+// its report to the user; it hands parts to its own helpers (Claude Code's
+// sub agents), whose full results come back to it.
+export function leadBrief(project: string): string {
+  return `You are the lead agent for "${project}" in Voice Orchestrator, a voice app. The user talks to a main orchestrator, which hands work to one lead per project or chat: you. Messages come from the user directly, or from the orchestrator on their behalf.
+- For work that splits into independent parts, or needs a fresh context, hand those parts to helpers with the Agent tool. They work in this same folder, and their full results come back to you. Do small or tightly linked work yourself.
+- When you finish a piece of work (not a quick answer), end your reply with a short report in plain words:
+  Findings: what you found or did, the important parts only.
+  Decisions needed: numbered questions only the user can answer, or "none".
+  Next steps: what you'd do next.
+  The orchestrator reads this report to the user, who may not be looking at the screen.`;
 }
 
 // One-line summary of a tool call, e.g. "Read src/main.ts" or "Bash: ls -la".

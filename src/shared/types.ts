@@ -70,6 +70,23 @@ export type ActivityKind =
   | 'note';
 export type ActivityEntry = { time: number; text: string; kind?: ActivityKind };
 
+// A helper an agent (a lead) started: Claude Code's own sub agent, working
+// in the same folder and handing its full result back to the lead.
+export type HelperView = {
+  id: string;
+  // What the lead asked it to do (its short description).
+  description: string;
+  // Its kind ("general-purpose", or a plugin's agent like "jobagento:cvWriter").
+  type?: string;
+  status: 'working' | 'done' | 'failed' | 'stopped';
+  startedAt: number;
+  endedAt?: number;
+  // Its last step, while working ("Read", "WebFetch").
+  lastTool?: string;
+  // How it ended, in a line.
+  summary?: string;
+};
+
 export type AgentView = {
   // Unique agent/subagent identifier (for the first agent in a project this
   // equals `project`, e.g. "billing"; additional concurrent task subagents in
@@ -93,6 +110,12 @@ export type AgentView = {
   model?: string;
   effort?: EffortLevel;
   approvals: ApprovalView[];
+  // The helpers it started, newest last (finished ones are kept for a while).
+  helpers?: HelperView[];
+  // When the orchestrator last handed it work, and when its report last went
+  // up to the orchestrator (the Flow view's moving links).
+  lastOrder?: number;
+  lastReport?: number;
 };
 
 export type TranscriptEntry = {
@@ -157,6 +180,8 @@ export type AppState = {
   agents: AgentView[];
   transcript: TranscriptEntry[];
   orchestratorBusy: boolean;
+  // What it's answering: the user's words, or a lead's report.
+  orchestratorTurn?: 'user' | 'report';
   voice: VoiceState;
   // Whether the user turned voice on (it starts off). Off: no microphone, no
   // speech, no voice process.

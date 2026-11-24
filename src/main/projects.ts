@@ -113,8 +113,8 @@ type AgentsLike = {
 };
 
 // The user's own words to the picked agent, or to the picked project: its
-// most recent running agent, or a new one started with the words as its task
-// (through the agent limit). Returns true, or the line to say instead.
+// lead, started with the words as its task if it isn't running (through the
+// agent limit). Returns true, or the line to say instead.
 export function sendToTarget(
   agents: AgentsLike,
   projects: ProjectInfo[],
@@ -146,8 +146,8 @@ export function sendToTarget(
   const project = projects.find((p) => p.name === name && !p.missing);
   if (!project) return `${name} is no longer a project.`;
   try {
+    // Its lead, started again (a project or chat has one lead).
     agents.start(project.name, projectFolder(project), text, {
-      newAgent: true,
       fromHuman: true,
     });
     return true;

@@ -25,7 +25,6 @@ import type {
   Mode,
   ModeSource,
   ModelOption,
-  Provider,
 } from '../shared/types';
 import type { RawModelInfo } from '../shared/models';
 import {
@@ -126,9 +125,6 @@ export type ModeSettings = {
   protectedDir?: string;
   // Isolated Claude config directory (CLAUDE_CONFIG_DIR) for standalone login.
   claudeConfigDir?: string;
-  // Active provider ('claude' or 'antigravity'). When isolated or Antigravity,
-  // ~/.claude is never exempted from workspace boundary checks.
-  provider?: Provider;
   // The deny and ask rules from Claude's settings for an agent in `cwd`.
   rules?: (cwd: string) => Rules;
   // Why Claude's settings for an agent in `cwd` could bill something other
@@ -185,7 +181,6 @@ export class AgentManager extends EventEmitter {
   private effortOverrides = new Map<string, EffortLevel>();
   private protectedDir?: string;
   private claudeConfigDir?: string;
-  private provider: Provider;
   private leavesExemptDir: string | null | undefined;
   private rules: (cwd: string) => Rules;
   private billing: (cwd: string) => string | undefined;
@@ -214,11 +209,9 @@ export class AgentManager extends EventEmitter {
     );
     this.protectedDir = settings.protectedDir;
     this.claudeConfigDir = settings.claudeConfigDir;
-    this.provider = settings.provider ?? 'claude';
-    this.leavesExemptDir =
-      settings.claudeConfigDir || settings.provider === 'antigravity'
-        ? null
-        : undefined;
+    // With the app's own Claude folder, ~/.claude is outside like any other
+    // folder; without it (tests), ~/.claude is left to the SDK's checks.
+    this.leavesExemptDir = settings.claudeConfigDir ? null : undefined;
     this.rules =
       settings.rules ??
       ((cwd) => settingsRules(cwd, undefined, this.claudeConfigDir));
@@ -591,13 +584,11 @@ export class AgentManager extends EventEmitter {
     }
     agent.session = session;
     // Confirm the login before the task goes out: nothing is billed before.
-    agent.ready = checkAccount(session, undefined, this.provider).then(
-      (reason) => {
-        if (!reason) return true;
-        this.stop(agent, reason);
-        return false;
-      },
-    );
+    agent.ready = checkAccount(session).then((reason) => {
+      if (!reason) return true;
+      this.stop(agent, reason);
+      return false;
+    });
     this.push(agent, userMessage(task, false));
     void this.consume(agent, session);
     return { outcome: 'started', id };

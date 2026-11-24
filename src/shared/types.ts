@@ -1,21 +1,15 @@
 // Types shared by the main process (Node) and the renderer (React).
 
-// Supported coding agent providers.
-export const PROVIDERS = ['claude', 'antigravity'] as const;
-export type Provider = (typeof PROVIDERS)[number];
-
-// Canonical thinking / reasoning effort levels supported across providers.
+// Thinking / reasoning effort levels.
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
 export type ModelOption = {
-  // Wire model ID (for Antigravity: base model value like 'gemini-4-neon' or
-  // 'gemini-3.8-flash'; for Claude: SDK value like 'haiku', 'sonnet', 'opus',
-  // or full model ID).
+  // SDK model value such as 'haiku', 'sonnet', 'opus', or a full model ID.
   id: string;
   name: string;
   // Supported thinking/effort levels for this model; empty/undefined if fixed
-  // or unsupported (e.g. Antigravity Orchestrator models have a fixed budget).
+  // or unsupported.
   efforts?: EffortLevel[];
 };
 
@@ -27,7 +21,6 @@ export type AuthStatus =
   | 'error';
 
 export type AuthState = {
-  provider?: Provider;
   status: AuthStatus;
   account?: string;
   plan?: string;
@@ -117,8 +110,7 @@ export type AppState = {
   voiceOn: boolean;
   // The mode new agents get when neither they nor their project set one.
   globalMode: Mode;
-  // Live models offered by the active provider session (fetched from agy acp
-  // or Claude SDK supportedModels()).
+  // Models the Claude SDK offers (supportedModels()).
   availableModels: ModelOption[];
   // Current live model and effort of the orchestrator (may be changed live
   // from the chat bar or Settings).
@@ -137,7 +129,7 @@ export type AppState = {
 export const MAX_AGENTS_LIMIT = 12;
 
 // The settings the Settings panel shows and changes (saved to the config
-// file). Model & effort fields reflect the active provider.
+// file).
 export type Settings = {
   // How many agents may run at once.
   maxAgents: number;
@@ -171,7 +163,7 @@ export type RendererApi = {
   // The voice switch: on starts the voice process (and the microphone),
   // off stops it and releases the microphone.
   setVoice(on: boolean): void;
-  // The Settings panel saves maxAgents and the active provider's model/effort
+  // The Settings panel saves maxAgents and the model/effort
   // defaults; the workspace is picked in the Mac's folder dialog (pickWorkspace).
   saveSettings(change: SettingsChange): void;
   // Live-switch the orchestrator's model and/or effort from the chat bar.
@@ -209,10 +201,9 @@ export type RendererApi = {
   stopAgent(agentId: string): void;
   // Start a stopped agent again (same id, its first task).
   restartAgent(agentId: string): void;
-  // Standalone provider authentication.
-  signIn(provider: Provider): Promise<void>;
+  // The app's own Claude login.
+  signIn(): Promise<void>;
   signOut(): Promise<void>;
-  switchProvider(provider: Provider): Promise<void>;
   // True only when the app was started for an automated test.
   testMode: boolean;
 };

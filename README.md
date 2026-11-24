@@ -13,7 +13,7 @@ A personal Mac app for talking to an orchestrator that starts and checks Claude 
 
   The app looks for it in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and your `PATH`.
 
-- Either **Claude Code** (with a Claude Pro or Max subscription) or **Antigravity** (`agy`, with a Google AI subscription). On first start, the app asks you to sign in directly using a standalone login inside `~/.voice-orchestrator` (`claude/` or `antigravity/`), so your global `~/.claude` and `~/.gemini` settings are never touched. Claude agents still follow your own setup in `~/.claude`: the deny and ask rules in `~/.claude/settings.json` apply to them, and your global `~/.claude/CLAUDE.md` is linked into the app's Claude folder so they read it. Hooks in `~/.claude` are not run, since a hook could act outside an agent's folder. All paid API key and cloud backend environment variables (`ANTHROPIC_*`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_*`, `AWS_BEARER_TOKEN_BEDROCK`) are stripped from every session, so usage never bills a pay-as-you-go API key.
+- **Claude Code** with a Claude Pro or Max subscription. On first start, the app asks you to sign in with its own login inside `~/.voice-orchestrator/claude`, so your global `~/.claude` login is never touched. Claude agents still follow your own setup in `~/.claude`: the deny and ask rules in `~/.claude/settings.json` apply to them, and your global `~/.claude/CLAUDE.md` is linked into the app's Claude folder so they read it. Hooks in `~/.claude` are not run, since a hook could act outside an agent's folder. All paid API key and cloud backend environment variables (`ANTHROPIC_*`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_*`, `AWS_BEARER_TOKEN_BEDROCK`) are stripped from every session, so usage never bills a pay-as-you-go API key.
 
 ## First run
 
@@ -40,21 +40,19 @@ The app opens with voice off: the microphone isn't touched and the voice process
 - **Announcements.** The app says when an agent is done, when it stopped with an error, and when it needs your approval. It never starts these while you are talking: it waits until you finish.
 - **Approvals.** In Manual mode an agent asks before anything risky, for example "billing wants to run npm. Answer yes or no for billing." Answer yes or no out loud, say "allow billing" or "deny billing", or click Allow or Deny on its card. Only your own words or clicks can approve. A reply the app may have heard while it was talking (its own voice coming back) can't approve anything; it asks again instead.
 - **Permission modes.** Manual (asks first), Accept edits (may change files in its project), and Auto (Claude's safety classifier decides). Set the global mode in Settings, or one agent's mode on its card or by voice: "switch billing to accept edits", "set everything to manual". Bypass (never asks) can only be set by clicking an agent's card and confirming, or for a project in the config file. Never by voice and never globally.
-- **Settings.** The Settings button at the top opens the panel. "Agents at once" (1 to 12, 4 by default) caps how many agents run at the same time, because each one is its own Claude Code process. At the limit, the agent that finished the longest ago is closed to make room (its card keeps the last result); if every agent is still working, the new one is refused and the orchestrator says so. The global mode, plus the active provider's orchestrator and default agent model and thinking effort, are set here too. Each setting is saved to the config file.
-- **Model and thinking effort.** Pick the model and thinking effort for the orchestrator and default agents in Settings, switch the active orchestrator or targeted agent live from the bar above the chat input, or override an individual agent's model and thinking effort on its card. Supported models and effort levels come directly from the active provider session.
+- **Settings.** The Settings button at the top opens the panel. "Agents at once" (1 to 12, 4 by default) caps how many agents run at the same time, because each one is its own Claude Code process. At the limit, the agent that finished the longest ago is closed to make room (its card keeps the last result); if every agent is still working, the new one is refused and the orchestrator says so. The global mode, plus the orchestrator and default agent model and thinking effort, are set here too. Each setting is saved to the config file.
+- **Model and thinking effort.** Pick the model and thinking effort for the orchestrator and default agents in Settings, switch the active orchestrator or targeted agent live from the bar above the chat input, or override an individual agent's model and thinking effort on its card. Supported models and effort levels come directly from the Claude SDK.
 - **The workspace folder.** In Settings, "Change folder…" opens the Mac's folder dialog. Agents work in that folder, or in a project folder inside it, and are locked in: in every mode, Bypass included, their file tools can't read or change anything outside their own folder, and their shell commands run in the macOS sandbox, which can't read your home folder (or other disks) outside it or write anywhere outside it. System folders such as `/usr` stay readable so programs run, and so do `~/.gitconfig`, `~/.config/git` and the folders where tools are installed for you (`~/.local/bin`, `~/.nvm`, `~/.cargo/bin` and the like). A command that names a path outside is refused without asking: no answer can take an agent out of its folder. Other commands are asked about as usual, and even if you allow one, the sandbox still keeps it inside. One cost: tools that keep a cache in your home folder fail inside an agent for now, for example `npm install` (`~/.npm`) and `uv run` (`~/.cache/uv`). The home folder itself, a folder that holds it, `~/.voice-orchestrator`, `~/.claude` and `~/.gemini` can't be picked. Changing the folder stops the agents that are running.
-- **Provider and account.** At the top of Settings, you can see your active provider and plan, switch between Claude and Google (Antigravity), or sign out.
+- **Account.** At the top of Settings, you can see your Claude plan, or sign out.
 - **The transcript** on the right shows what you said (marked "spoken") or typed, the orchestrator's replies, and the app's own lines (approvals, confirmations, announcements). Errors are red.
 
 ## The config file
 
-`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`provider`, `maxAgents`, `workspace`, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
+`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, `workspace`, the models, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
 
 ```json
 {
-  "provider": "claude",
   "orchestratorModel": "haiku",
-  "antigravityOrchestratorModel": "gemini-3.8-flash",
   "defaultPermissionMode": "manual",
   "workspace": "~/dev",
   "maxAgents": 4,
@@ -66,15 +64,10 @@ The app opens with voice off: the microphone isn't touched and the voice process
 }
 ```
 
-- `provider`: active provider (`claude` or `antigravity`), set when you sign in on the startup screen or switch providers in Settings.
 - `orchestratorModel`: the model the Claude orchestrator uses, such as `haiku` or `sonnet`.
 - `orchestratorEffort`: optional thinking effort (`low`, `medium`, `high`, `xhigh`, `max`) for the Claude orchestrator.
-- `agentModel`: optional default model for newly started Claude agents (provider default when omitted).
+- `agentModel`: optional default model for newly started Claude agents (Claude Code's default when omitted).
 - `agentEffort`: optional default thinking effort for newly started Claude agents.
-- `antigravityOrchestratorModel`: the model the Antigravity orchestrator uses, such as `gemini-3.8-flash`.
-- `antigravityOrchestratorEffort`: optional thinking effort for the Antigravity orchestrator.
-- `antigravityAgentModel`: optional default model for newly started Antigravity agents.
-- `antigravityAgentEffort`: optional default thinking effort for newly started Antigravity agents.
 - `defaultPermissionMode`: the global mode at startup (the last one set), `manual`, `acceptEdits` or `auto`.
 - `workspace`: the folder agents work in, whose subfolders are your projects. Set it with "Change folder…" in Settings. (Older files that call it `projectsRoot` still work.)
 - `maxAgents`: how many agents may run at once, 1 to 12.

@@ -10,7 +10,7 @@ import type {
   McpSdkServerConfigWithInstance,
   SDKMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { EffortLevel, Provider } from '../shared/types';
+import type { EffortLevel } from '../shared/types';
 import { normalizeSupportedModels } from '../shared/models';
 import type { QueryFn } from './agentManager';
 import {
@@ -74,7 +74,6 @@ export class Orchestrator extends EventEmitter {
     // It loads no settings files, but managed settings still apply.
     billing?: () => string | undefined,
     private claudeConfigDir?: string,
-    private provider: Provider = 'claude',
     private effort?: EffortLevel,
     private contextProvider?: () => Promise<string> | string,
   ) {
@@ -254,21 +253,19 @@ export class Orchestrator extends EventEmitter {
     this.session = session;
     // Confirm the login before anything is sent: a session that would bill
     // something other than the user's subscription is closed unused.
-    this.ready = checkAccount(session, undefined, this.provider).then(
-      (reason) => {
-        if (reason && this.session === session) {
-          this.emit('failure', reason);
-          this.queue?.close();
-          session.close();
-          this.queue = undefined;
-          this.session = undefined;
-          this.setBusy(false);
-        } else if (!reason && this.session === session) {
-          void this.fetchModels(session);
-        }
-        return reason;
-      },
-    );
+    this.ready = checkAccount(session).then((reason) => {
+      if (reason && this.session === session) {
+        this.emit('failure', reason);
+        this.queue?.close();
+        session.close();
+        this.queue = undefined;
+        this.session = undefined;
+        this.setBusy(false);
+      } else if (!reason && this.session === session) {
+        void this.fetchModels(session);
+      }
+      return reason;
+    });
     // Flags about the old session's turn mean nothing to a new session.
     this.interrupted = false;
     this.apiErrorReported = false;
@@ -283,7 +280,7 @@ export class Orchestrator extends EventEmitter {
       const models = normalizeSupportedModels(raw);
       if (models.length > 0) this.emit('models', models);
     } catch {
-      // Keep fallback model list if the provider doesn't support querying models.
+      // Keep the fallback model list if the SDK can't list its models.
     }
   }
 

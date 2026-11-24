@@ -18,13 +18,12 @@ import {
   DEFAULT_CONFIG,
   KOKORO_VOICES,
   SettingsUpdateSchema,
-  antigravityDataDir,
-  applyProviderModelUpdate,
+  applyModelUpdate,
   claudeDataDir,
   expandHome,
   linkUserClaudeMd,
   loadConfig,
-  providerModelConfig,
+  modelConfig,
   saveConfig,
 } from './config';
 
@@ -52,7 +51,6 @@ describe('loadConfig', () => {
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(DEFAULT_CONFIG);
     expect(DEFAULT_CONFIG).toEqual({
       orchestratorModel: 'haiku',
-      antigravityOrchestratorModel: 'gemini-3.8-flash',
       defaultPermissionMode: 'manual',
       workspace: '~/dev',
       maxAgents: 4,
@@ -275,85 +273,51 @@ describe('workspace', () => {
   });
 });
 
-describe('provider config and data dirs', () => {
-  it('accepts claude or antigravity provider and rejects unknown ones', () => {
-    expect(loadConfig(write({ provider: 'claude' })).config.provider).toBe(
-      'claude',
+describe('files from the version with Google agents', () => {
+  it('still load: the provider choice and Google model fields are dropped', () => {
+    const { config, error } = loadConfig(
+      write({
+        provider: 'antigravity',
+        orchestratorModel: 'sonnet',
+        antigravityOrchestratorModel: 'gemini-4-neon',
+        antigravityOrchestratorEffort: 'low',
+        antigravityAgentModel: 'gemini-4-argon',
+        antigravityAgentEffort: 'high',
+      }),
     );
-    expect(loadConfig(write({ provider: 'antigravity' })).config.provider).toBe(
-      'antigravity',
-    );
-    expect(loadConfig(write({ provider: 'openai' })).error).toContain(
-      'provider',
-    );
-  });
-
-  it('validates antigravityOrchestratorModel', () => {
+    expect(error).toBeUndefined();
+    expect(config.orchestratorModel).toBe('sonnet');
     expect(
-      loadConfig(write({ antigravityOrchestratorModel: 'gemini-3.8-pro' }))
-        .config.antigravityOrchestratorModel,
-    ).toBe('gemini-3.8-pro');
-    expect(
-      loadConfig(write({ antigravityOrchestratorModel: 'bad model!' })).error,
-    ).toContain('antigravityOrchestratorModel');
+      Object.keys(config).some((k) => /provider|antigravity/.test(k)),
+    ).toBe(false);
   });
 
-  it('computes standalone claude and antigravity data directories inside appDir', () => {
-    expect(claudeDataDir('/tmp/vo-app')).toBe(
-      path.join('/tmp/vo-app', 'claude'),
+  it('keeps the Claude login folder inside the app folder', () => {
+    expect(claudeDataDir('/Users/me/.voice-orchestrator')).toBe(
+      '/Users/me/.voice-orchestrator/claude',
     );
-    expect(antigravityDataDir('/tmp/vo-app')).toBe(
-      path.join('/tmp/vo-app', 'antigravity'),
-    );
-  });
-
-  it('loads legacy config files without provider or antigravityOrchestratorModel and roundtrips provider', () => {
-    const legacy = loadConfig(write({ orchestratorModel: 'sonnet' }));
-    expect(legacy.error).toBeUndefined();
-    expect(legacy.config.provider).toBeUndefined();
-    expect(legacy.config.antigravityOrchestratorModel).toBe('gemini-3.8-flash');
-
-    const file = tempFile();
-    saveConfig({ ...DEFAULT_CONFIG, provider: 'antigravity' }, file);
-    expect(loadConfig(file).config.provider).toBe('antigravity');
-
-    expect(loadConfig(write({ provider: null })).error).toContain('provider');
   });
 });
 
 describe('model and effort config fields', () => {
   it('loads and validates new model and effort fields while preserving legacy compatibility', () => {
     const file = write({
-      provider: 'antigravity',
       orchestratorModel: 'sonnet',
       orchestratorEffort: 'medium',
       agentModel: 'opus',
       agentEffort: 'max',
-      antigravityOrchestratorModel: 'gemini-4-neon',
-      antigravityOrchestratorEffort: 'high',
-      antigravityAgentModel: 'gemini-4-argon',
-      antigravityAgentEffort: 'low',
     });
     const { config, error } = loadConfig(file);
     expect(error).toBeUndefined();
     expect(config.orchestratorEffort).toBe('medium');
     expect(config.agentModel).toBe('opus');
     expect(config.agentEffort).toBe('max');
-    expect(config.antigravityOrchestratorEffort).toBe('high');
-    expect(config.antigravityAgentModel).toBe('gemini-4-argon');
-    expect(config.antigravityAgentEffort).toBe('low');
 
-    expect(providerModelConfig(config, 'claude')).toEqual({
+    expect(modelConfig(config)).toEqual({
       orchestratorModel: 'sonnet',
       orchestratorEffort: 'medium',
       agentModel: 'opus',
       agentEffort: 'max',
-    });
-    expect(providerModelConfig(config, 'antigravity')).toEqual({
-      orchestratorModel: 'gemini-4-neon',
-      orchestratorEffort: 'high',
-      agentModel: 'gemini-4-argon',
-      agentEffort: 'low',
     });
   });
 
@@ -377,37 +341,27 @@ describe('model and effort config fields', () => {
     ).toBe(false);
   });
 
-  it('updates active provider model/effort settings without clobbering the other provider', () => {
+  it('maps a Settings change onto the model and effort fields', () => {
     const parsed = SettingsUpdateSchema.parse({
       orchestratorModel: 'opus',
       orchestratorEffort: 'xhigh',
       agentModel: null,
       agentEffort: 'medium',
     });
-    const claudePatch = applyProviderModelUpdate('claude', parsed);
-    expect(claudePatch).toEqual({
+    expect(applyModelUpdate(parsed)).toEqual({
       orchestratorModel: 'opus',
       orchestratorEffort: 'xhigh',
       agentModel: undefined,
       agentEffort: 'medium',
     });
-
-    const agyPatch = applyProviderModelUpdate('antigravity', {
-      orchestratorModel: '',
-      orchestratorEffort: null,
-      agentModel: 'gemini-4-neon',
-      agentEffort: null,
-    });
-    expect(agyPatch).toEqual({
-      antigravityOrchestratorModel: 'gemini-3.8-flash',
-      antigravityOrchestratorEffort: undefined,
-      antigravityAgentModel: 'gemini-4-neon',
-      antigravityAgentEffort: undefined,
+    // An empty orchestrator model goes back to the default.
+    expect(applyModelUpdate({ orchestratorModel: '' })).toEqual({
+      orchestratorModel: 'haiku',
     });
   });
 
   it('keeps backwards compatibility with pre-feature config.json files and rejects privileged/injection inputs', () => {
-    // Legacy config using projectsRoot and omitting provider + all new model/effort fields.
+    // Legacy config using projectsRoot and omitting the model/effort fields.
     const legacy = write({
       projectsRoot: '~/code',
       orchestratorModel: 'sonnet',
@@ -416,8 +370,6 @@ describe('model and effort config fields', () => {
     const loaded = loadConfig(legacy);
     expect(loaded.error).toBeUndefined();
     expect(loaded.config.workspace).toBe('~/code');
-    expect(loaded.config.provider).toBeUndefined();
-    expect(loaded.config.antigravityOrchestratorModel).toBe('gemini-3.8-flash');
     expect(loaded.config.orchestratorEffort).toBeUndefined();
     expect(loaded.config.agentModel).toBeUndefined();
     expect(loaded.config.agentEffort).toBeUndefined();

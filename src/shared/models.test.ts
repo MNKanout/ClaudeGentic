@@ -50,7 +50,7 @@ describe('models helpers', () => {
     });
   });
 
-  it('resolves efforts per model and falls back cleanly for provider default', () => {
+  it('resolves efforts per model and falls back cleanly for the default model', () => {
     expect(supportedEffortsFor(CLAUDE_FALLBACK_MODELS, 'haiku')).toEqual([]);
     expect(supportedEffortsFor(CLAUDE_FALLBACK_MODELS, 'opus')).toEqual([
       'low',
@@ -78,9 +78,7 @@ describe('models helpers', () => {
         'gemini-3.8-flash-low',
       )?.id,
     ).toBe('gemini-3.8-flash');
-    expect(modelDisplayName(CLAUDE_FALLBACK_MODELS, undefined)).toBe(
-      'Provider default',
-    );
+    expect(modelDisplayName(CLAUDE_FALLBACK_MODELS, undefined)).toBe('Default');
     expect(modelDisplayName(CLAUDE_FALLBACK_MODELS, 'sonnet')).toBe('Sonnet');
     expect(
       withCurrentModel(CLAUDE_FALLBACK_MODELS, 'claude-custom-1').at(-1),

@@ -1,9 +1,4 @@
-import {
-  EFFORT_LEVELS,
-  type EffortLevel,
-  type ModelOption,
-  type Provider,
-} from './types';
+import { EFFORT_LEVELS, type EffortLevel, type ModelOption } from './types';
 
 export type RawModelInfo = {
   value: string;
@@ -22,24 +17,9 @@ export const CLAUDE_FALLBACK_MODELS: ModelOption[] = [
   { id: 'haiku', name: 'Haiku', efforts: [] },
 ];
 
-export const ANTIGRAVITY_FALLBACK_MODELS: ModelOption[] = [
-  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: ['low'] },
-  {
-    id: 'gemini-4-neon',
-    name: 'Gemini 4 Neon',
-    efforts: ['low', 'medium', 'high', 'xhigh'],
-  },
-  {
-    id: 'gemini-4-argon',
-    name: 'Gemini 4 Argon',
-    efforts: ['low', 'medium', 'high'],
-  },
-];
-
-export function fallbackModels(provider: Provider): ModelOption[] {
-  return provider === 'antigravity'
-    ? ANTIGRAVITY_FALLBACK_MODELS
-    : CLAUDE_FALLBACK_MODELS;
+// The models offered before the SDK has answered with its own list.
+export function fallbackModels(): ModelOption[] {
+  return CLAUDE_FALLBACK_MODELS;
 }
 
 const EFFORT_SET = new Set<string>(EFFORT_LEVELS);
@@ -130,7 +110,7 @@ export function supportedEffortsFor(
 }
 
 export function modelDisplayName(models: ModelOption[], id?: string): string {
-  if (!id) return 'Provider default';
+  if (!id) return 'Default';
   return findModelOption(models, id)?.name ?? id;
 }
 

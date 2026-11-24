@@ -701,7 +701,6 @@ describe('Orchestrator model and effort controls', () => {
       'sonnet',
       () => undefined,
       undefined,
-      'claude',
       'high',
     );
     const modelsEvents: ModelOption[][] = [];
@@ -911,7 +910,6 @@ describe('Orchestrator model and effort controls', () => {
       'haiku',
       () => undefined,
       undefined,
-      'claude',
       undefined,
       async () => {
         count++;
@@ -941,7 +939,6 @@ describe('Orchestrator model and effort controls', () => {
       'haiku',
       () => undefined,
       undefined,
-      'claude',
       undefined,
       async () => {
         call++;

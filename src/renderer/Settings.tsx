@@ -11,7 +11,6 @@ import {
   MAX_AGENTS_LIMIT,
   type Mode,
   type ModelOption,
-  type Provider,
   type Settings as SettingsState,
 } from '../shared/types';
 import { MODE_NAME } from './AgentCard';
@@ -19,11 +18,6 @@ import { XIcon } from './icons';
 
 // Bypass is never global: it is set on one card at a time.
 const GLOBAL_MODES: Mode[] = ['manual', 'acceptEdits', 'auto'];
-
-const PROVIDER_NAME: Record<Provider, string> = {
-  claude: 'Claude',
-  antigravity: 'Google (Antigravity)',
-};
 
 // The Settings panel. Changes are saved to the config file at once and apply
 // to the next agent started.
@@ -62,10 +56,6 @@ export function Settings({
       setAccountPending(false);
     }
   };
-
-  const provider = auth.provider ?? 'claude';
-  const otherProvider: Provider =
-    provider === 'claude' ? 'antigravity' : 'claude';
 
   const orchSelected =
     findModelOption(availableModels, settings.orchestratorModel)?.id ??
@@ -149,32 +139,19 @@ export function Settings({
       </div>
 
       <div className="settings-group">
-        <h3 className="settings-group-title">Account &amp; Provider</h3>
+        <h3 className="settings-group-title">Account</h3>
         <div className="setting-row setting-provider">
           <span className="setting-name">Account</span>
           <div className="setting-control-stack">
             <div className="provider-summary-row">
               <span className="provider-summary" data-testid="provider-info">
-                <strong>{PROVIDER_NAME[provider]}</strong>
+                <strong>Claude</strong>
                 {auth.plan && (
                   <span className="provider-badge">{auth.plan}</span>
                 )}
                 {auth.account && <span className="muted">{auth.account}</span>}
               </span>
               <div className="setting-actions">
-                <button
-                  type="button"
-                  className="secondary-button"
-                  disabled={accountPending}
-                  onClick={() =>
-                    void runAccountAction(() =>
-                      window.api.switchProvider(otherProvider),
-                    )
-                  }
-                  data-testid="switch-provider"
-                >
-                  Switch to {PROVIDER_NAME[otherProvider]}
-                </button>
                 <button
                   type="button"
                   className="secondary-button danger"
@@ -189,8 +166,8 @@ export function Settings({
               </div>
             </div>
             <p className="setting-help">
-              Uses a standalone subscription sign-in inside
-              ~/.voice-orchestrator, separate from your global settings.
+              Uses its own Claude sign-in inside ~/.voice-orchestrator, separate
+              from your global Claude login.
             </p>
           </div>
         </div>
@@ -315,8 +292,7 @@ export function Settings({
               )}
             </div>
             <p className="setting-help">
-              Default model and thinking effort for the orchestrator on{' '}
-              {PROVIDER_NAME[provider]}.
+              Default model and thinking effort for the orchestrator.
             </p>
           </div>
         </div>
@@ -331,7 +307,7 @@ export function Settings({
                 aria-label="Default agent model"
                 data-testid="default-agent-model"
               >
-                <option value="">Provider default</option>
+                <option value="">Claude Code default</option>
                 {agentModels.map((model) => (
                   <option key={model.id} value={model.id}>
                     {model.name}
@@ -359,8 +335,7 @@ export function Settings({
               )}
             </div>
             <p className="setting-help">
-              Default model and thinking effort for newly started agents on{' '}
-              {PROVIDER_NAME[provider]}.
+              Default model and thinking effort for newly started agents.
             </p>
           </div>
         </div>

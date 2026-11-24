@@ -6,8 +6,9 @@
 //   4. a request for a long story, and "Stop." about 2 s later, while the
 //      reply is still being written or has only just started.
 // Expected: the task is transcribed and acknowledged out loud, a vo-sandbox
-// agent card appears, the agent's announcement (done, or an approval prompt)
-// is spoken in the pause after the task, the summary is spoken, and talking
+// agent card appears, the agent's announcement (done, its report, or an
+// approval prompt) is spoken in the pause after the task, the summary is
+// spoken, and talking
 // over a reply stops the speech and cancels the reply. In test mode the
 // orchestrator can only see ~/dev/vo-sandbox.
 //
@@ -114,12 +115,15 @@ try {
   checks.onlyVoSandboxAgents = state.agents.every(
     (a) => a.project === 'vo-sandbox',
   );
-  // The agent's announcement: it finished (or stopped), or it asks for an
-  // approval. Spoken in the pause after the task, before the next turn.
+  // The agent's announcement: it finished (or stopped), it asks for an
+  // approval, or, as a lead the user isn't talking to, it reported back (the
+  // orchestrator then speaks the report). Spoken in the pause after the
+  // task, before the next turn.
   const announcement = state.transcript.find(
     (e) =>
       e.speaker === 'system' &&
-      /^vo sandbox (is done|stopped with an error|wants to )/.test(e.text),
+      (/^vo sandbox (is done|stopped with an error|wants to )/.test(e.text) ||
+        /^.+ \(vo-sandbox\) reported back\.$/.test(e.text)),
   );
   const nextTurn =
     announcement && said.find((e) => e.time > announcement.time)?.time;

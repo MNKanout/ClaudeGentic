@@ -16,7 +16,9 @@ import {
   UI_SCALES,
 } from '../shared/types';
 import { MODE_NAME } from './AgentCard';
+import { Dropdown } from './Dropdown';
 import { Segmented } from './Segmented';
+import { Stepper } from './Stepper';
 import { XIcon } from './icons';
 
 // Bypass is never global: it is set on one card at a time.
@@ -26,6 +28,10 @@ const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
+];
+const effortOptions = (levels: EffortLevel[]) => [
+  { value: '', label: 'Default thinking' },
+  ...levels.map((level) => ({ value: level, label: EFFORT_LABEL[level] })),
 ];
 const SCALE_OPTIONS = UI_SCALES.map((value) => ({
   value,
@@ -47,7 +53,7 @@ export function Settings({
   availableModels: ModelOption[];
   onClose?: () => void;
 }) {
-  // The slider moves freely; the value is saved once it stops moving.
+  // Clicks on − and + add up; the value is saved once they stop.
   const [maxAgents, setMaxAgents] = useState(settings.maxAgents);
   useEffect(() => setMaxAgents(settings.maxAgents), [settings.maxAgents]);
   useEffect(() => {
@@ -220,50 +226,43 @@ export function Settings({
 
       <div className="settings-group">
         <h3 className="settings-group-title">Limits</h3>
-        <label className="setting-row">
+        <div className="setting-row">
           <span className="setting-name">Agents at once</span>
           <div className="setting-control-stack">
-            <div className="setting-inline">
-              <input
-                type="range"
-                min={1}
-                max={MAX_AGENTS_LIMIT}
-                step={1}
-                value={maxAgents}
-                onChange={(event) => setMaxAgents(Number(event.target.value))}
-                data-testid="max-agents"
-              />
-              <output className="setting-value">{maxAgents}</output>
-            </div>
+            <Stepper
+              label="Agents at once"
+              value={maxAgents}
+              min={1}
+              max={MAX_AGENTS_LIMIT}
+              onChange={setMaxAgents}
+              testId="max-agents"
+            />
             <p className="setting-help">
               Each agent runs in its own process. At the limit, the agent
               finished the longest ago is closed to make room; if every agent is
               still working, a new one is refused.
             </p>
           </div>
-        </label>
+        </div>
 
-        <label className="setting-row">
+        <div className="setting-row">
           <span className="setting-name">Global mode</span>
           <div className="setting-control-stack">
-            <select
+            <Dropdown
+              label="Global mode"
               value={globalMode}
-              onChange={(event) =>
-                window.api.setGlobalMode(event.target.value as Mode)
-              }
-              data-testid="global-mode"
-            >
-              {GLOBAL_MODES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {MODE_NAME[mode]}
-                </option>
-              ))}
-            </select>
+              onChange={(value) => window.api.setGlobalMode(value as Mode)}
+              options={GLOBAL_MODES.map((mode) => ({
+                value: mode,
+                label: MODE_NAME[mode],
+              }))}
+              testId="global-mode"
+            />
             <p className="setting-help">
               The mode agents get unless their card or project sets one.
             </p>
           </div>
-        </label>
+        </div>
       </div>
 
       <div className="settings-group">
@@ -272,39 +271,28 @@ export function Settings({
           <span className="setting-name">Orchestrator</span>
           <div className="setting-control-stack">
             <div className="setting-models">
-              <select
+              <Dropdown
+                label="Orchestrator model"
                 value={orchSelected}
-                onChange={(event) =>
-                  changeOrchestratorModel(event.target.value)
-                }
-                aria-label="Orchestrator model"
-                data-testid="orchestrator-model"
-              >
-                {orchModels.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.name}
-                  </option>
-                ))}
-              </select>
+                onChange={changeOrchestratorModel}
+                options={orchModels.map((model) => ({
+                  value: model.id,
+                  label: model.name,
+                }))}
+                testId="orchestrator-model"
+              />
               {orchEfforts.length > 0 && (
-                <select
+                <Dropdown
+                  label="Orchestrator thinking effort"
                   value={safeOrchEffort}
-                  onChange={(event) =>
+                  onChange={(value) =>
                     window.api.saveSettings({
-                      orchestratorEffort:
-                        (event.target.value as EffortLevel) || null,
+                      orchestratorEffort: (value as EffortLevel) || null,
                     })
                   }
-                  aria-label="Orchestrator thinking effort"
-                  data-testid="orchestrator-effort"
-                >
-                  <option value="">Default thinking</option>
-                  {orchEfforts.map((level) => (
-                    <option key={level} value={level}>
-                      {EFFORT_LABEL[level]}
-                    </option>
-                  ))}
-                </select>
+                  options={effortOptions(orchEfforts)}
+                  testId="orchestrator-effort"
+                />
               )}
             </div>
             <p className="setting-help">
@@ -317,37 +305,31 @@ export function Settings({
           <span className="setting-name">Default agent</span>
           <div className="setting-control-stack">
             <div className="setting-models">
-              <select
+              <Dropdown
+                label="Default agent model"
                 value={agentSelected}
-                onChange={(event) => changeAgentModel(event.target.value)}
-                aria-label="Default agent model"
-                data-testid="default-agent-model"
-              >
-                <option value="">Claude Code default</option>
-                {agentModels.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.name}
-                  </option>
-                ))}
-              </select>
+                onChange={changeAgentModel}
+                options={[
+                  { value: '', label: 'Claude Code default' },
+                  ...agentModels.map((model) => ({
+                    value: model.id,
+                    label: model.name,
+                  })),
+                ]}
+                testId="default-agent-model"
+              />
               {agentEfforts.length > 0 && (
-                <select
+                <Dropdown
+                  label="Default agent thinking effort"
                   value={safeAgentEffort}
-                  onChange={(event) =>
+                  onChange={(value) =>
                     window.api.saveSettings({
-                      agentEffort: (event.target.value as EffortLevel) || null,
+                      agentEffort: (value as EffortLevel) || null,
                     })
                   }
-                  aria-label="Default agent thinking effort"
-                  data-testid="default-agent-effort"
-                >
-                  <option value="">Default thinking</option>
-                  {agentEfforts.map((level) => (
-                    <option key={level} value={level}>
-                      {EFFORT_LABEL[level]}
-                    </option>
-                  ))}
-                </select>
+                  options={effortOptions(agentEfforts)}
+                  testId="default-agent-effort"
+                />
               )}
             </div>
             <p className="setting-help">

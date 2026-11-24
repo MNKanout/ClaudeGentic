@@ -680,8 +680,13 @@ export class AgentManager extends EventEmitter {
     );
     const excess = running.length - max + 1;
     if (excess <= 0) return;
+    // A lead whose helpers still work isn't done: its report is to come.
     const idle = running
-      .filter((agent) => agent.view.status === 'idle')
+      .filter(
+        (agent) =>
+          agent.view.status === 'idle' &&
+          !agent.view.helpers?.some((h) => h.status === 'working'),
+      )
       .sort((a, b) => a.idleSince - b.idleSince);
     if (idle.length < excess) {
       const names = running.map((agent) => agent.view.id).join(', ');
@@ -701,7 +706,18 @@ export class AgentManager extends EventEmitter {
     agent.queue.close();
     agent.session.close();
     this.denyAll(agent);
+    this.endHelpers(agent);
     this.log(agent, reason);
+  }
+
+  // Its session ended: its helpers ended with it, whatever they last said.
+  private endHelpers(agent: Agent): void {
+    for (const helper of agent.view.helpers ?? [])
+      if (helper.status === 'working') {
+        helper.status = 'stopped';
+        helper.endedAt = Date.now();
+        helper.lastTool = undefined;
+      }
   }
 
   // Start a stopped agent again under the same id, with its first task, in
@@ -1061,6 +1077,7 @@ export class AgentManager extends EventEmitter {
       }
     }
     this.denyAll(agent);
+    this.endHelpers(agent);
     this.changed();
   }
 

@@ -82,9 +82,12 @@ export class Orchestrator extends EventEmitter {
 
   private billingFn: () => string | undefined;
   private sendChain: Promise<void> = Promise.resolve();
-  // What each queued turn is, oldest first: the user's words, or a lead's
-  // report the app passed on. The first is the turn being answered.
-  private turns: ('user' | 'report')[] = [];
+  // The message being answered (the user's words, or a lead's report the
+  // app passed on), and those waiting for it, oldest first. Only one is with
+  // Claude at a time, so a report and the user's words never share a turn:
+  // the report guard (tools.ts) always knows which it is answering.
+  private inFlight?: 'user' | 'report';
+  private waiting: { text: string; kind: 'user' | 'report' }[] = [];
 
   constructor(
     private queryFn: QueryFn,
@@ -179,7 +182,7 @@ export class Orchestrator extends EventEmitter {
 
   // The turn being answered: the user's, or a lead's report.
   currentTurn(): 'user' | 'report' | undefined {
-    return this.busy ? this.turns[0] : undefined;
+    return this.inFlight;
   }
 
   // Send what the user typed or said: both are the user's own words, so both
@@ -207,7 +210,17 @@ export class Orchestrator extends EventEmitter {
       this.emit('failure', `The orchestrator could not start: ${message(err)}`);
       return;
     }
+    if (this.inFlight) {
+      this.waiting.push({ text, kind });
+      this.setBusy(true);
+      return;
+    }
+    this.dispatch(text, kind);
+  }
+
+  private dispatch(text: string, kind: 'user' | 'report'): void {
     const queue = this.queue!;
+    this.inFlight = kind;
     this.sendChain = this.sendChain.then(async () => {
       const reason = await this.ready;
       if (reason || this.queue !== queue) return;
@@ -222,7 +235,6 @@ export class Orchestrator extends EventEmitter {
       }
       queue.push(userMessage(content, kind === 'user'));
     });
-    this.turns.push(kind);
     this.setBusy(true);
   }
 
@@ -254,7 +266,8 @@ export class Orchestrator extends EventEmitter {
 
   close(): void {
     ++this.modelSwitchSeq;
-    this.turns = [];
+    this.inFlight = undefined;
+    this.waiting = [];
     this.queue?.close();
     this.session?.close();
     this.queue = undefined;
@@ -302,6 +315,8 @@ export class Orchestrator extends EventEmitter {
         session.close();
         this.queue = undefined;
         this.session = undefined;
+        this.inFlight = undefined;
+        this.waiting = [];
         this.setBusy(false);
       } else if (!reason && this.session === session) {
         void this.fetchModels(session);
@@ -337,7 +352,8 @@ export class Orchestrator extends EventEmitter {
       this.queue?.close();
       this.queue = undefined;
       this.session = undefined;
-      this.turns = [];
+      this.inFlight = undefined;
+      this.waiting = [];
       this.setBusy(false);
     }
   }
@@ -394,9 +410,11 @@ export class Orchestrator extends EventEmitter {
       }
       this.interrupted = false;
       this.apiErrorReported = false;
-      this.turns.shift();
-      // Another turn already waits: still busy, answering it next.
-      this.setBusy(this.turns.length > 0);
+      this.inFlight = undefined;
+      // The next message waiting goes now; it's answered next.
+      const next = this.waiting.shift();
+      if (next && this.queue) this.dispatch(next.text, next.kind);
+      else this.setBusy(false);
     }
   }
 

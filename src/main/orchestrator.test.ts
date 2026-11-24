@@ -20,6 +20,15 @@ function setup() {
   return { orchestrator, sessions, replies, errors };
 }
 
+// The session finishes answering its current message.
+const answered = (session: { emit(m: Record<string, unknown>): void }) =>
+  session.emit({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: '',
+  });
+
 describe('Orchestrator', () => {
   it('runs a tools-only session on the configured model', async () => {
     const { orchestrator, sessions } = setup();
@@ -72,34 +81,43 @@ describe('Orchestrator', () => {
 
   it("takes a lead's report as its own turn, never as the user's words", async () => {
     const { orchestrator, sessions } = setup();
+    const contents = () =>
+      sessions[0].prompt.map((m) => [m.message.content, m.origin]);
     orchestrator.send('hi');
     orchestrator.report(
       '[Report from Juniper, the lead of the project billing]\nDone.',
     );
     await tick();
-    expect(
-      sessions[0].prompt.map((m) => [m.message.content, m.origin]),
-    ).toEqual([
-      ['hi', { kind: 'human' }],
-      [
-        '[Report from Juniper, the lead of the project billing]\nDone.',
-        undefined,
-      ],
-    ]);
-    // Answering the user's turn first, then the report, busy all along.
+    // The report waits until the user's turn is answered: they never share
+    // a turn, so the tools always know which one they answer.
+    expect(contents()).toEqual([['hi', { kind: 'human' }]]);
     expect(orchestrator.currentTurn()).toBe('user');
-    const finish = () =>
-      sessions[0].emit({
-        type: 'result',
-        subtype: 'success',
-        is_error: false,
-        result: '',
-      });
-    finish();
+    answered(sessions[0]);
     await tick();
     expect(orchestrator.isBusy()).toBe(true);
     expect(orchestrator.currentTurn()).toBe('report');
-    finish();
+    expect(contents().at(-1)).toEqual([
+      '[Report from Juniper, the lead of the project billing]\nDone.',
+      undefined,
+    ]);
+    // The user talks while the report is answered: their words wait too.
+    orchestrator.send('yes, go ahead');
+    orchestrator.report(
+      '[Report from Beacon, the lead of the chat jobs]\nMore.',
+    );
+    await tick();
+    expect(contents()).toHaveLength(2);
+    expect(orchestrator.currentTurn()).toBe('report');
+    answered(sessions[0]);
+    await tick();
+    expect(orchestrator.currentTurn()).toBe('user');
+    expect(contents().at(-1)).toEqual(['yes, go ahead', { kind: 'human' }]);
+    answered(sessions[0]);
+    await tick();
+    // The next report is answered as a report again.
+    expect(orchestrator.currentTurn()).toBe('report');
+    expect(contents()).toHaveLength(4);
+    answered(sessions[0]);
     await tick();
     expect(orchestrator.isBusy()).toBe(false);
     expect(orchestrator.currentTurn()).toBeUndefined();
@@ -109,6 +127,10 @@ describe('Orchestrator', () => {
     const { orchestrator, sessions } = setup();
     orchestrator.send('one');
     orchestrator.send('two');
+    await tick();
+    // One message with Claude at a time: the second waits for the answer.
+    expect(sessions[0].prompt.map((m) => m.message.content)).toEqual(['one']);
+    answered(sessions[0]);
     await tick();
 
     expect(sessions).toHaveLength(1);
@@ -959,6 +981,9 @@ describe('Orchestrator model and effort controls', () => {
     orchestrator.send('second');
     await tick();
     await tick();
+    answered(sessions[0]);
+    await tick();
+    await tick();
 
     expect(sessions[0].prompt.map((m) => m.message.content)).toEqual([
       '[Context: Workspace ~/dev; projects: billing, web; turn: 1]\n\nfirst',
@@ -988,7 +1013,11 @@ describe('Orchestrator model and effort controls', () => {
     orchestrator.send('first');
     orchestrator.send('second');
     orchestrator.send('third');
-    await tick();
+    for (let i = 0; i < 3; i++) {
+      await tick();
+      await tick();
+      answered(sessions[0]);
+    }
     await tick();
 
     expect(sessions[0].prompt.map((m) => m.message.content)).toEqual([

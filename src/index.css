@@ -673,6 +673,91 @@ button.nav-empty:hover {
   box-shadow: 0 0 0 2px var(--warn-soft);
 }
 
+/* A waiting request in one line, under its agent (or its folded project):
+   what it wants, then small Allow and Deny buttons. Small enough for the
+   narrow sidebar: the words give way (with "…"), the buttons don't. */
+.nav-agent-entry {
+  display: flex;
+  flex-direction: column;
+}
+
+.nav-approval-folded {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 4px 22px;
+}
+
+.nav-approval {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  margin: 1px 0 2px;
+  padding: 2px 2px 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+}
+
+.nav-approval .avatar {
+  flex-shrink: 0;
+  margin: -2px 0;
+}
+
+.nav-approval-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.nav-approval-allow,
+.nav-approval-deny {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  border-radius: 5px;
+}
+
+.nav-approval-allow {
+  background: var(--ok);
+  color: var(--on-ok);
+}
+
+.nav-approval-allow:hover {
+  filter: brightness(1.08);
+}
+
+.nav-approval-deny {
+  background: var(--bg-panel);
+  color: var(--bad);
+  border-color: var(--bad-border);
+}
+
+.nav-approval-deny:hover {
+  background: var(--bad-soft);
+}
+
+.nav-approval-more {
+  align-self: flex-start;
+  margin: 0 0 2px 4px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.nav-approval-more:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
 .sidebar-footer {
   padding: 10px 10px 12px;
   border-top: 1px solid var(--border-subtle);

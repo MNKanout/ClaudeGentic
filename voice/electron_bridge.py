@@ -50,9 +50,10 @@ channel. Held announcements still play.
 Some turns are not the user's words, and they end with no transcript, like
 a turn with no words (they are logged in the voice log instead):
   - echo: the app's own voice coming back through the microphone (laptop
-    speakers; Chromium's echo canceller doesn't remove all of it). All its
-    words are a run of what the app was saying, and it began while the app
-    was audible or just after.
+    speakers; Chromium's echo canceller doesn't remove all of it). It began
+    while the app was audible and all its words are a run of the line
+    playing (or the one before it), or it began just after the app went
+    quiet and its words are how the last line ended.
   - filler: Whisper writes "Thank you." (or "you", "so") for audio with no
     words in it, and the VAD heard almost no voice in the turn.
 The turn was still counted (its epoch and its user-speaking message went out
@@ -61,7 +62,6 @@ prompt played before it: a bare yes then can't answer that prompt.
 """
 
 import asyncio
-import itertools
 import json
 import re
 import time
@@ -98,16 +98,17 @@ QUEUED_STALE_SECS = 10.0
 # well inside 0.4 s. Longer refuses natural answers: QA measured a prompt
 # "yes" starting 0.25-0.85 s after the stop.
 OVERLAP_AFTER_SECS = 0.4
-# What the app said, to tell its echo from the user: every line handed to
-# Kokoro in its current stretch of speech, which ends once the app has been
-# quiet this long (nothing playing or queued, the user not mid-turn). A
-# stretch covers a reply still playing however long it is, and the tail of
-# one line is still there when the next is handed over: longer than the
-# 0.4 s echo window above. The turn must also have begun while the app was
-# audible or within that window, so older speech never counts.
+# What the app said, to tell its echo from the user. Only a line that has
+# begun to play can come back as echo: a turn over the app is matched
+# against the line playing and the one before it (its tail may still be in
+# the room), and a turn just after the app went quiet only against how the
+# last line ended. Lines queued behind the one playing aren't heard yet,
+# and the interruption the turn causes throws them away. The line before
+# counts only in the app's current stretch of speech, which ends once the
+# app has been quiet this long (nothing playing or queued, the user not
+# mid-turn): longer than the 0.4 s echo window above. The turn must also
+# have begun while the app was audible or within that window.
 SAID_GAP_SECS = 1.0
-# The most words of it kept: minutes of speech.
-MAX_SAID_WORDS = 1000
 # Whisper large-v3-turbo writes one of these for audio with no words in it:
 # room noise, a breath, a click and the app's own chimes all came out as
 # "Thank you." (once "you"). Never an answer or a command: "yes", "no",
@@ -117,10 +118,15 @@ FILLER = re.compile(
     r"|thanks for (?:watching|listening)|thank you|thanks|you|so|bye bye|bye)(?: |$))*"
 )
 # A turn of only those phrases is kept if the VAD heard at least this much
-# voice in it. Measured with the app's VAD settings: Kokoro saying "So." at
-# a normal level gives 0.26 s, "Thank you." 0.42 s (0.32 s 20 dB quieter).
-# Pieces of speech short enough to come out as "Thank you." never start a
-# turn at all, and the shortest that do give 0.12-0.16 s.
+# voice in it. Measured offline with the app's VAD settings, Kokoro speaking
+# at -20, -30 and -40 dBFS: "Thank you." gives 0.42, 0.38 and 0.32 s,
+# "Thanks." 0.32, 0.28 and 0.18 s, "So." 0.26, 0.18 and 0.14 s, and "You."
+# 0.22, 0.18 and 0.08 s. So a real "so" or "you" said 10 dB quieter than
+# -20 dBFS is dropped too, which is harmless: they are never answers or
+# commands. Pieces of speech short enough to come out as "Thank you." never
+# start a turn at all, and the shortest that do give 0.12-0.16 s. Kept
+# turns of only these phrases are logged with their voice time, to set
+# this from real use.
 MIN_VOICE_SECS = 0.2
 # The answers main takes as approvals (ALLOW and DENY in
 # src/main/permissions.ts, "please" and "thanks" left out as there). They
@@ -146,12 +152,11 @@ def is_run(said: list[list[str]], heard: list[str], at_end: bool = False) -> boo
     """True if the words `heard` are consecutive words of `said` (lines in
     the order they were said, so a run may go from one line into the next).
     Spaces don't count: Whisper writes "vo sandbox" as "vosandbox". With
-    at_end, the run must end where one of the lines ended."""
+    at_end, the run must end where the last line ended."""
     target = "".join(heard)
     if not target:
         return False
     words = [word for line in said for word in line]
-    ends = set(itertools.accumulate(len(line) for line in said))
     for i, first in enumerate(words):
         if not target.startswith(first):
             continue
@@ -159,7 +164,7 @@ def is_run(said: list[list[str]], heard: list[str], at_end: bool = False) -> boo
         for j in range(i, len(words)):
             joined += words[j]
             if len(joined) >= len(target):
-                if joined == target and (not at_end or j + 1 in ends):
+                if joined == target and (not at_end or j + 1 == len(words)):
                     return True
                 break
     return False
@@ -297,14 +302,18 @@ class ElectronBridge(UserTurnProcessor):
         self._bot_stopped_at: float | None = None
         # Some speech in the current turn began over or just after the app.
         self._turn_overlap = False
-        # What the app said in its current stretch of speech, line by line
-        # (see SAID_GAP_SECS), to tell its echo from the user's words.
+        # The lines handed to Kokoro, to tell the app's echo from the user's
+        # words (see SAID_GAP_SECS). The first _said_started of them have
+        # begun to play (at most two: the line playing and the one before
+        # it); the rest are queued behind them.
         self._said: list[list[str]] = []
+        self._said_started = 0
         # For echo, only audible speech counts (queued speech has no echo
         # yet). Over: some speech in the turn began while the app was
-        # audible, or the app began while the user spoke, so any run of
-        # what it said may be echo. After: it began only within the echo
-        # window after the app went quiet, so only how a line ended may be.
+        # audible, or the app began while the user spoke, so a run of the
+        # line playing or the one before may be echo. After: it began only
+        # within the echo window after the app went quiet, so only how the
+        # last line ended may be.
         self._turn_over_app = False
         self._turn_after_app = False
         # The VAD's speaking time in the turn so far (seconds), and when its
@@ -347,6 +356,7 @@ class ElectronBridge(UserTurnProcessor):
         # (and the interruption it causes stops the speech).
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
+            self._line_started()
             # The app began speaking while the user already was (an
             # announcement on its own schedule, say): that counts too.
             if self._user_speaking:
@@ -448,9 +458,25 @@ class ElectronBridge(UserTurnProcessor):
         quiet = not self._app_busy() and not self._user_busy()
         if quiet and (self._bot_stopped_at is None or now - self._bot_stopped_at >= SAID_GAP_SECS):
             self._said = []
+            self._said_started = 0
+        # No cap needed: lines are kept only while queued (Kokoro holds the
+        # same text) and while they may still be heard.
         self._said.append(words_of(text))
-        while len(self._said) > 1 and sum(map(len, self._said)) > MAX_SAID_WORDS:
-            self._said.pop(0)
+
+    def _line_started(self) -> None:
+        # Each line handed to Kokoro ends with its own stop, so the output
+        # transport reports a start as each line begins to play: the next
+        # line not started yet is the one now audible. Only it and the one
+        # before it can still come back as echo. The count can slip: a line
+        # Kokoro makes no audio for has no start (the count lags, so less is
+        # matched), and audio missing for 3 s mid-line adds a stop and a
+        # start (the next queued line counts as heard early). The next turn
+        # sets it right, as it drops the lines that hadn't started.
+        if self._said_started < len(self._said):
+            self._said_started += 1
+        if self._said_started > 2:
+            del self._said[: self._said_started - 2]
+            self._said_started = 2
 
     def _end_segment(self, stop_secs: float) -> None:
         # The VAD reports a start start_secs after the speech began, and a
@@ -465,17 +491,20 @@ class ElectronBridge(UserTurnProcessor):
         the line for the log."""
         heard = words_of(text)
         shown = text[:LOG_CHARS]
+        heard_lines = self._said[: self._said_started]
         if (
             (self._turn_over_app or self._turn_after_app)
             and not is_answer(heard)
-            and is_run(self._said, heard, at_end=not self._turn_over_app)
+            and is_run(heard_lines, heard, at_end=not self._turn_over_app)
         ):
             return f"Dropped echo turn: {shown!r}"
         voice = self._turn_voice
         if self._segment_at is not None:  # still open: it counts up to now
             voice += time.monotonic() - self._segment_at + self._segment_start_secs
-        if FILLER.fullmatch(" ".join(heard)) and voice < MIN_VOICE_SECS:
-            return f"Dropped filler turn: {shown!r} ({voice:.2f} s of voice)"
+        if FILLER.fullmatch(" ".join(heard)):
+            if voice < MIN_VOICE_SECS:
+                return f"Dropped filler turn: {shown!r} ({voice:.2f} s of voice)"
+            logger.info(f"Kept stock-phrase turn: {shown!r} ({voice:.2f} s of voice)")
         return None
 
     async def _speak_held(self) -> None:
@@ -506,6 +535,7 @@ class ElectronBridge(UserTurnProcessor):
         # and be queued behind the interruption, spoken over the user.
         self._control.epoch += 1
         self._speech_queued = False  # the interruption drops it
+        del self._said[self._said_started :]  # never heard: dropped too
         self._in_turn = True
         await super()._on_user_turn_started(controller, strategy, params)
 

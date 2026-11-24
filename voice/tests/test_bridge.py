@@ -1786,17 +1786,33 @@ def turn_texts(control):
     return [(m["text"], m["epoch"], m["overlap"]) for m in turns]
 
 
-def heard_over(line, words, *, more=()):
-    """The app hands `line` to Kokoro and is playing it when a turn with
-    `words` begins."""
+def says_at_once(lines):
+    """Electron's 'say' messages for `lines`, all at once, as a reply
+    streamed sentence by sentence hands them over."""
+    return [(0.02 if index == 0 else 0.0, line, 0) for index, line in enumerate(lines)]
+
+
+def each_played(lines):
+    """What the output transport reports as each of `lines` plays to the end."""
+    frames = []
+    for _ in lines:
+        frames += [BotStartedSpeakingFrame(), SleepFrame(sleep=0.05), BotStoppedSpeakingFrame()]
+    return frames
+
+
+def heard_over(line, words, *, played=(), queued=()):
+    """The app hands `line` to Kokoro (after the lines `played`, which play
+    to the end first, and before the lines `queued` behind it) and is
+    playing it when a turn with `words` begins."""
     control = RecordingControl()
     processor = bridge(control)
     run_with_says(
         control,
         processor,
-        [(0.02, line, 0), *more],
+        says_at_once([*played, line, *queued]),
         [
             SleepFrame(sleep=0.1),
+            *each_played(played),
             BotStartedSpeakingFrame(),
             VADUserStartedSpeakingFrame(),
             transcript(words),
@@ -1808,21 +1824,19 @@ def heard_over(line, words, *, more=()):
     return control
 
 
-def heard_after(line, words, gap):
-    """The app plays `line` to the end, and `gap` seconds later a turn with
-    `words` begins (the echo window here is 0.2 s)."""
+def heard_after(line, words, gap, *, played=()):
+    """The app plays `line` to the end (after the lines `played`), and `gap`
+    seconds later a turn with `words` begins (the echo window here is 0.2 s)."""
     control = RecordingControl()
     processor = bridge(control)
     processor.overlap_after_secs = 0.2
     run_with_says(
         control,
         processor,
-        [(0.02, line, 0)],
+        says_at_once([*played, line]),
         [
             SleepFrame(sleep=0.1),
-            BotStartedSpeakingFrame(),
-            SleepFrame(sleep=0.05),
-            BotStoppedSpeakingFrame(),
+            *each_played([*played, line]),
             SleepFrame(sleep=gap),
             VADUserStartedSpeakingFrame(),
             transcript(words),
@@ -1851,11 +1865,12 @@ def test_a_run_is_consecutive_whole_words_with_spaces_not_counting():
     assert not is_run([], words_of("starting"))
 
 
-def test_at_end_a_run_must_end_where_a_line_ended():
+def test_at_end_a_run_must_end_where_the_last_line_ended():
     said = [words_of("Answer yes or no for billing."), words_of("Done.")]
-    assert is_run(said, words_of("for billing"), at_end=True)
     assert is_run(said, words_of("done"), at_end=True)
     assert is_run(said, words_of("billing done"), at_end=True)
+    assert not is_run(said, words_of("for billing"), at_end=True)  # an earlier line's end
+    assert is_run(said, words_of("for billing"))
     assert not is_run(said, words_of("yes or no"), at_end=True)
     assert is_run(said, words_of("yes or no"))
 
@@ -1885,8 +1900,98 @@ def test_the_apps_own_words_heard_over_it_are_dropped(logs):
 
 
 def test_echo_across_two_lines_said_one_after_the_other_is_dropped():
-    second = [(0.02, "How can I help?", 0)]
-    assert turn_texts(heard_over("I'm doing well.", "doing well how can", more=second)) == []
+    control = heard_over("How can I help?", "doing well how can", played=["I'm doing well."])
+    assert turn_texts(control) == []
+
+
+def test_words_only_in_a_line_queued_behind_the_one_playing_are_kept():
+    # Handed over at once, but only the first is audible when the user cuts
+    # in: the second has no echo yet, and the interruption throws it away.
+    control = heard_over(
+        "Billing is done.",
+        "Start an agent in vo sandbox.",
+        queued=["Should I start an agent in vo-sandbox?"],
+    )
+    assert control.sent == [
+        {"type": "user-speaking", "epoch": 1, "interrupted": True},
+        {"type": "transcript", "text": "Start an agent in vo sandbox.", "epoch": 1, "overlap": True},
+    ]
+
+
+def test_words_from_a_line_before_the_one_before_are_kept():
+    played = ["Billing is done.", "It took a minute."]
+    # The line before the one playing may still echo; the one before that
+    # finished a whole line ago.
+    assert turn_texts(heard_over("Anything else?", "a minute", played=played)) == []
+    control = heard_over("Anything else?", "billing is done", played=played)
+    assert turn_texts(control) == [("billing is done", 1, True)]
+
+
+def test_after_a_barge_in_the_next_line_to_play_is_the_one_matched():
+    # The line queued behind the one cut off never plays: the reply that
+    # follows the user's turn is the next line that starts.
+    control = RecordingControl()
+    processor = bridge(control)
+    run_with_says(
+        control,
+        processor,
+        [
+            *says_at_once(["Billing is done.", "Should I start an agent?"]),
+            (0.5, "Starting an agent in vo-sandbox.", 1),
+        ],
+        [
+            SleepFrame(sleep=0.1),
+            BotStartedSpeakingFrame(),
+            VADUserStartedSpeakingFrame(),
+            transcript("wait"),
+            VADUserStoppedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.55),  # the user's turn ends; the reply comes
+            BotStartedSpeakingFrame(),
+            VADUserStartedSpeakingFrame(),
+            transcript("an agent in vo sandbox"),
+            VADUserStoppedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+    )
+    assert turn_texts(control) == [("wait", 1, True)]
+    assert [m["epoch"] for m in control.sent if m["type"] == "user-speaking"] == [1, 2]
+
+
+def heard_over_a_line_begun_mid_turn(words):
+    """The user is already speaking when a line tagged with their turn is
+    handed over and begins to play."""
+    control = RecordingControl()
+    processor = bridge(control)
+    run_with_says(
+        control,
+        processor,
+        [(0.1, "Starting an agent in billing.", 1)],
+        [
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.2),
+            BotStartedSpeakingFrame(),
+            transcript(words),
+            VADUserStoppedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+    )
+    return control
+
+
+def test_echo_of_a_line_that_began_while_the_user_spoke_is_dropped():
+    control = heard_over_a_line_begun_mid_turn("an agent in billing")
+    assert control.sent == [{"type": "user-speaking", "epoch": 1, "interrupted": False}]
+
+
+def test_new_words_over_a_line_that_began_while_the_user_spoke_are_kept():
+    control = heard_over_a_line_begun_mid_turn("an agent in billing please")
+    assert control.sent == [
+        {"type": "user-speaking", "epoch": 1, "interrupted": False},
+        {"type": "transcript", "text": "an agent in billing please", "epoch": 1, "overlap": True},
+    ]
 
 
 def test_any_word_the_app_did_not_say_keeps_the_turn():
@@ -1915,6 +2020,15 @@ def test_words_from_the_middle_of_a_line_heard_after_it_are_kept():
     # picking "billing" from a question is their own answer.
     control = heard_after("Which one, billing or vo-sandbox?", "billing", gap=0.02)
     assert turn_texts(control) == [("billing", 1, True)]
+
+
+def test_just_after_only_how_the_last_line_ended_counts():
+    # The line before ended in "billing" too, but its echo would have come
+    # while the question played.
+    question, played = "Which one, billing or vo-sandbox?", ["I started an agent in billing."]
+    control = heard_after(question, "billing", gap=0.02, played=played)
+    assert turn_texts(control) == [("billing", 1, True)]
+    assert turn_texts(heard_after(question, "vo sandbox", gap=0.02, played=played)) == []
 
 
 def test_a_quick_no_after_a_prompt_still_reaches_main():
@@ -2025,17 +2139,18 @@ def test_a_line_in_the_same_stretch_of_speech_still_counts(monkeypatch):
     assert turn_texts(control) == []
 
 
-def test_at_most_max_said_words_are_kept(monkeypatch):
-    monkeypatch.setattr("electron_bridge.MAX_SAID_WORDS", 5)
+def test_only_the_line_playing_the_one_before_and_the_queued_ones_are_kept():
     control = RecordingControl()
     processor = bridge(control)
+    lines = ["One two.", "Three.", "Four five.", "Six.", "Seven."]
     run_with_says(
         control,
         processor,
-        [(0.02, "One two three.", 0), (0.01, "Four five.", 0), (0.01, "Six seven.", 0)],
-        [SleepFrame(sleep=0.2)],
+        says_at_once(lines),
+        [SleepFrame(sleep=0.1), *each_played(lines[:2]), BotStartedSpeakingFrame()],
     )
-    assert processor._said == [["four", "five"], ["six", "seven"]]
+    assert processor._said == [["three"], ["four", "five"], ["six"], ["seven"]]
+    assert processor._said_started == 2
 
 
 def filler_turn(words, *segments):
@@ -2059,8 +2174,10 @@ def test_whispers_filler_with_almost_no_voice_is_dropped(logs):
     assert any(line.startswith("Dropped filler turn: 'Thank you.' (0.0") for line in logs)
 
 
-def test_filler_said_with_real_voice_is_kept():
+def test_filler_said_with_real_voice_is_kept(logs):
     assert turn_texts(filler_turn("Thank you.", (0.0, 0.3, 0.0))) == [("Thank you.", 1, False)]
+    # Logged with its voice time, to check the threshold against real use.
+    assert any(line.startswith("Kept stock-phrase turn: 'Thank you.' (0.") for line in logs)
 
 
 def test_voice_is_the_speaking_time_less_the_stop_delay_plus_the_start_delay():

@@ -3338,9 +3338,38 @@ button.danger:hover:not(:disabled) {
   margin-bottom: 12px;
 }
 
+/* The Flow, with the picked lead's card beside it, or under it when the
+   middle is narrow. The Flow scrolls sideways rather than push the card
+   out of sight. */
+.flow-layout {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 16px;
+}
+
 .flow {
+  flex: 1 1 360px;
+  min-width: 0;
   overflow: auto;
   padding: 8px 0 24px;
+}
+
+.flow-panel {
+  flex: 0 1 340px;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.flow-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .flow-svg {
@@ -3484,6 +3513,27 @@ button.flow-node:hover {
 .flow-sub {
   font-size: 11px;
   color: var(--text-muted);
+}
+
+/* A lead's permission mode, on its own line so it never gets cut off. */
+.flow-mode {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.flow-mode--bypass {
+  color: var(--bad);
+  background: var(--bad-soft);
+  border-color: var(--bad-border);
 }
 
 .flow-dot {

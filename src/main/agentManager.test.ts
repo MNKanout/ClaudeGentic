@@ -350,6 +350,51 @@ describe('AgentManager, leads and their helpers', () => {
     );
   });
 
+  it('never closes a lead waiting for its helpers to make room, and ends its helpers with its session', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      maxAgents: () => 2,
+    });
+    const idle = (i: number) =>
+      sessions[i].emit({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: 'ok',
+      });
+    manager.start('billing', '/dev/billing', 'task');
+    // billing's turn ends with a helper still working in the background.
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't1',
+      task_type: 'local_agent',
+      description: 'Read',
+    });
+    idle(0);
+    manager.start('web', '/dev/web', 'task');
+    idle(1);
+    await tick();
+    // Room for a third: web (done) is closed, not billing (waiting).
+    manager.start('api', '/dev/api', 'task');
+    await tick();
+    expect(manager.isRunning('billing')).toBe(true);
+    expect(manager.isRunning('web')).toBe(false);
+    // With only waiting leads left, a new one is refused instead.
+    expect(() => manager.start('docs', '/dev/docs', 'task')).toThrow(
+      'Already running 2 agents',
+    );
+    // billing stopped: its helper stopped with it, not working for ever.
+    manager.stopAgent('billing');
+    await tick();
+    expect(manager.get('billing')!.helpers![0]).toMatchObject({
+      status: 'stopped',
+    });
+    expect(manager.get('billing')!.helpers![0].endedAt).toBeDefined();
+  });
+
   it('keeps the working helpers and only the latest that ended', async () => {
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn);

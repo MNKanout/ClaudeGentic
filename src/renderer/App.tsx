@@ -1,4 +1,11 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { Login } from './Login';
@@ -83,6 +90,8 @@ export function App() {
     }
   };
   const voice = useRef<VoiceClient>(undefined);
+  // Stable, so the waveform keeps running across re-renders.
+  const micLevel = useCallback(() => voice.current?.micLevel() ?? 0, []);
 
   useEffect(() => {
     void window.api.getState().then(setState);
@@ -312,6 +321,13 @@ export function App() {
               : undefined,
           onToggleVoice: () => window.api.setVoice(!state.voiceOn),
           onToggleDictation: () => window.api.setDictation(!state.dictating),
+          recording:
+            (state.voiceOn || state.dictating) &&
+            state.voice.status === 'ready' &&
+            (mic.status === 'listening' ||
+              mic.status === 'hearing-you' ||
+              mic.status === 'speaking'),
+          level: micLevel,
         }}
         availableModels={state.availableModels}
         orchestratorModel={state.orchestratorModel}

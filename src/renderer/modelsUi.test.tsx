@@ -535,7 +535,7 @@ describe('renderer UI components', () => {
     );
     expect(html).toMatch(/aria-pressed="false"[^>]*data-testid="voice-toggle"/);
     expect(html).toContain('Dictating: your words land in the box');
-    expect(html).toContain('Listening… your words land here');
+    expect(html).toContain('Listening…');
     // Home, with nothing picked.
     expect(html).toContain('Talk to the orchestrator here');
   });

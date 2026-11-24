@@ -267,11 +267,15 @@ export const HOME_TOOL_PATHS = [
 //   does at run time. Commands may not leave the sandbox.
 // These are SDK options, not managed settings: an IT-managed settings tier on
 // the Mac would drop managed settings, never these.
+//
+// `readDirs`: folders the agent may also read, never write (an allowed
+// plugin's folder and data folder, pluginAccess.ts).
 export function boundaryOptions(
   cwd: string,
   protectedDir?: string,
   home = os.homedir(),
   exists: (p: string) => boolean = existsSync,
+  readDirs: string[] = [],
 ): Pick<Options, 'sandbox' | 'settings'> {
   const tools = HOME_TOOL_PATHS.map((p) => path.join(home, p)).filter(exists);
   const protectedPaths = protectedDir ? [protectedDir] : [];
@@ -282,7 +286,7 @@ export function boundaryOptions(
       filesystem: {
         // The home folder, and other disks.
         denyRead: [home, '/Volumes', ...protectedPaths],
-        allowRead: [cwd, ...tools],
+        allowRead: [cwd, ...tools, ...readDirs],
         allowWrite: [cwd],
         denyWrite: protectedPaths,
       },
@@ -291,11 +295,54 @@ export function boundaryOptions(
       permissions: {
         blockReadsOutsideWorkingDirectories: true,
         blockWritesOutsideWorkingDirectories: true,
-        blockReadsExemptPaths: SYSTEM_READ_PATHS,
+        blockReadsExemptPaths: [...SYSTEM_READ_PATHS, ...readDirs],
         workingDirectoriesAsGiven: [cwd],
       },
     },
   };
+}
+
+// Tools that only read.
+const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
+
+// True if `toolName` only reads and every path it names is inside one of
+// `dirs` (an agent's read-only folders), however the path is spelled.
+export function readsInside(
+  toolName: string,
+  input: Record<string, unknown>,
+  dirs: string[],
+  cwd: string,
+  home = os.homedir(),
+): boolean {
+  if (dirs.length === 0 || !READ_ONLY_TOOLS.has(toolName)) return false;
+  const targets = dirs.map((d) => realPath(d, '/', home));
+  let named = false;
+  for (const key of ['file_path', 'notebook_path', 'path']) {
+    const value = input[key];
+    if (typeof value !== 'string') continue;
+    if (value.length > 4096) return false;
+    named = true;
+    for (const resolved of [
+      realPath(value, cwd, home),
+      osRealPath(value, cwd, home),
+    ])
+      if (!targets.some((t) => isInside(resolved, t))) return false;
+  }
+  return named;
+}
+
+// A shell command with the read-only folders' own paths taken out, for the
+// text check of the app's folder (touchesDir): an allowed plugin's data
+// folder lives inside it, and naming "<data folder>/venv/bin/python" is
+// fine. A command with any ".." keeps them, so "<data folder>/../.." is
+// still caught. The sandbox refuses the rest of that folder either way.
+export function withoutReadDirs(command: string, dirs: string[]): string {
+  if (dirs.length === 0 || /(^|[\\/\s'"=:])\.\.($|[\\/\s'"])/.test(command))
+    return command;
+  let out = command;
+  for (const dir of [...dirs].sort((a, b) => b.length - a.length))
+    out = out.split(dir).join('');
+  return out;
 }
 
 // True if a file tool's path (file_path, notebook_path or path) leads outside

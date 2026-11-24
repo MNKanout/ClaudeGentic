@@ -43,9 +43,12 @@ import {
   boundaryOptions,
   isOwnToolOutput,
   leavesDir,
+  readsInside,
   settingsRules,
   touchesDir,
+  withoutReadDirs,
 } from './permissions';
+import { NO_PLUGINS, type PluginRun } from './pluginAccess';
 import {
   MessageQueue,
   checkAccount,
@@ -116,6 +119,9 @@ type Agent = {
   retired: boolean;
   // Monotonic counter to fence concurrent live model/effort switches.
   modelSwitchSeq: number;
+  // Folders outside its own it may read, never write: its allowed
+  // plugins' folders and data folders.
+  readDirs: string[];
 };
 
 export type ModeSettings = {
@@ -140,6 +146,9 @@ export type ModeSettings = {
   agentEffort?: () => EffortLevel | undefined;
   // Optional lookup of supported efforts for a model (undefined = unconstrained).
   supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
+  // The plugins the user allowed, as an agent loads them. Read at every
+  // start, so a new grant (or a plugin update) applies to the next agent.
+  plugins?: () => PluginRun;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -199,6 +208,7 @@ export class AgentManager extends EventEmitter {
   private agentModel: () => string | undefined;
   private agentEffort: () => EffortLevel | undefined;
   private supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
+  private plugins: () => PluginRun;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -234,6 +244,7 @@ export class AgentManager extends EventEmitter {
     this.agentModel = settings.agentModel ?? (() => undefined);
     this.agentEffort = settings.agentEffort ?? (() => undefined);
     this.supportedEfforts = settings.supportedEfforts;
+    this.plugins = settings.plugins ?? (() => NO_PLUGINS);
   }
 
   private compatibleEffort(
@@ -552,6 +563,7 @@ export class AgentManager extends EventEmitter {
       idleSince: 0,
       retired: false,
       modelSwitchSeq: 0,
+      readDirs: [],
     };
     this.agents.set(id, agent);
     this.log(agent, `Task: ${task}`, options?.fromHuman ? 'you' : 'task');
@@ -571,6 +583,10 @@ export class AgentManager extends EventEmitter {
       const risk = this.billing(cwd);
       if (risk) throw new Error(risk);
       const { deny, ask } = this.rules(cwd);
+      // The user's allowed plugins: their skills, agents, hooks and tool
+      // servers, and read-only access to their own folders.
+      const run = this.plugins();
+      agent.readDirs = run.readDirs;
       session = this.queryFn({
         prompt: queue,
         options: {
@@ -602,10 +618,21 @@ export class AgentManager extends EventEmitter {
               : {}),
           },
           // Locked inside `cwd`: file tools and shell commands alike.
-          ...boundaryOptions(cwd, this.protectedDir),
-          // Only tool servers the app passes (none): .mcp.json, the user's
-          // settings and plugins can't start one outside the sandbox.
+          ...boundaryOptions(
+            cwd,
+            this.protectedDir,
+            undefined,
+            undefined,
+            run.readDirs,
+          ),
+          // Only tool servers the app passes (those of the plugins the user
+          // allowed): .mcp.json, the user's settings and other plugins
+          // can't start one outside the sandbox.
           strictMcpConfig: true,
+          ...(run.plugins.length ? { plugins: run.plugins } : {}),
+          ...(Object.keys(run.mcpServers).length
+            ? { mcpServers: run.mcpServers }
+            : {}),
           // A guard that fails blocks the call instead of letting it through.
           hooks: {
             PreToolUse: [{ hooks: [this.guard(agent)], onFailure: 'block' }],
@@ -764,7 +791,7 @@ export class AgentManager extends EventEmitter {
     // Its own saved output: a read Claude Code asks for itself.
     if (this.ownToolOutput(agent, toolName, input))
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
-    if (this.touchesProtected(input, agent.cwd)) {
+    if (this.touchesProtected(agent, toolName, input, agent.cwd)) {
       agent.deniedTools.add(toolName);
       this.log(
         agent,
@@ -774,6 +801,12 @@ export class AgentManager extends EventEmitter {
     }
     if (
       blockedPath &&
+      !readsInside(
+        toolName,
+        { path: blockedPath },
+        agent.readDirs,
+        agent.cwd,
+      ) &&
       leavesDir(
         { path: blockedPath },
         agent.cwd,
@@ -855,14 +888,21 @@ export class AgentManager extends EventEmitter {
   }
 
   // File or shell access to the app's own folder (the config file) is
-  // refused in every mode, Bypass included.
+  // refused in every mode, Bypass included. Only reading an allowed
+  // plugin's data folder (inside it) is let through.
   private touchesProtected(
+    agent: Agent,
+    toolName: string,
     input: Record<string, unknown>,
     cwd: string,
   ): boolean {
-    return (
-      Boolean(this.protectedDir) && touchesDir(input, this.protectedDir!, cwd)
-    );
+    if (!this.protectedDir) return false;
+    if (readsInside(toolName, input, agent.readDirs, cwd)) return false;
+    const checked =
+      typeof input.command === 'string'
+        ? { ...input, command: withoutReadDirs(input.command, agent.readDirs) }
+        : input;
+    return touchesDir(checked, this.protectedDir, cwd);
   }
 
   // Runs before every tool call, in every mode. It refuses a call made in a
@@ -884,9 +924,22 @@ export class AgentManager extends EventEmitter {
         return deny('The agent is in a mode the app did not set.');
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
       if (this.ownToolOutput(agent, input.tool_name, toolInput)) return {};
-      if (this.touchesProtected(toolInput, input.cwd || agent.cwd))
+      if (
+        this.touchesProtected(
+          agent,
+          input.tool_name,
+          toolInput,
+          input.cwd || agent.cwd,
+        )
+      )
         return deny(PROTECTED_MESSAGE);
       if (
+        !readsInside(
+          input.tool_name,
+          toolInput,
+          agent.readDirs,
+          input.cwd || agent.cwd,
+        ) &&
         leavesDir(
           toolInput,
           agent.cwd,

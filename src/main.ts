@@ -44,6 +44,13 @@ import {
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
+import {
+  consentDetail,
+  findPlugin,
+  pluginAccess,
+  pluginFingerprint,
+  pluginRun,
+} from './main/pluginAccess';
 import { readPluginInventory } from './main/plugins';
 import { changedFiles, listFiles, readProjectFile } from './main/projectFiles';
 import {
@@ -288,6 +295,8 @@ async function startCore(): Promise<void> {
     agentModel,
     agentEffort,
     supportedEfforts,
+    // Only plugins the user allowed by a click, checked at every start.
+    plugins: () => pluginRun(config.allowedPlugins, RUN_CLAUDE_DIR),
   });
   const handlers = (toolHandlers = createToolHandlers(
     manager,
@@ -657,11 +666,53 @@ ipcMain.handle('add-project', async (event) => {
 // inside its folder (checked in projectFiles).
 const projectRoot = (name: unknown) => codeViewRoot(projects(), name);
 
-// The Plugins view: what's installed in the user's Claude Code. Read-only;
-// nothing is started.
+// The Plugins view: what's installed in the user's Claude Code, and which
+// plugins agents may use. Listing starts nothing.
 ipcMain.handle('list-plugins', (event) => {
   if (!fromApp(event)) throw new Error('Not allowed.');
-  return readPluginInventory();
+  const inventory = readPluginInventory();
+  const access = pluginAccess(config.allowedPlugins);
+  return {
+    ...inventory,
+    plugins: inventory.plugins.map((p) =>
+      access[p.id] ? { ...p, access: access[p.id] } : p,
+    ),
+  };
+});
+
+// A plugin's switch in the Plugins view. Allowing it takes the user's own
+// click twice: the switch, then Allow in the Mac's dialog, which says what
+// the plugin runs. Neither the orchestrator nor voice can reach this.
+// Turning it off needs no dialog.
+ipcMain.handle('allow-plugin', async (event, id: unknown, allowed: unknown) => {
+  if (!fromApp(event) || !mainWindow || typeof allowed !== 'boolean')
+    return false;
+  if (typeof id !== 'string') return false;
+  if (!allowed) {
+    if (!(id in config.allowedPlugins)) return false;
+    const { [id]: _removed, ...rest } = config.allowedPlugins;
+    return updateConfig({ allowedPlugins: rest });
+  }
+  const plugin = findPlugin(id);
+  if (!plugin) return false;
+  const fingerprint = pluginFingerprint(plugin);
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    message: `Let agents use ${plugin.displayName}?`,
+    detail: consentDetail(plugin),
+    buttons: ['Allow', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (response !== 0) return false;
+  // What was shown is what's allowed: if the plugin changed while the
+  // dialog was open, ask again.
+  const now = findPlugin(id);
+  if (!now || pluginFingerprint(now) !== fingerprint) return false;
+  return updateConfig({
+    allowedPlugins: { ...config.allowedPlugins, [id]: fingerprint },
+  });
 });
 
 ipcMain.handle('list-files', (event, project: unknown, dir: unknown) => {

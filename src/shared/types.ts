@@ -59,15 +59,17 @@ export type ApprovalView = {
 // One line of an agent's activity. kind says who it is from, so the chat pane
 // can show the agent's conversation: the task and your messages, the
 // orchestrator's, the agent's replies, its tool calls, and the rest.
-export type ActivityKind =
-  | 'task'
-  | 'you'
-  | 'orchestrator'
-  | 'agent'
-  | 'tool'
-  | 'result'
-  | 'error'
-  | 'note';
+export const ACTIVITY_KINDS = [
+  'task',
+  'you',
+  'orchestrator',
+  'agent',
+  'tool',
+  'result',
+  'error',
+  'note',
+] as const;
+export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
 export type ActivityEntry = { time: number; text: string; kind?: ActivityKind };
 
 // A helper an agent (a lead) started: Claude Code's own sub agent, working
@@ -116,6 +118,9 @@ export type AgentView = {
   // up to the orchestrator (the Flow view's moving links).
   lastOrder?: number;
   lastReport?: number;
+  // A chat's lead from before the app restarted: nothing runs, its thread
+  // is kept, and a message to its chat continues the conversation.
+  restored?: true;
 };
 
 export type TranscriptEntry = {

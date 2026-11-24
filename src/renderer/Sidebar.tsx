@@ -104,7 +104,7 @@ export function Sidebar({
 
   const removeProject = (project: ProjectInfo, running: number) => {
     const kept = project.chat
-      ? 'Its folder and files are kept.'
+      ? 'Its conversation is deleted; its folder and files are kept.'
       : 'The folder itself is not touched.';
     const question = running
       ? `Remove ${project.name}? Its ${running} running agent${running === 1 ? '' : 's'} will stop. ${kept}`

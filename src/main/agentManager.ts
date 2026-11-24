@@ -19,6 +19,7 @@ import type {
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
+  ActivityEntry,
   ActivityKind,
   AgentView,
   ApprovalView,
@@ -48,6 +49,7 @@ import {
   touchesDir,
   withoutReadDirs,
 } from './permissions';
+import { type KeptThread, isSessionId } from './chatHistory';
 import { NO_PLUGINS, type PluginRun } from './pluginAccess';
 import {
   MessageQueue,
@@ -86,6 +88,16 @@ type Session = {
   }): Promise<void>;
 };
 
+// Where a chat's lead keeps its thread and its Claude conversation
+// (chatHistory.ts), so they outlast its session and the app.
+export type ThreadStore = {
+  load(): KeptThread | undefined;
+  save(thread: KeptThread): void;
+  // The chat's folder, checked again like at any start (for a new session
+  // after a resume that failed).
+  folder(): string;
+};
+
 type Pending = {
   view: ApprovalView;
   toolName: string;
@@ -122,6 +134,16 @@ type Agent = {
   // Folders outside its own it may read, never write: its allowed
   // plugins' folders and data folders.
   readDirs: string[];
+  // A chat's lead: where its thread is kept, and the Claude session its
+  // conversation is in (picked up again at its next start).
+  history?: ThreadStore;
+  conversation?: string;
+  // The session this one was asked to resume, whether it has begun (sent
+  // its init), and what was sent to it before, to send again to a new
+  // session if the resume fails.
+  resuming?: string;
+  begun: boolean;
+  early: SDKUserMessage[];
 };
 
 export type ModeSettings = {
@@ -149,6 +171,9 @@ export type ModeSettings = {
   // The plugins the user allowed, as an agent loads them. Read at every
   // start, so a new grant (or a plugin update) applies to the next agent.
   plugins?: () => PluginRun;
+  // Where a project's lead keeps its thread: chats only (undefined for
+  // anything else).
+  history?: (project: string) => ThreadStore | undefined;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -211,6 +236,7 @@ export class AgentManager extends EventEmitter {
   private agentEffort: () => EffortLevel | undefined;
   private supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
   private plugins: () => PluginRun;
+  private history: (project: string) => ThreadStore | undefined;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -247,6 +273,7 @@ export class AgentManager extends EventEmitter {
     this.agentEffort = settings.agentEffort ?? (() => undefined);
     this.supportedEfforts = settings.supportedEfforts;
     this.plugins = settings.plugins ?? (() => NO_PLUGINS);
+    this.history = settings.history ?? (() => undefined);
   }
 
   private compatibleEffort(
@@ -517,11 +544,21 @@ export class AgentManager extends EventEmitter {
     }
     this.makeRoom();
     const id = options?.reuseId ?? this.allocateId(project, newAgent);
-    this.agents.get(id)?.session.close();
-    this.denyAll(this.agents.get(id));
+    const before = this.agents.get(id);
+    before?.session.close();
+    this.denyAll(before);
     // A click on Bypass was for that agent: a new one in the project starts
     // without it (the config file can still give the project Bypass).
     if (this.overrides.get(id) === 'bypass') this.overrides.delete(id);
+    // A chat's lead (a chat has one) picks up its thread and its Claude
+    // conversation: from its last session in this run, or from the file.
+    const history = id === project ? this.history(project) : undefined;
+    const kept = history
+      ? before?.history
+        ? keptOf(before)
+        : history.load()
+      : undefined;
+    if (kept) this.adoptName(id, kept.name);
 
     const ownMode = this.overrides.get(id);
     const defaultMode = this.defaultModeOf(project);
@@ -537,7 +574,6 @@ export class AgentManager extends EventEmitter {
       options?.effort ?? this.effortOverrides.get(id) ?? this.agentEffort(),
     );
     const taskTitle = truncate(options?.title?.trim() || task, MAX_TASK_TITLE);
-    const queue = new MessageQueue();
     const agent: Agent = {
       view: {
         id,
@@ -546,7 +582,7 @@ export class AgentManager extends EventEmitter {
         task: taskTitle,
         status: 'starting',
         startedAt: Date.now(),
-        activity: [],
+        activity: kept ? settleWaiting(kept.activity).slice(-MAX_ACTIVITY) : [],
         mode,
         modeSource: source,
         defaultMode: defaultMode.mode,
@@ -555,7 +591,7 @@ export class AgentManager extends EventEmitter {
         approvals: [],
         ...(options?.fromHuman ? {} : { lastOrder: Date.now() }),
       },
-      queue,
+      queue: new MessageQueue(),
       session: { close: () => {}, setPermissionMode: async () => {} },
       cwd,
       task,
@@ -567,9 +603,37 @@ export class AgentManager extends EventEmitter {
       retired: false,
       modelSwitchSeq: 0,
       readDirs: [],
+      ...(history ? { history } : {}),
+      ...(kept?.sessionId ? { conversation: kept.sessionId } : {}),
+      begun: false,
+      early: [],
     };
     this.agents.set(id, agent);
     this.log(agent, `Task: ${task}`, options?.fromHuman ? 'you' : 'task');
+    try {
+      this.launch(agent, agent.conversation);
+    } catch (err) {
+      this.fail(agent, err);
+      throw err;
+    }
+    this.push(agent, userMessage(task, options?.fromHuman === true));
+    return { outcome: 'started', id };
+  }
+
+  // Open the agent's Claude session in its folder, in the mode, model and
+  // effort its card shows, picking up the conversation `resume` if given.
+  // Every session goes through here, a resumed one too: the same billing
+  // and settings checks, folder lock, plugins and guard hook. Throws if it
+  // can't start.
+  private launch(agent: Agent, resume: string | undefined): void {
+    const { cwd } = agent;
+    const { mode, model, effort } = agent.view;
+    const queue = new MessageQueue();
+    agent.queue = queue;
+    agent.resuming = isSessionId(resume) ? resume : undefined;
+    agent.begun = false;
+    agent.early = [];
+    agent.allowedRank = sdkRank(SDK_MODE[mode]);
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
       this.ask(agent, toolName, input, options.signal, options.blockedPath);
@@ -580,94 +644,221 @@ export class AgentManager extends EventEmitter {
     // and they start no tool servers (MCP) from files: a server is its own
     // program, outside the sandbox, and a project's .mcp.json is a file an
     // agent can write for the next agent in that folder to start.
-    let session: ReturnType<QueryFn>;
-    try {
-      // Never start a session whose settings could bill a paid backend.
-      const risk = this.billing(cwd);
-      if (risk) throw new Error(risk);
-      const { deny, ask } = this.rules(cwd);
-      // The user's allowed plugins: their skills, agents, hooks and tool
-      // servers, and read-only access to their own folders.
-      const run = this.plugins();
-      agent.readDirs = run.readDirs;
-      session = this.queryFn({
-        prompt: queue,
-        options: {
-          cwd,
-          ...(model ? { model } : {}),
-          ...(effort ? { effort } : {}),
-          env: cleanEnv(
-            process.env,
-            this.claudeConfigDir
-              ? { claudeConfigDir: this.claudeConfigDir }
-              : undefined,
-          ),
-          canUseTool,
-          // Claude Code's own instructions, plus what it is here: the lead
-          // of its project or chat, under the user's main orchestrator.
-          systemPrompt: {
-            type: 'preset',
-            preset: 'claude_code',
-            append: leadBrief(project),
-          },
-          // An explicit mode: a project's own settings may not pick one for
-          // an agent started by voice.
-          permissionMode: SDK_MODE[mode],
-          // Only so a confirmed click can switch a running agent to Bypass
-          // (the SDK refuses otherwise). The app alone sets modes, and stops
-          // an agent that reports a looser mode than it set.
-          allowDangerouslySkipPermissions: true,
-          // Allow rules in the user's or the project's Claude settings must
-          // not answer for the user: in Manual every risky call comes here.
-          // That also drops those files' deny and ask rules, so they are
-          // handed back here (this tier keeps deny and ask rules).
-          managedSettings: {
-            allowManagedPermissionRulesOnly: true,
-            ...(deny.length || ask.length
-              ? { permissions: { deny, ask } }
-              : {}),
-          },
-          // Locked inside `cwd`: file tools and shell commands alike.
-          ...boundaryOptions(
-            cwd,
-            this.protectedDir,
-            undefined,
-            undefined,
-            run.readDirs,
-          ),
-          // Only tool servers the app passes (those of the plugins the user
-          // allowed): .mcp.json, the user's settings and other plugins
-          // can't start one outside the sandbox.
-          strictMcpConfig: true,
-          ...(run.plugins.length ? { plugins: run.plugins } : {}),
-          ...(Object.keys(run.mcpServers).length
-            ? {
-                mcpServers: run.mcpServers,
-                // Their settings (keys included) over stdin, never on the
-                // command line.
-                mcpServersDelivery: 'initialize' as const,
-              }
-            : {}),
-          // A guard that fails blocks the call instead of letting it through.
-          hooks: {
-            PreToolUse: [{ hooks: [this.guard(agent)], onFailure: 'block' }],
-          },
+    // Never start a session whose settings could bill a paid backend.
+    const risk = this.billing(cwd);
+    if (risk) throw new Error(risk);
+    const { deny, ask } = this.rules(cwd);
+    // The user's allowed plugins: their skills, agents, hooks and tool
+    // servers, and read-only access to their own folders.
+    const run = this.plugins();
+    agent.readDirs = run.readDirs;
+    const session = this.queryFn({
+      prompt: queue,
+      options: {
+        cwd,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        // Its own earlier conversation (a chat's lead), from Claude
+        // Code's saved session. Only the conversation: everything else
+        // here applies anew.
+        ...(agent.resuming ? { resume: agent.resuming } : {}),
+        env: cleanEnv(
+          process.env,
+          this.claudeConfigDir
+            ? { claudeConfigDir: this.claudeConfigDir }
+            : undefined,
+        ),
+        canUseTool,
+        // Claude Code's own instructions, plus what it is here: the lead
+        // of its project or chat, under the user's main orchestrator.
+        systemPrompt: {
+          type: 'preset',
+          preset: 'claude_code',
+          append: leadBrief(agent.view.project),
         },
-      });
-    } catch (err) {
-      this.fail(agent, err);
-      throw err;
-    }
+        // An explicit mode: a project's own settings may not pick one for
+        // an agent started by voice.
+        permissionMode: SDK_MODE[mode],
+        // Only so a confirmed click can switch a running agent to Bypass
+        // (the SDK refuses otherwise). The app alone sets modes, and stops
+        // an agent that reports a looser mode than it set.
+        allowDangerouslySkipPermissions: true,
+        // Allow rules in the user's or the project's Claude settings must
+        // not answer for the user: in Manual every risky call comes here.
+        // That also drops those files' deny and ask rules, so they are
+        // handed back here (this tier keeps deny and ask rules).
+        managedSettings: {
+          allowManagedPermissionRulesOnly: true,
+          ...(deny.length || ask.length ? { permissions: { deny, ask } } : {}),
+        },
+        // Locked inside `cwd`: file tools and shell commands alike.
+        ...boundaryOptions(
+          cwd,
+          this.protectedDir,
+          undefined,
+          undefined,
+          run.readDirs,
+        ),
+        // Only tool servers the app passes (those of the plugins the user
+        // allowed): .mcp.json, the user's settings and other plugins
+        // can't start one outside the sandbox.
+        strictMcpConfig: true,
+        ...(run.plugins.length ? { plugins: run.plugins } : {}),
+        ...(Object.keys(run.mcpServers).length
+          ? {
+              mcpServers: run.mcpServers,
+              // Their settings (keys included) over stdin, never on the
+              // command line.
+              mcpServersDelivery: 'initialize' as const,
+            }
+          : {}),
+        // A guard that fails blocks the call instead of letting it through.
+        hooks: {
+          PreToolUse: [{ hooks: [this.guard(agent)], onFailure: 'block' }],
+        },
+      },
+    });
     agent.session = session;
     // Confirm the login before the task goes out: nothing is billed before.
     agent.ready = checkAccount(session).then((reason) => {
+      // A session already replaced (its resume failed) says nothing more.
+      if (agent.session !== session) return false;
       if (!reason) return true;
-      this.stop(agent, reason);
+      // A resume that fails ends the session early, so its login check
+      // fails too: a new session takes its place instead.
+      if (!this.resumeFailed(agent, session)) this.stop(agent, reason);
       return false;
     });
-    this.push(agent, userMessage(task, options?.fromHuman === true));
     void this.consume(agent, session);
-    return { outcome: 'started', id };
+  }
+
+  // A resumed session that ended before it began: Claude Code's saved
+  // conversation is missing or broken. A new session takes its place, once,
+  // with the thread kept and what was sent sent again. Not when the app
+  // stopped it, or for a session already replaced. Returns whether it took
+  // over.
+  private resumeFailed(agent: Agent, session: unknown): boolean {
+    if (
+      !agent.resuming ||
+      agent.begun ||
+      agent.session !== session ||
+      agent.retired ||
+      agent.view.status === 'error' ||
+      this.closing ||
+      !agent.history ||
+      this.agents.get(agent.view.id) !== agent
+    )
+      return false;
+    const resent = agent.early;
+    agent.queue.close();
+    agent.session.close();
+    this.log(
+      agent,
+      "Couldn't pick up the earlier conversation, so this is a new one: the agent doesn't remember the messages above.",
+    );
+    try {
+      // Its folder checked again, as at any start.
+      agent.cwd = agent.history.folder();
+      this.launch(agent, undefined);
+    } catch (err) {
+      this.fail(agent, err);
+      this.finished(agent, 'error');
+      return true;
+    }
+    for (const message of resent) this.push(agent, message);
+    return true;
+  }
+
+  // A chat's lead as the app last kept it, before a restart: stopped, its
+  // thread shown, nothing running. A message to the chat starts it again,
+  // picking up its conversation. Nothing if it has no thread kept, or it's
+  // already here.
+  restore(project: string): boolean {
+    if (this.agents.has(project)) return false;
+    const history = this.history(project);
+    const kept = history?.load();
+    if (!history || !kept || kept.activity.length === 0) return false;
+    const id = project;
+    this.adoptName(id, kept.name);
+    const activity = settleWaiting(kept.activity).slice(-MAX_ACTIVITY);
+    const { mode, source } = this.modeOf(id);
+    const model = this.modelOverrides.get(id) ?? this.agentModel();
+    const lastResult = activity
+      .findLast((e) => e.kind === 'result')
+      ?.text.replace(/^Finished: /, '');
+    const queue = new MessageQueue();
+    queue.close();
+    this.agents.set(id, {
+      view: {
+        id,
+        name: this.nameFor(id),
+        project,
+        task: kept.title ?? '',
+        status: 'stopped',
+        startedAt: activity[0]?.time ?? Date.now(),
+        activity,
+        ...(lastResult ? { lastResult: truncate(lastResult) } : {}),
+        mode,
+        modeSource: source,
+        defaultMode: this.defaultModeOf(project).mode,
+        ...(model ? { model } : {}),
+        approvals: [],
+        restored: true,
+      },
+      queue,
+      session: { close: () => {}, setPermissionMode: async () => {} },
+      cwd: '',
+      // Its first task isn't kept (the file is never trusted to say what
+      // to do), so Start again has nothing to send: a message to its chat
+      // continues it.
+      task: '',
+      deniedTools: new Set(),
+      pending: new Map(),
+      allowedRank: sdkRank(SDK_MODE[mode]),
+      ready: Promise.resolve(false),
+      idleSince: 0,
+      retired: false,
+      modelSwitchSeq: 0,
+      readDirs: [],
+      history,
+      ...(kept.sessionId ? { conversation: kept.sessionId } : {}),
+      begun: false,
+      early: [],
+    });
+    this.changed();
+    return true;
+  }
+
+  // A chat removed from the sidebar: its agents and their threads go too
+  // (any still running is stopped, and saves nothing more), so a new chat
+  // that gets its name starts with nothing of the old one.
+  forget(project: string): void {
+    for (const [id, agent] of this.agents)
+      if (agent.view.project === project) {
+        this.agents.delete(id);
+        if (this.isAgentRunning(agent))
+          this.retire(agent, 'Stopped: the chat was removed.');
+      }
+    this.changed();
+  }
+
+  // The made-up name a chat's lead had, if it is one of its own (its look's
+  // names, or the first one numbered) and no other agent goes by it.
+  private adoptName(id: string, name: string | undefined): void {
+    if (!name || this.names.has(id)) return;
+    const candidates = nameCandidates(id);
+    const numbered = name.replace(/ \d{1,3}$/, '');
+    if (!candidates.includes(name) && numbered !== candidates[0]) return;
+    if ([...this.names.values()].includes(name)) return;
+    this.names.set(id, name);
+  }
+
+  // Save a chat lead's thread (the store writes it a moment later). Only
+  // for the agent current under its id: a replaced or forgotten one saves
+  // nothing.
+  private keep(agent: Agent): void {
+    if (!agent.history || this.agents.get(agent.view.id) !== agent) return;
+    agent.history.save(keptOf(agent));
   }
 
   // Keep the number of running agents under the limit: close the agents idle
@@ -728,6 +919,10 @@ export class AgentManager extends EventEmitter {
     const agent = this.byId(id);
     if (!agent) throw new Error(`No agent for ${id}.`);
     if (this.isAgentRunning(agent)) throw new Error(`${id} is still running.`);
+    if (!agent.task)
+      throw new Error(
+        `Send a message in ${agent.view.project} to continue its conversation.`,
+      );
     this.start(agent.view.project, cwd, agent.task, {
       reuseId: id,
       title: agent.view.task,
@@ -775,10 +970,14 @@ export class AgentManager extends EventEmitter {
     this.changed();
   }
 
-  // Messages wait until the session's login is confirmed, in order.
+  // Messages wait until the session's login is confirmed, in order. Each
+  // goes to the session it was sent to; until that one has begun, it is
+  // also kept, for a new session if a resume fails.
   private push(agent: Agent, message: SDKUserMessage): void {
-    void agent.ready.then((ok) => {
-      if (ok) agent.queue.push(message);
+    if (!agent.begun) agent.early.push(message);
+    const { ready, queue } = agent;
+    void ready.then((ok) => {
+      if (ok) queue.push(message);
     });
   }
 
@@ -1054,19 +1253,21 @@ export class AgentManager extends EventEmitter {
     this.emit('finished', agent.view.id, outcome, answer);
   }
 
-  private async consume(
-    agent: Agent,
-    session: AsyncIterable<SDKMessage>,
-  ): Promise<void> {
+  private async consume(agent: Agent, session: QuerySession): Promise<void> {
     try {
       for await (const message of session) {
         // A stopped agent stays stopped: a message already on its way must
         // not mark it working again and keep a slot under the agent limit.
-        if (agent.retired) break;
-        this.handle(agent, message);
+        // A session replaced by a new one (its resume failed) is done.
+        if (agent.retired || agent.session !== session) break;
+        this.handle(agent, message, session);
       }
+      if (agent.session !== session || this.resumeFailed(agent, session))
+        return;
       if (agent.view.status !== 'error') agent.view.status = 'stopped';
     } catch (err) {
+      if (agent.session !== session || this.resumeFailed(agent, session))
+        return;
       // The SDK reports some failures (for example an expired login) by
       // throwing from the iterator rather than with a result message.
       // Keep an earlier, more specific error if there is one. An agent the
@@ -1100,11 +1301,19 @@ export class AgentManager extends EventEmitter {
     this.log(agent, `Error: ${agent.view.error}`, 'error');
   }
 
-  private handle(agent: Agent, message: SDKMessage): void {
+  private handle(agent: Agent, message: SDKMessage, session: unknown): void {
     const view = agent.view;
     if (message.type === 'system' && message.subtype === 'init') {
       if (typeof message.session_id === 'string')
         agent.sessionId = message.session_id;
+      // It has begun: a chat's lead keeps this session as its conversation
+      // (a resumed one may report a new id).
+      agent.begun = true;
+      agent.early = [];
+      if (agent.history && isSessionId(message.session_id)) {
+        agent.conversation = message.session_id;
+        this.keep(agent);
+      }
       // A project's own Claude settings can supply an API key; that would bill
       // the paid API instead of the Max plan. Stop on the first turn, as soon
       // as the session reports it (its first request may already be in flight).
@@ -1160,8 +1369,11 @@ export class AgentManager extends EventEmitter {
         this.log(agent, `Blocked: ${message.tool_name}`, 'tool');
       }
     } else if (message.type === 'result') {
+      const ok = message.subtype === 'success' && !message.is_error;
+      // A resume that failed may say so in a result before it begins.
+      if (!ok && this.resumeFailed(agent, session)) return;
       agent.deniedTools.clear();
-      if (message.subtype === 'success' && !message.is_error) {
+      if (ok) {
         view.status = 'idle';
         agent.idleSince = Date.now();
         view.lastResult = truncate(message.result);
@@ -1250,12 +1462,54 @@ export class AgentManager extends EventEmitter {
       kind,
     });
     if (agent.view.activity.length > MAX_ACTIVITY) agent.view.activity.shift();
+    this.keep(agent);
     this.changed();
   }
 
   private changed(): void {
     this.emit('change');
   }
+}
+
+// What a chat's lead keeps: its thread as the chat pane shows it, and its
+// conversation's session.
+function keptOf(agent: Agent): KeptThread {
+  return {
+    ...(agent.conversation ? { sessionId: agent.conversation } : {}),
+    name: agent.view.name,
+    ...(agent.view.task ? { title: agent.view.task } : {}),
+    activity: [...agent.view.activity],
+  };
+}
+
+const WAITING = 'Waiting for approval: ';
+
+// Approvals never outlast a session. In a kept thread, a request that was
+// still waiting becomes a plain note (the thread hides the waiting line,
+// as it shows the live request with its buttons instead); one answered
+// later is left to its answer ("Allowed: …").
+export function settleWaiting(activity: ActivityEntry[]): ActivityEntry[] {
+  const answered = new Map<string, number>();
+  const kept: ActivityEntry[] = [];
+  for (const entry of [...activity].reverse()) {
+    const answer = /^(?:Allowed|Denied): (.*)$/s.exec(entry.text);
+    if (answer && entry.kind === 'note')
+      answered.set(answer[1], (answered.get(answer[1]) ?? 0) + 1);
+    if (!entry.text.startsWith(WAITING)) {
+      kept.push(entry);
+      continue;
+    }
+    const detail = entry.text.slice(WAITING.length);
+    const times = answered.get(detail) ?? 0;
+    if (times > 0) answered.set(detail, times - 1);
+    else
+      kept.push({
+        ...entry,
+        kind: 'note',
+        text: `Was waiting for approval: ${detail}`,
+      });
+  }
+  return kept.reverse();
 }
 
 // What every agent is told about its place: the one lead (mini boss) of its

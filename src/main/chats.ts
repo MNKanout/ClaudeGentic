@@ -32,6 +32,19 @@ export function setChatsRootForTests(dir: string | undefined): void {
 // A chat folder's name: lower-case letters, digits and dashes.
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
+export const isChatSlug = (name: string) => SLUG.test(name);
+
+// The name of a chat's folder (its slug), if `dir` is one exactly one level
+// inside the chats folder: what its kept history is named after
+// (chatHistory.ts).
+export function chatSlugOf(
+  dir: string,
+  base = chatsRoot(),
+): string | undefined {
+  const slug = path.basename(dir);
+  return path.dirname(dir) === base && SLUG.test(slug) ? slug : undefined;
+}
+
 export function chatSlug(name: string): string {
   const slug = name
     .toLowerCase()

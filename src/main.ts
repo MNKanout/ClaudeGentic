@@ -31,7 +31,12 @@ import {
   findModelOption,
   supportedEffortsFor,
 } from './shared/models';
-import { AgentManager, type Outcome, type QueryFn } from './main/agentManager';
+import {
+  AgentManager,
+  type Outcome,
+  type QueryFn,
+  type ThreadStore,
+} from './main/agentManager';
 import { checkClaudeAuth, signInClaude, signOutClaude } from './main/auth';
 import { Commands } from './main/commands';
 import {
@@ -47,7 +52,13 @@ import {
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
-import { type ChatPlugin, chatFor, setChatsRootForTests } from './main/chats';
+import { ChatHistory } from './main/chatHistory';
+import {
+  type ChatPlugin,
+  chatFor,
+  chatSlugOf,
+  setChatsRootForTests,
+} from './main/chats';
 import {
   consentDetail,
   findPlugin,
@@ -69,6 +80,7 @@ import { changedFiles, listFiles, readProjectFile } from './main/projectFiles';
 import {
   checkProjectFolder,
   codeViewRoot,
+  projectFolder,
   projectList,
   sendToTarget,
   userClaudeMd,
@@ -141,6 +153,27 @@ const projects = () => projectList(config.projects);
 // Automated tests keep their chats in a folder of their own.
 if (TEST_MODE && process.env.VO_TEST_CHATS)
   setChatsRootForTests(process.env.VO_TEST_CHATS);
+// Each chat's history, kept with the chats (chatHistory.ts). An automated
+// test without a chats folder of its own keeps none.
+const chatHistory =
+  !TEST_MODE || process.env.VO_TEST_CHATS ? new ChatHistory() : undefined;
+// Where a chat's lead keeps its thread, by the name of the chat's folder.
+// Projects keep none.
+function chatThread(project: string): ThreadStore | undefined {
+  const chat = projects().find((p) => p.name === project && p.chat);
+  const slug = chat && chatSlugOf(chat.path);
+  if (!chatHistory || !chat || !slug) return undefined;
+  return {
+    load: () => chatHistory.load(slug),
+    save: (thread) => chatHistory.save(slug, thread),
+    // The same chat's folder, checked again like at any agent's start.
+    folder: () => {
+      const now = projects().find((p) => p.chat && p.path === chat.path);
+      if (!now) throw new Error(`${project} is no longer a chat.`);
+      return projectFolder(now);
+    },
+  };
+}
 
 // The chat for a plugin agents may use (named by its id or name), made the
 // first time; or a new chat without a plugin. From New chat in the sidebar
@@ -160,6 +193,9 @@ function openChat(plugin?: string): ProjectInfo {
     chosen = { id: found.id, name: found.name, displayName: found.displayName };
   }
   const { path: dir, added } = chatFor(config.projects, chosen);
+  // A new chat starts with no history, even in a folder used before.
+  const slug = added && chatSlugOf(added.path);
+  if (slug) chatHistory?.remove(slug);
   if (added && !updateConfig({ projects: [...config.projects, added] }))
     throw new Error("The chat couldn't be saved.");
   const chat = projects().find((p) => p.path === dir);
@@ -320,6 +356,8 @@ async function stopCore(reason = 'Stopped.'): Promise<void> {
   manager?.stopAll(reason);
   manager?.closeAll();
   manager = undefined;
+  // Every chat's thread written now: the next core reads it back.
+  chatHistory?.flush();
   coreBridgeCleanup?.();
   coreBridgeCleanup = undefined;
 }
@@ -372,7 +410,13 @@ async function startCore(): Promise<void> {
         run.mcpServers[remote.key] = proxyServer(remote, savedLogin(remote));
       return run;
     },
+    // Chats keep their thread and their Claude conversation.
+    history: chatThread,
   });
+  // Each chat shows its thread as it was, its lead stopped until the user
+  // writes to it again.
+  for (const chat of projects())
+    if (chat.chat && !chat.missing) manager.restore(chat.name);
   const handlers = (toolHandlers = createToolHandlers(
     manager,
     projects,
@@ -950,6 +994,13 @@ ipcMain.on('remove-project', (event, name: unknown) => {
       : manager?.get(target.agent)?.project === name)
   )
     target = undefined;
+  // A chat's history goes with it: its lead's thread here, then its file
+  // (a save still waiting included), so nothing writes it back.
+  const slug = list[index].chat && chatSlugOf(list[index].path);
+  if (slug) {
+    manager?.forget(name);
+    chatHistory?.remove(slug);
+  }
   updateConfig({ projects: config.projects.filter((_, i) => i !== index) });
 });
 
@@ -1215,6 +1266,7 @@ app.on('before-quit', (event) => {
   bridge.disconnect();
   orchestrator?.close();
   manager?.closeAll();
+  chatHistory?.flush();
   if (quitting) return;
   quitting = true;
   if (!voice) return;

@@ -9,6 +9,8 @@ import {
   inputExtras,
 } from './agentManager';
 import type { EffortLevel } from '../shared/types';
+import { nameCandidates } from '../shared/agentLook';
+import type { KeptThread } from './chatHistory';
 import { FakeSession, fakeQuery, tick } from './testing';
 
 const texts = (manager: AgentManager, project: string) =>
@@ -3174,5 +3176,344 @@ describe('AgentManager, reading its own saved tool output', () => {
       expect(await run(tool, input)).toMatchObject(denied);
     }
     manager.closeAll();
+  });
+});
+
+describe('AgentManager, a chat keeps its history', () => {
+  const SESSION = '0b6f6a5e-8a4f-4c1e-9d2a-6f1e2b3c4d5e';
+  const NEWER = '7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const CWD = '/chats/chat';
+
+  // A chat's store, in memory: what it last saved is what it loads.
+  function store(kept?: KeptThread) {
+    const s = {
+      kept,
+      saves: 0,
+      folders: 0,
+      load: () => s.kept,
+      save: (thread: KeptThread) => {
+        s.kept = thread;
+        s.saves++;
+      },
+      folder: () => {
+        s.folders++;
+        return CWD;
+      },
+    };
+    return s;
+  }
+  const settings = (chat?: ReturnType<typeof store>) => ({
+    globalMode: 'manual' as const,
+    projectModes: {},
+    rules: () => ({ deny: [], ask: [] }),
+    billing: () => undefined,
+    ...(chat
+      ? {
+          history: (project: string) => (project === 'Chat' ? chat : undefined),
+        }
+      : {}),
+  });
+  const contents = (session: FakeSession) =>
+    session.prompt.map((m) => (m.message as { content: string }).content);
+  const init = (session: FakeSession, id: string) =>
+    session.emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      session_id: id,
+    });
+  // The options without what can't be compared (its own functions).
+  const plain = (options: object) => JSON.parse(JSON.stringify(options));
+  const saved = (): KeptThread => ({
+    sessionId: SESSION,
+    name: 'Nobody',
+    title: 'Find me a job',
+    activity: [
+      { time: 1, kind: 'you', text: 'Task: Find me a job' },
+      { time: 2, kind: 'tool', text: 'WebFetch: https://jobs.example' },
+      { time: 3, kind: 'note', text: 'Waiting for approval: Bash: npm i' },
+      { time: 4, kind: 'note', text: 'Allowed: Bash: npm i' },
+      { time: 5, kind: 'agent', text: 'Found two.' },
+      { time: 6, kind: 'result', text: 'Finished: Two jobs fit.' },
+      { time: 7, kind: 'note', text: 'Waiting for approval: Bash: rm -rf x' },
+    ],
+  });
+
+  it("keeps a chat lead's thread across a stop, and picks up its conversation", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const chat = store();
+    const manager = new AgentManager(queryFn, settings(chat));
+    manager.start('Chat', CWD, 'find jobs', { fromHuman: true });
+    expect(sessions[0].options.resume).toBeUndefined();
+    init(sessions[0], SESSION);
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: 'Found two.' }] },
+    });
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Two jobs fit.',
+    });
+    await tick();
+    manager.stopAgent('Chat');
+    expect(chat.kept).toMatchObject({ sessionId: SESSION });
+    expect(chat.kept!.activity.map((e) => e.text)).toEqual([
+      'Task: find jobs',
+      'Found two.',
+      'Finished: Two jobs fit.',
+      'Stopped by user.',
+    ]);
+
+    manager.start('Chat', CWD, 'apply to the first', { fromHuman: true });
+    expect(sessions[1].options.resume).toBe(SESSION);
+    expect(texts(manager, 'Chat')).toEqual([
+      'Task: find jobs',
+      'Found two.',
+      'Finished: Two jobs fit.',
+      'Stopped by user.',
+      'Task: apply to the first',
+    ]);
+    await tick();
+    expect(contents(sessions[1])).toEqual(['apply to the first']);
+    // A resumed session may report a new id: that is the one kept.
+    init(sessions[1], NEWER);
+    await tick();
+    expect(chat.kept!.sessionId).toBe(NEWER);
+  });
+
+  it('a project keeps nothing: a new start is a new thread and conversation', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store()));
+    manager.start('billing', '/dev/billing', 'one');
+    init(sessions[0], SESSION);
+    await tick();
+    manager.stopAgent('billing');
+    manager.start('billing', '/dev/billing', 'two');
+    expect(sessions[1].options.resume).toBeUndefined();
+    expect(texts(manager, 'billing')).toEqual(['Task: two']);
+  });
+
+  it('after a restart, shows the chat as it was, waiting approvals as notes only', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store(saved())));
+    expect(manager.restore('Chat')).toBe(true);
+    expect(manager.restore('billing')).toBe(false);
+
+    const view = manager.get('Chat')!;
+    expect(view).toMatchObject({
+      status: 'stopped',
+      restored: true,
+      task: 'Find me a job',
+      lastResult: 'Two jobs fit.',
+      approvals: [],
+    });
+    expect(texts(manager, 'Chat')).toEqual([
+      'Task: Find me a job',
+      'WebFetch: https://jobs.example',
+      'Allowed: Bash: npm i',
+      'Found two.',
+      'Finished: Two jobs fit.',
+      'Was waiting for approval: Bash: rm -rf x',
+    ]);
+    // Nothing runs, and a made-up name that isn't its own isn't taken.
+    expect(sessions).toHaveLength(0);
+    expect(manager.isRunning('Chat')).toBe(false);
+    expect(view.name).not.toBe('Nobody');
+    // Its first task isn't kept, so there is nothing to start again.
+    expect(() => manager.restart('Chat', CWD)).toThrow('Send a message');
+    expect(sessions).toHaveLength(0);
+  });
+
+  it('keeps the name a restored lead had', () => {
+    const { queryFn } = fakeQuery();
+    // Not its first name: another agent had that one at the time.
+    const name = nameCandidates('Chat')[2];
+    const manager = new AgentManager(
+      queryFn,
+      settings(store({ ...saved(), name })),
+    );
+    manager.restore('Chat');
+    expect(manager.get('Chat')!.name).toBe(name);
+  });
+
+  it('a message to a restored chat resumes it, with every check a fresh start has', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store(saved())));
+    manager.restore('Chat');
+    manager.start('Chat', CWD, 'apply to the first', { fromHuman: true });
+
+    const resumed = sessions[0].options;
+    expect(resumed.resume).toBe(SESSION);
+    expect(texts(manager, 'Chat').at(-1)).toBe('Task: apply to the first');
+    expect(texts(manager, 'Chat')).toContain(
+      'Was waiting for approval: Bash: rm -rf x',
+    );
+    expect(manager.get('Chat')!.restored).toBeUndefined();
+
+    // A chat started fresh, by a manager that keeps nothing.
+    const fresh = fakeQuery();
+    new AgentManager(fresh.queryFn, settings()).start(
+      'Chat',
+      CWD,
+      'apply to the first',
+      { fromHuman: true },
+    );
+    const { resume: _resume, ...rest } = resumed;
+    expect(plain(rest)).toEqual(plain(fresh.sessions[0].options));
+    expect(typeof resumed.canUseTool).toBe('function');
+
+    // The guard hook still keeps it in its folder.
+    const hook = resumed.hooks!.PreToolUse![0].hooks[0];
+    const result = await hook(
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Read',
+        tool_input: { file_path: '/chats/.history/chat.json' },
+        cwd: CWD,
+      } as never,
+      't',
+      { signal: new AbortController().signal },
+    );
+    expect(JSON.stringify(result)).toContain('"permissionDecision":"deny"');
+    await tick();
+    expect(contents(sessions[0])).toEqual(['apply to the first']);
+  });
+
+  it('a resume that fails before it begins starts a new conversation, keeping the thread', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const chat = store(saved());
+    const manager = new AgentManager(queryFn, settings(chat));
+    const finished: string[] = [];
+    manager.on('finished', (_id: string, outcome: string) =>
+      finished.push(outcome),
+    );
+    manager.restore('Chat');
+    manager.start('Chat', CWD, 'apply to the first', { fromHuman: true });
+    await tick();
+    sessions[0].fail(
+      new Error(
+        `Claude Code process exited with code 1. stderr: No conversation found with session ID: ${SESSION}`,
+      ),
+    );
+    await tick();
+    await tick();
+
+    expect(sessions).toHaveLength(2);
+    expect(sessions[1].options.resume).toBeUndefined();
+    expect(sessions[1].options.cwd).toBe(CWD);
+    expect(chat.folders).toBe(1);
+    expect(contents(sessions[1])).toEqual(['apply to the first']);
+    expect(manager.get('Chat')!.status).toBe('starting');
+    expect(finished).toEqual([]);
+    const lines = texts(manager, 'Chat');
+    expect(lines.slice(0, 2)).toEqual([
+      'Task: Find me a job',
+      'WebFetch: https://jobs.example',
+    ]);
+    expect(lines.at(-1)).toContain("Couldn't pick up the earlier conversation");
+
+    // The new conversation is the one kept from now on.
+    init(sessions[1], NEWER);
+    await tick();
+    expect(chat.kept!.sessionId).toBe(NEWER);
+  });
+
+  it('also when the resume says so in a result, or its login check fails first', async () => {
+    // A result before it begins.
+    {
+      const { queryFn, sessions } = fakeQuery();
+      const manager = new AgentManager(queryFn, settings(store(saved())));
+      manager.start('Chat', CWD, 'go on', { fromHuman: true });
+      await tick();
+      sessions[0].emit({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+      });
+      await tick();
+      expect(sessions).toHaveLength(2);
+      expect(manager.get('Chat')!.status).toBe('starting');
+      await tick();
+      expect(contents(sessions[1])).toEqual(['go on']);
+    }
+    // The process ended, so its login check fails, then the stream ends:
+    // one new session, which the old check can't stop.
+    {
+      const { queryFn, sessions } = fakeQuery();
+      const failing: QueryFn = (params) => {
+        const session = queryFn(params) as FakeSession;
+        if (sessions.length === 1)
+          session.accountInfo = () =>
+            Promise.reject(new Error('Claude Code process exited with code 1'));
+        return session;
+      };
+      const manager = new AgentManager(failing, settings(store(saved())));
+      manager.start('Chat', CWD, 'go on', { fromHuman: true });
+      await tick();
+      sessions[0].fail(new Error('Claude Code process exited with code 1'));
+      await tick();
+      await tick();
+      expect(sessions).toHaveLength(2);
+      expect(sessions[1].closed).toBe(false);
+      expect(manager.get('Chat')!.status).toBe('starting');
+      expect(contents(sessions[1])).toEqual(['go on']);
+    }
+  });
+
+  it('tries a new conversation once: a failure after that, or after it began, is an error', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store(saved())));
+    manager.start('Chat', CWD, 'go on', { fromHuman: true });
+    sessions[0].fail(new Error('exited'));
+    await tick();
+    await tick();
+    sessions[1].fail(new Error('exited again'));
+    await tick();
+    expect(sessions).toHaveLength(2);
+    expect(manager.get('Chat')!.status).toBe('error');
+
+    const other = fakeQuery();
+    const begun = new AgentManager(other.queryFn, settings(store(saved())));
+    begun.start('Chat', CWD, 'go on', { fromHuman: true });
+    init(other.sessions[0], SESSION);
+    await tick();
+    other.sessions[0].fail(new Error('boom'));
+    await tick();
+    expect(other.sessions).toHaveLength(1);
+    expect(begun.get('Chat')!.status).toBe('error');
+  });
+
+  it('a lead the user stops while it resumes is not started again', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store(saved())));
+    manager.start('Chat', CWD, 'go on', { fromHuman: true });
+    manager.stopAgent('Chat');
+    sessions[0].fail(new Error('exited'));
+    await tick();
+    await tick();
+    expect(sessions).toHaveLength(1);
+    expect(manager.get('Chat')!.status).toBe('stopped');
+  });
+
+  it('a removed chat is forgotten: its thread is neither saved nor picked up again', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const chat = store(saved());
+    const manager = new AgentManager(queryFn, settings(chat));
+    manager.start('Chat', CWD, 'go on', { fromHuman: true });
+    const saves = chat.saves;
+
+    manager.forget('Chat');
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('Chat')).toBeUndefined();
+    expect(chat.saves).toBe(saves);
+
+    // The app removed its file too: a new chat by that name starts empty.
+    chat.kept = undefined;
+    manager.start('Chat', CWD, 'hello', { fromHuman: true });
+    expect(texts(manager, 'Chat')).toEqual(['Task: hello']);
+    expect(sessions[1].options.resume).toBeUndefined();
   });
 });

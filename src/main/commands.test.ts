@@ -1514,6 +1514,56 @@ describe('Commands: fast-path and multi-subagent handling', () => {
     }
   });
 
+  it('asks which agent when "allow billing" fits two waiting agents, and approves nothing', async () => {
+    const { commands, manager, sessions, said } = setupFastPath();
+    manager.start('billing', '/dev/billing', 'task 1');
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+    const signal = new AbortController().signal;
+    const ask1 = sessions[0].options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      { signal, toolUseID: 't1' } as never,
+    );
+    const ask2 = sessions[1].options.canUseTool!(
+      'Bash',
+      { command: 'npm run build' },
+      { signal, toolUseID: 't2' } as never,
+    );
+
+    for (const answer of ['allow billing', 'deny billing']) {
+      expect(commands.handle(answer, { epoch: 11, overlap: false })).toBe(true);
+      expect(said.at(-1)).toBe(
+        'billing and billing 2 are both waiting. Which one? Say allow or deny and its name.',
+      );
+    }
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    expect(manager.get('billing#2')!.approvals).toHaveLength(1);
+
+    expect(
+      commands.handle('allow billing 2', { epoch: 12, overlap: false }),
+    ).toBe(true);
+    expect((await ask2)?.behavior).toBe('allow');
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    void ask1;
+    manager.closeAll();
+  });
+
+  it('does not change the mode of a stopped agent by voice', () => {
+    const { commands, manager, said } = setupFastPath();
+    manager.start('billing', '/dev/billing', 'task 1');
+    manager.start('billing', '/dev/billing', 'task 2', { newAgent: true });
+    manager.stopAgent('billing#2');
+    expect(
+      commands.handle('switch billing 2 to auto', {
+        epoch: 11,
+        overlap: false,
+      }),
+    ).toBe(true);
+    expect(said.at(-1)).toBe('billing 2 has stopped.');
+    expect(manager.get('billing#2')!.mode).toBe('manual');
+    manager.closeAll();
+  });
+
   it('routes "allow billing" to billing#2 when billing is stopped and billing#2 is waiting', async () => {
     const { commands, manager, sessions } = setupFastPath();
     manager.start('billing', '/dev/billing', 'task 1');

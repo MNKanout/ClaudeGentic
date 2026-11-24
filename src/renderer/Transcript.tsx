@@ -62,7 +62,7 @@ export function Transcript(props: {
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!draft.trim()) return;
+    if (!draft.trim() || targetStopped) return;
     following.current = true;
     props.onSend(draft);
     setDraft('');
@@ -77,6 +77,10 @@ export function Transcript(props: {
   };
 
   const agent = props.target ? props.targetedAgent : undefined;
+  // Talking to an agent that has stopped: read-only, like an archived
+  // session. Clear the target to talk to the orchestrator again.
+  const targetStopped =
+    agent?.status === 'stopped' || agent?.status === 'error';
   const activeModels = withCurrentModel(
     props.availableModels,
     agent ? agent.model : props.orchestratorModel,
@@ -279,10 +283,14 @@ export function Transcript(props: {
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             placeholder={
-              props.target
-                ? `Message ${props.target}…`
-                : 'Talk to the orchestrator…'
+              targetStopped
+                ? `${props.target} has stopped. Clear the target to talk to the orchestrator.`
+                : props.target
+                  ? `Message ${props.target}…`
+                  : 'Talk to the orchestrator…'
             }
+            disabled={targetStopped}
+            data-testid="composer-input"
             aria-label={
               props.target
                 ? `Message to ${props.target}`
@@ -293,7 +301,7 @@ export function Transcript(props: {
           <button
             type="submit"
             className="composer-send"
-            disabled={!draft.trim()}
+            disabled={!draft.trim() || targetStopped}
             aria-label="Send message"
             title="Send"
           >

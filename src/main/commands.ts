@@ -249,23 +249,24 @@ export class Commands {
     let project: string;
     let approval: ApprovalView | undefined;
     if (answer.project) {
-      project = answer.project;
-      let waiting = this.waiting(project);
-      if (!waiting.length) {
-        // If multiple subagents share this project, answer one that actually
-        // has a waiting approval (preferring the one heard last).
-        const subagent = this.manager
-          .list()
-          .filter((a) => a.project === project && a.approvals.length > 0)
-          .sort(
-            (a, b) =>
-              Number(this.heard.has(b.id)) - Number(this.heard.has(a.id)),
-          )[0];
-        if (subagent) {
-          project = subagent.id;
-          waiting = subagent.approvals;
-        }
+      // "billing 2" names one agent. "billing" names the project: with one of
+      // its agents waiting, that one; with several, nothing is answered until
+      // the user says which.
+      const named = this.manager.list().find((a) => a.id === answer.project);
+      const asked =
+        named && named.id !== named.project
+          ? [named]
+          : this.manager
+              .list()
+              .filter(
+                (a) => a.project === answer.project && a.approvals.length > 0,
+              );
+      if (asked.length > 1) {
+        this.reply(LINES.severalWaiting(asked.map((a) => a.id)));
+        return true;
       }
+      project = asked[0]?.id ?? answer.project;
+      const waiting = this.waiting(project);
       if (!waiting.length) {
         this.reply(LINES.nothingWaiting(project));
         return true;
@@ -331,21 +332,19 @@ export class Commands {
       return;
     }
 
+    // "billing 2" is one agent; "billing" is every running agent of the
+    // project. A stopped agent's mode is not changed.
     const list = this.manager.list();
+    const running = (a: AgentView) =>
+      a.status !== 'stopped' && a.status !== 'error';
     const matched = list.find((a) => a.id === target);
-    const isProjectTarget = !matched || matched.id === matched.project;
-    const runningInProject = isProjectTarget
-      ? list.filter(
-          (a) =>
-            a.project === target &&
-            a.status !== 'stopped' &&
-            a.status !== 'error',
-        )
-      : [];
     const targets =
-      runningInProject.length > 0
-        ? runningInProject.map((a) => a.id)
-        : [target];
+      matched && matched.id !== matched.project
+        ? [matched].filter(running).map((a) => a.id)
+        : list
+            .filter((a) => a.project === target && running(a))
+            .map((a) => a.id);
+    if (!targets.length) return this.reply(LINES.stoppedAgent(target));
 
     if (
       turn.overlap &&
@@ -359,17 +358,9 @@ export class Commands {
     this.reply(LINES.modeSet(target, mode));
   }
 
-  private waiting(agentIdOrProject: string): ApprovalView[] {
-    const list = this.manager.list();
-    const exact = list.find((agent) => agent.id === agentIdOrProject);
-    if (exact) return exact.approvals;
+  private waiting(id: string): ApprovalView[] {
     return (
-      list.find(
-        (agent) =>
-          agent.project === agentIdOrProject && agent.approvals.length > 0,
-      )?.approvals ??
-      list.find((agent) => agent.project === agentIdOrProject)?.approvals ??
-      []
+      this.manager.list().find((agent) => agent.id === id)?.approvals ?? []
     );
   }
 

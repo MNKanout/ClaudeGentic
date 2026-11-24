@@ -242,6 +242,58 @@ describe('orchestrator tools', () => {
     ).toBe('Sent to the billing#2 agent.');
   });
 
+  it('start_agent reports the agent that took the task, and refuses to guess between several', async () => {
+    await tools.startAgent({
+      project: 'billing',
+      task: 'one',
+      new_agent: true,
+    });
+    expect(
+      await tools.startAgent({
+        project: 'billing',
+        task: 'two',
+        new_agent: true,
+      }),
+    ).toContain('Started a new subagent billing#2 in billing');
+    manager.stopAgent('billing');
+    // One running: the follow-up goes to it, and says which.
+    expect(await tools.startAgent({ project: 'billing', task: 'more' })).toBe(
+      'An agent was already running in billing (billing#2); sent it the task as a follow-up.',
+    );
+    await tools.startAgent({
+      project: 'billing',
+      task: 'three',
+      new_agent: true,
+    });
+    // Two running: no new agent and no guess.
+    await expect(
+      tools.startAgent({ project: 'billing', task: 'which?' }),
+    ).rejects.toThrow('billing has 2 agents running');
+    expect(manager.list().map((a) => a.id)).toEqual([
+      'billing',
+      'billing#2',
+      'billing#3',
+    ]);
+  });
+
+  it('starts a stopped agent again only in a folder of the current workspace', async () => {
+    await tools.startAgent({ project: 'billing', task: 'fix it' });
+    manager.stopAgent('billing');
+    await tools.restartAgent('billing');
+    expect(manager.isRunning('billing')).toBe(true);
+    expect(sessions.at(-1)!.options.cwd).toBe(
+      await realpath(path.join(root, 'billing')),
+    );
+
+    // The workspace changed and has no billing folder: nothing starts.
+    manager.stopAgent('billing');
+    await rm(path.join(root, 'billing'), { recursive: true, force: true });
+    await expect(tools.restartAgent('billing')).rejects.toThrow(
+      'No project named "billing"',
+    );
+    expect(manager.isRunning('billing')).toBe(false);
+  });
+
   it('blocks workspace escapes via traversal, hidden folders, or symlinks even with new_agent: true', async () => {
     const outside = await mkdtemp(path.join(tmpdir(), 'vo-secret-'));
     try {

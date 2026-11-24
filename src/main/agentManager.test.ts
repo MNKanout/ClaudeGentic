@@ -26,7 +26,7 @@ describe('AgentManager', () => {
 
     expect(
       manager.start('billing', '/home/dev/billing', 'list the files'),
-    ).toBe('started');
+    ).toMatchObject({ outcome: 'started' });
     await tick();
 
     const session = sessions[0];
@@ -88,9 +88,11 @@ describe('AgentManager', () => {
     const manager = new AgentManager(queryFn);
     manager.start('billing', '/dev/billing', 'first task');
 
-    expect(manager.start('billing', '/dev/billing', 'second task')).toBe(
-      'sent',
-    );
+    expect(
+      manager.start('billing', '/dev/billing', 'second task'),
+    ).toMatchObject({
+      outcome: 'sent',
+    });
     await tick();
 
     expect(sessions).toHaveLength(1);
@@ -162,8 +164,10 @@ describe('AgentManager', () => {
     sessions[0].fail(new Error('boom'));
     await tick();
 
-    expect(manager.start('billing', '/dev/billing', 'try again')).toBe(
-      'started',
+    expect(manager.start('billing', '/dev/billing', 'try again')).toMatchObject(
+      {
+        outcome: 'started',
+      },
     );
     expect(sessions).toHaveLength(2);
     expect(sessions[0].closed).toBe(true);
@@ -321,8 +325,10 @@ describe('AgentManager, permission mode', () => {
     });
     await tick();
 
-    expect(manager.start('billing', '/dev/billing', 'try again')).toBe(
-      'started',
+    expect(manager.start('billing', '/dev/billing', 'try again')).toMatchObject(
+      {
+        outcome: 'started',
+      },
     );
     expect(sessions).toHaveLength(2);
     expect(sessions[1].options.permissionMode).toBe('default');
@@ -1539,7 +1545,9 @@ describe('AgentManager, round 3: settings files that stop an agent', () => {
       file,
       JSON.stringify({ permissions: { deny: ['Bash(rm:*)'] } }),
     );
-    expect(manager.start('billing', cwd, 'again')).toBe('started');
+    expect(manager.start('billing', cwd, 'again')).toMatchObject({
+      outcome: 'started',
+    });
     expect(sessions).toHaveLength(1);
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
@@ -1552,9 +1560,11 @@ describe('AgentManager, round 3: settings files that stop an agent', () => {
     const { cwd } = fakeHome();
     writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), '');
     const { queryFn, sessions } = fakeQuery();
-    expect(new AgentManager(queryFn).start('billing', cwd, 'task')).toBe(
-      'started',
-    );
+    expect(
+      new AgentManager(queryFn).start('billing', cwd, 'task'),
+    ).toMatchObject({
+      outcome: 'started',
+    });
     expect(sessions).toHaveLength(1);
   });
 
@@ -1582,7 +1592,9 @@ describe('AgentManager, round 3: settings files that stop an agent', () => {
     const manager = new AgentManager(queryFn);
     manager.start('billing', cwd, 'task');
     writeFileSync(path.join(home, '.claude', 'settings.json'), '{');
-    expect(manager.start('billing', cwd, 'more')).toBe('sent');
+    expect(manager.start('billing', cwd, 'more')).toMatchObject({
+      outcome: 'sent',
+    });
     expect(sessions).toHaveLength(1);
   });
 });
@@ -1924,7 +1936,9 @@ describe('AgentManager, the limit on running agents', () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     await finish(sessions[0]);
 
-    expect(manager.start('c', '/dev/c', 'task')).toBe('started');
+    expect(manager.start('c', '/dev/c', 'task')).toMatchObject({
+      outcome: 'started',
+    });
     await tick();
 
     // b finished first, so it was idle the longest.
@@ -1945,7 +1959,9 @@ describe('AgentManager, the limit on running agents', () => {
   it('does not count a follow-up to an agent that is already running', async () => {
     const { manager, sessions } = setup(1);
     manager.start('a', '/dev/a', 'first');
-    expect(manager.start('a', '/dev/a', 'second')).toBe('sent');
+    expect(manager.start('a', '/dev/a', 'second')).toMatchObject({
+      outcome: 'sent',
+    });
     await tick();
     expect(sessions).toHaveLength(1);
   });
@@ -1957,11 +1973,15 @@ describe('AgentManager, the limit on running agents', () => {
     await tick();
     expect(manager.get('a')!.status).toBe('error');
 
-    expect(manager.start('b', '/dev/b', 'task')).toBe('started');
+    expect(manager.start('b', '/dev/b', 'task')).toMatchObject({
+      outcome: 'started',
+    });
     // A failed agent's project can start again.
     sessions[1].close();
     await tick();
-    expect(manager.start('a', '/dev/a', 'again')).toBe('started');
+    expect(manager.start('a', '/dev/a', 'again')).toMatchObject({
+      outcome: 'started',
+    });
   });
 
   it('reads the limit at every start, closing enough idle agents when it was lowered', async () => {
@@ -1984,7 +2004,9 @@ describe('AgentManager, the limit on running agents', () => {
     expect(sessions[1].closed).toBe(false);
 
     max = 2;
-    expect(manager.start('d', '/dev/d', 'task')).toBe('started');
+    expect(manager.start('d', '/dev/d', 'task')).toMatchObject({
+      outcome: 'started',
+    });
     expect(sessions[0].closed).toBe(true);
     expect(sessions[1].closed).toBe(true);
     expect(manager.isRunning('c')).toBe(true);
@@ -2311,7 +2333,8 @@ describe('AgentManager model and effort controls', () => {
     expect(flagPayloads).toEqual([{ effortLevel: 'high' }]);
     expect(Object.keys(flagPayloads[0])).toEqual(['effortLevel']);
 
-    // Stop the agent, change model/effort while stopped, then restart -> applies on new session.
+    // A stopped agent is read-only: its model can't be changed. Started
+    // again, it keeps the model and effort it had.
     base.sessions[0].emit({
       type: 'result',
       subtype: 'success',
@@ -2322,14 +2345,15 @@ describe('AgentManager model and effort controls', () => {
     base.sessions[0].close();
     await tick();
 
-    manager.setAgentModel('billing', 'sonnet', 'medium');
-    expect(manager.get('billing')?.model).toBe('sonnet');
-    expect(manager.get('billing')?.effort).toBe('medium');
+    expect(() => manager.setAgentModel('billing', 'sonnet', 'medium')).toThrow(
+      'billing has stopped.',
+    );
+    expect(manager.get('billing')?.model).toBe('opus');
 
     manager.start('billing', '/dev/billing', 'next');
     await tick();
-    expect(base.sessions[1].options.model).toBe('sonnet');
-    expect(base.sessions[1].options.effort).toBe('medium');
+    expect(base.sessions[1].options.model).toBe('opus');
+    expect(base.sessions[1].options.effort).toBe('high');
     manager.closeAll();
   });
 
@@ -2454,7 +2478,7 @@ describe('AgentManager model and effort controls', () => {
         newAgent: true,
         title: 'Fix checkout test',
       }),
-    ).toBe('started');
+    ).toMatchObject({ outcome: 'started' });
     expect(manager.get('billing')).toMatchObject({
       id: 'billing',
       project: 'billing',
@@ -2464,9 +2488,11 @@ describe('AgentManager model and effort controls', () => {
     });
 
     // 2. Default start (without newAgent) preserves backwards-compat follow-up behavior.
-    expect(manager.start('billing', '/dev/billing', 'Also check refund')).toBe(
-      'sent',
-    );
+    expect(
+      manager.start('billing', '/dev/billing', 'Also check refund'),
+    ).toMatchObject({
+      outcome: 'sent',
+    });
     expect(sessions).toHaveLength(1);
 
     // 3. Second parallel subagent in the same project gets 'billing#2'.
@@ -2476,7 +2502,7 @@ describe('AgentManager model and effort controls', () => {
         model: 'opus',
         effort: 'high',
       }),
-    ).toBe('started');
+    ).toMatchObject({ outcome: 'started' });
     expect(sessions).toHaveLength(2);
     expect(manager.get('billing#2')).toMatchObject({
       id: 'billing#2',
@@ -2534,7 +2560,7 @@ describe('AgentManager model and effort controls', () => {
       manager.start('billing', '/dev/billing', 'Third task', {
         newAgent: true,
       }),
-    ).toBe('started');
+    ).toMatchObject({ outcome: 'started' });
     expect(manager.get('billing#3')).toBeDefined();
 
     // Finished events emit exact subagent ID.
@@ -2620,7 +2646,9 @@ describe('AgentManager model and effort controls', () => {
     manager.closeAll();
   });
 
-  it('prefers sole running billing#2 over stopped primary billing in isRunning/resolveAgent/send/start', async () => {
+  // A stopped "billing" card must never reach its running sibling: every
+  // action names one agent by its exact id.
+  it('acts only on the exact agent: a stopped billing never reaches billing#2', async () => {
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
@@ -2631,27 +2659,152 @@ describe('AgentManager model and effort controls', () => {
 
     manager.start('billing', '/dev/billing', 'Task 1', { newAgent: true });
     manager.start('billing', '/dev/billing', 'Task 2', { newAgent: true });
-    manager.stopAgent('billing');
+    expect(manager.stopAgent('billing')).toBe(true);
 
-    // billing is stopped, billing#2 is running: project-level queries see billing as running.
-    expect(manager.isRunning('billing')).toBe(true);
+    expect(manager.isRunning('billing')).toBe(false);
     expect(manager.isRunning('billing#2')).toBe(true);
     expect(manager.get('billing')?.status).toBe('stopped');
-    expect(manager.get('billing#2')?.status).toBe('starting');
 
-    // Follow-up via project name reaches billing#2.
-    expect(manager.start('billing', '/dev/billing', 'Follow-up')).toBe('sent');
+    // Bypass, model and messages for the stopped card are refused, and
+    // billing#2 is untouched.
+    expect(() => manager.setAgentMode('billing', 'bypass', 'click')).toThrow(
+      'billing has stopped.',
+    );
+    expect(manager.get('billing#2')?.mode).toBe('manual');
+    expect(() => manager.setAgentModel('billing', 'opus')).toThrow(
+      'billing has stopped.',
+    );
+    expect(manager.get('billing#2')?.model).toBeUndefined();
+    expect(() => manager.send('billing', 'hello', true)).toThrow();
+    expect(manager.stopAgent('billing')).toBe(false);
+    expect(manager.isRunning('billing#2')).toBe(true);
+
+    // The orchestrator naming the project still reaches its one running agent.
+    expect(manager.start('billing', '/dev/billing', 'Follow-up')).toEqual({
+      outcome: 'sent',
+      id: 'billing#2',
+    });
     await tick();
     expect(sessions[1].prompt.map((m) => m.message.content)).toEqual([
       'Task 2',
       'Follow-up',
     ]);
+    manager.closeAll();
+  });
 
-    // Stopping billing#2 makes both stopped, so isRunning('billing') & isRunning('billing#2') are false.
-    expect(manager.stopAgent('billing#2')).toBe(true);
-    expect(manager.isRunning('billing#2')).toBe(false);
+  it('refuses a project-level start when several of its agents run, and reports the new id', () => {
+    const { queryFn } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    manager.start('billing', '/dev/billing', 'Task 1', { newAgent: true });
+    manager.start('billing', '/dev/billing', 'Task 2', { newAgent: true });
+
+    expect(() =>
+      manager.start('billing', '/dev/billing', 'Which one?'),
+    ).toThrow('billing has 2 agents running (billing, billing#2).');
+    expect(manager.list()).toHaveLength(2);
+    expect(
+      manager.start('billing', '/dev/billing', 'Task 3', { newAgent: true }),
+    ).toEqual({ outcome: 'started', id: 'billing#3' });
+    manager.closeAll();
+  });
+
+  it('closes the idle agent to make room when a billing#N starts, and refuses when all work', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      maxAgents: () => 2,
+    });
+    manager.start('billing', '/dev/billing', 'Task 1', { newAgent: true });
+    manager.start('billing', '/dev/billing', 'Task 2', { newAgent: true });
+    await tick();
+    expect(() =>
+      manager.start('billing', '/dev/billing', 'Task 3', { newAgent: true }),
+    ).toThrow(/limit is 2/);
+
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'done',
+    });
+    await tick();
+    expect(manager.get('billing')?.status).toBe('idle');
+
+    expect(
+      manager.start('billing', '/dev/billing', 'Task 3', { newAgent: true }),
+    ).toEqual({ outcome: 'started', id: 'billing#3' });
+    expect(manager.get('billing')?.status).toBe('stopped');
+    expect(manager.get('billing')?.lastResult).toBe('done');
+    expect(manager.isRunning('billing#2')).toBe(true);
+    manager.closeAll();
+  });
+
+  it('starts a stopped agent again under the same id with its first task, through the limit', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    let max = 1;
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      maxAgents: () => max,
+    });
+    manager.start('billing', '/dev/billing', 'Task 1', { newAgent: true });
+    max = 2;
+    manager.start('billing', '/dev/billing', 'Fix the login page', {
+      newAgent: true,
+      title: 'Login page',
+    });
+    const id = manager.list().at(-1)!.id;
+    expect(id).toBe('billing#2');
+    manager.stopAgent(id);
+    expect(() => manager.restart('billing', '/dev/billing')).toThrow(
+      'billing is still running.',
+    );
+
+    // At the limit with billing working, Start again is refused.
+    max = 1;
+    expect(() => manager.restart(id, '/dev/billing')).toThrow(/limit is 1/);
+    max = 2;
+    manager.restart(id, '/dev/billing');
+    await tick();
+    expect(manager.get(id)?.status).toBe('starting');
+    expect(manager.get(id)?.task).toBe('Login page');
+    expect(sessions.at(-1)!.options.cwd).toBe('/dev/billing');
+    expect(sessions.at(-1)!.prompt.map((m) => m.message.content)).toEqual([
+      'Fix the login page',
+    ]);
+    manager.closeAll();
+  });
+
+  it('keeps a stopped agent stopped when a message was already on its way', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    manager.start('billing', '/dev/billing', 'Task');
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: 'Still going.' }] },
+    });
+    manager.stopAgent('billing');
+    await tick();
+    expect(manager.get('billing')?.status).toBe('stopped');
     expect(manager.isRunning('billing')).toBe(false);
-
     manager.closeAll();
   });
 });

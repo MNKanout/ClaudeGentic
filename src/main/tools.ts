@@ -16,7 +16,11 @@ export const TOOL_NAMES = [
   'get_status',
 ];
 
-export type ToolHandlers = ReturnType<typeof createToolHandlers>;
+// The four orchestrator tools. restartAgent is for the app only.
+export type ToolHandlers = Omit<
+  ReturnType<typeof createToolHandlers>,
+  'restartAgent'
+>;
 
 // The project name that means the whole workspace, for a task across every
 // project in it.
@@ -90,6 +94,16 @@ export function createToolHandlers(
   }
 
   return {
+    // Not an orchestrator tool: Start again on a stopped card. The folder is
+    // resolved in the current workspace, which may have changed since the
+    // agent ran, so an agent is never started outside it.
+    async restartAgent(id: string): Promise<void> {
+      const view = manager.get(id);
+      if (!view) throw new Error(`No agent for ${id}.`);
+      const { cwd } = await resolveProject(view.project);
+      manager.restart(id, cwd);
+    },
+
     async listProjects(): Promise<string> {
       const projects = await listProjects();
       const list = `The workspace is ${workspace()}. Agents can't reach anything outside it. Projects in it: ${projects.join(', ')}`;
@@ -105,23 +119,13 @@ export function createToolHandlers(
       new_agent?: boolean;
     }): Promise<string> {
       const { project, cwd } = await resolveProject(args.project);
-      const outcome = manager.start(project, cwd, args.task, {
+      const { outcome, id } = manager.start(project, cwd, args.task, {
         newAgent: args.new_agent,
         title: args.title,
       });
       if (outcome === 'sent') {
-        return `An agent was already running in ${project}; sent it the task as a follow-up.`;
+        return `An agent was already running in ${project} (${id}); sent it the task as a follow-up.`;
       }
-      const created = manager
-        .list()
-        .filter(
-          (a) =>
-            a.project === project &&
-            a.status !== 'stopped' &&
-            a.status !== 'error',
-        )
-        .at(-1);
-      const id = created?.id ?? project;
       return id !== project
         ? `Started a new subagent ${id} in ${project} (${cwd}). It is working in the background, and can only reach files in that folder.`
         : `Started an agent in ${project} (${cwd}). It is working in the background, and can only reach files in that folder.`;

@@ -133,6 +133,8 @@ const transcript: TranscriptEntry[] = [];
 // The agent the user clicked: what they say or type goes to it instead of
 // the orchestrator, until they clear it.
 let target: string | undefined;
+// The orchestrator's tools, also used for Start again on a stopped card.
+let toolHandlers: ReturnType<typeof createToolHandlers> | undefined;
 let availableModels: ModelOption[] = [];
 let projectsList: string[] = [];
 
@@ -296,11 +298,11 @@ async function startCore(provider: Provider): Promise<void> {
       agentEffort,
       supportedEfforts,
     });
-    const handlers = createToolHandlers(
+    const handlers = (toolHandlers = createToolHandlers(
       manager,
       workspace,
       TEST_MODE ? ['vo-sandbox'] : undefined,
-    );
+    ));
     orchestrator = new Orchestrator(
       queryFn,
       buildToolServer(sdk, handlers),
@@ -328,11 +330,11 @@ async function startCore(provider: Provider): Promise<void> {
       agentEffort,
       supportedEfforts,
     });
-    const handlers = createToolHandlers(
+    const handlers = (toolHandlers = createToolHandlers(
       manager,
       workspace,
       TEST_MODE ? ['vo-sandbox'] : undefined,
-    );
+    ));
     mcpHttp = await startMcpHttpServer(handlers);
     const orchQueryFn = createAntigravityQueryFn({
       antigravityDir: AGY_DIR,
@@ -802,9 +804,10 @@ ipcMain.on('set-target', (event, agentId: unknown) => {
   if (!fromApp(event)) return;
   if (agentId === null) target = undefined;
   else if (typeof agentId === 'string') {
-    const found = manager?.get(agentId);
-    if (!found) return;
-    target = found.id;
+    // A stopped agent is read-only, like an archived session: nothing can
+    // be sent to it.
+    if (!manager?.isRunning(agentId)) return;
+    target = agentId;
   } else return;
   broadcast();
 });
@@ -886,6 +889,23 @@ ipcMain.on(
   },
 );
 
+// Start again on a stopped card: the same agent id and first task, in its
+// project folder as it resolves in the current workspace.
+ipcMain.on('restart-agent', async (event, agentId: unknown) => {
+  if (!fromApp(event) || typeof agentId !== 'string') return;
+  await coreReady;
+  try {
+    await toolHandlers?.restartAgent(agentId);
+  } catch (err) {
+    addTranscript(
+      'system',
+      err instanceof Error ? err.message : String(err),
+      undefined,
+      'error',
+    );
+  }
+});
+
 // Stop/retire an individual running subagent by its id.
 ipcMain.on('stop-agent', (event, agentId: unknown) => {
   if (!fromApp(event) || typeof agentId !== 'string') return;
@@ -900,7 +920,16 @@ ipcMain.on('send', async (event, text: unknown) => {
   if (typeof text !== 'string' || !text.trim()) return;
   await coreReady;
   if (conversation) {
-    conversation.typed(text.trim());
+    try {
+      conversation.typed(text.trim());
+    } catch (err) {
+      addTranscript(
+        'system',
+        err instanceof Error ? err.message : String(err),
+        undefined,
+        'error',
+      );
+    }
   } else {
     addTranscript('you', text.trim());
     addTranscript(

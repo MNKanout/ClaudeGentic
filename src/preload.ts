@@ -33,6 +33,7 @@ const api: RendererApi = {
   startTask: (project, task, model, effort) =>
     ipcRenderer.send('start-task', project, task, model ?? null, effort),
   stopAgent: (agentId) => ipcRenderer.send('stop-agent', agentId),
+  restartAgent: (agentId) => ipcRenderer.send('restart-agent', agentId),
   signIn: (provider: Provider) => ipcRenderer.invoke('sign-in', provider),
   signOut: () => ipcRenderer.invoke('sign-out'),
   switchProvider: (provider: Provider) =>

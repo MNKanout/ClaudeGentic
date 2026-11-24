@@ -289,6 +289,32 @@ describe('renderer UI components', () => {
     expect(targetedHtml).toContain('<option value="xhigh">Extra high</option>');
   });
 
+  it("shows why a message wasn't delivered in the picked project's conversation, not Home's", () => {
+    const props = {
+      busy: false,
+      availableModels: CLAUDE_FALLBACK_MODELS,
+      onSend: () => {},
+    };
+    const project = renderToStaticMarkup(
+      <Transcript
+        {...props}
+        entries={[]}
+        target="billing"
+        notice="The agent limit is reached."
+      />,
+    );
+    expect(project).toContain('data-testid="thread-notice"');
+    expect(project).toContain('The agent limit is reached.');
+    const home = renderToStaticMarkup(
+      <Transcript
+        {...props}
+        entries={[]}
+        notice="The agent limit is reached."
+      />,
+    );
+    expect(home).not.toContain('thread-notice');
+  });
+
   it('Settings shows the models, hides effort for fixed-effort models, and retains custom configured models', () => {
     const claudeHtml = renderToStaticMarkup(
       <Settings

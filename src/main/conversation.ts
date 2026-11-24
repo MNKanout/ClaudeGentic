@@ -1,9 +1,13 @@
 // Routes the conversation: what the user types or says goes to the
 // orchestrator, unless it is an approval answer or a mode command, which main
-// handles itself (commands.ts), or the user clicked an agent's card, which
-// sends it to that agent instead; the orchestrator's reply sentences go to
-// the voice process to be spoken; and when the user starts talking over a
-// reply, the reply is interrupted.
+// handles itself (commands.ts), or the user picked a project or agent, which
+// sends it there instead; the orchestrator's reply sentences go to the voice
+// process to be spoken; and when the user starts talking over a reply, the
+// reply is interrupted.
+//
+// Home's transcript is Home's conversation: words for a picked project or
+// agent go only to that agent's conversation (it logs them itself), and a
+// message that couldn't be delivered is shown there too, not at Home.
 import type { EventEmitter } from 'node:events';
 import type { TranscriptEntry } from '../shared/types';
 import type { Turn } from './commands';
@@ -39,6 +43,9 @@ export type TargetLike = {
   // Send the user's own words to it. Returns true, or the line to say
   // instead (it stopped, or a new agent couldn't start).
   send(name: string, text: string): true | string;
+  // Show a line in its conversation (why a message wasn't delivered), or
+  // clear it (undefined).
+  notice?(name: string, text: string | undefined): void;
 };
 
 export type AddTranscript = (
@@ -103,9 +110,9 @@ export class Conversation {
   }
 
   typed(text: string): void {
-    this.addTranscript('you', text);
-    if (this.commands?.handle(text, { overlap: false })) return;
     const target = this.target?.current();
+    if (!target) this.addTranscript('you', text);
+    if (this.commands?.handle(text, { overlap: false })) return;
     if (target) return this.toAgent(target, text, this.bridge.latestEpoch);
     this.replyEpoch = this.bridge.latestEpoch;
     this.orchestrator.send(text);
@@ -113,28 +120,38 @@ export class Conversation {
 
   // A finished spoken turn. It is the user's own words, like typing.
   private spoken(text: string, epoch: number, overlap: boolean): void {
-    this.addTranscript('you', text, 'voice');
-    if (this.commands?.handle(text, { epoch, overlap })) return;
     const target = this.target?.current();
+    if (!target) this.addTranscript('you', text, 'voice');
+    if (this.commands?.handle(text, { epoch, overlap })) return;
     if (target) {
       // A turn that may be the app's own voice coming back is never sent to
       // an agent as the user's words.
       if (overlap || this.commands?.isEcho?.(text))
-        return this.say(LINES.overlap, epoch);
+        return this.notDelivered(target, LINES.overlap, epoch);
       return this.toAgent(target, text, epoch);
     }
     this.replyEpoch = epoch;
     this.orchestrator.send(text);
   }
 
+  // The agent's conversation shows the message, so the confirmation is
+  // only spoken (someone talking may not be looking).
   private toAgent(name: string, text: string, epoch: number): void {
     const sent = this.target!.send(name, text);
-    this.say(sent === true ? LINES.sentTo(name) : sent, epoch);
+    if (sent !== true) return this.notDelivered(name, sent, epoch);
+    this.target!.notice?.(name, undefined);
+    this.speak(LINES.sentTo(name), epoch);
+  }
+
+  // Why the user's words didn't reach `name`: said, and shown in its
+  // conversation, where the user is looking.
+  private notDelivered(name: string, line: string, epoch: number): void {
+    this.target!.notice?.(name, line);
+    this.speak(line, epoch);
   }
 
   // A fixed line in reply to the user's turn `epoch`.
-  private say(line: string, epoch: number): void {
-    this.addTranscript('system', line);
+  private speak(line: string, epoch: number): void {
     this.commands?.spokeOther(line);
     this.bridge.say(line, epoch);
   }

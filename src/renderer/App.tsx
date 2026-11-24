@@ -300,6 +300,7 @@ export function App() {
         target={targetLabel}
         targetedAgent={targetedAgent}
         readOnly={threadReadOnly}
+        notice={state.targetNotice}
         voice={{
           voiceOn: state.voiceOn,
           dictating: state.dictating,

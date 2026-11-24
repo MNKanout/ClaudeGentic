@@ -600,6 +600,7 @@ describe('Conversation, Phase 5: a targeted agent', () => {
         return this.echo;
       },
     };
+    const notices: [string, string | undefined][] = [];
     const target = {
       project: 'billing' as string | undefined,
       current() {
@@ -610,6 +611,8 @@ describe('Conversation, Phase 5: a targeted agent', () => {
         sent.push([project, text]);
         return true;
       },
+      notice: (name: string, text: string | undefined) =>
+        void notices.push([name, text]),
     };
     new Conversation(
       orchestrator,
@@ -626,6 +629,7 @@ describe('Conversation, Phase 5: a targeted agent', () => {
       handled,
       commands,
       target,
+      notices,
     };
   }
 
@@ -635,6 +639,14 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     expect(sent).toEqual([['billing', 'run the tests']]);
     expect(orchestrator.sent).toEqual([]);
     expect(bridge.said).toEqual([[LINES.sentTo('billing'), 3]]);
+  });
+
+  it("keeps words for the agent out of Home's transcript: its own conversation shows them", () => {
+    const { bridge, transcript, notices } = targeted();
+    bridge.emit('transcript', 'run the tests', 3, false);
+    expect(transcript).toEqual([]);
+    // Delivered: any earlier "not delivered" line in its conversation goes.
+    expect(notices).toEqual([['billing', undefined]]);
   });
 
   it('typed text goes to the agent too', () => {
@@ -657,14 +669,21 @@ describe('Conversation, Phase 5: a targeted agent', () => {
   });
 
   it("never sends a turn that may be the app's own voice", () => {
-    const { bridge, sent, transcript, commands } = targeted();
+    const { bridge, sent, transcript, commands, notices } = targeted();
     bridge.emit('transcript', 'billing is done', 3, true); // overlap
     commands.echo = true;
     bridge.emit('transcript', 'billing is done', 4, false); // echo of a line
     expect(sent).toEqual([]);
-    expect(
-      transcript.filter(([s]) => s === 'system').map(([, t]) => t),
-    ).toEqual([LINES.overlap, LINES.overlap]);
+    // Said, and shown in billing's conversation, not at Home.
+    expect(bridge.said).toEqual([
+      [LINES.overlap, 3],
+      [LINES.overlap, 4],
+    ]);
+    expect(notices).toEqual([
+      ['billing', LINES.overlap],
+      ['billing', LINES.overlap],
+    ]);
+    expect(transcript).toEqual([]);
   });
 
   it('approval answers and mode commands still go to main first', () => {
@@ -674,19 +693,22 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     expect(sent).toEqual([]);
   });
 
-  it('says when the agent has stopped', () => {
-    const { bridge, sent } = targeted(false);
+  it('says when the agent has stopped, and shows it in its conversation', () => {
+    const { bridge, sent, notices, transcript } = targeted(false);
     bridge.emit('transcript', 'run the tests', 3, false);
     expect(sent).toEqual([]);
     expect(bridge.said).toEqual([[LINES.notRunning('billing'), 3]]);
+    expect(notices).toEqual([['billing', LINES.notRunning('billing')]]);
+    expect(transcript).toEqual([]);
   });
 
   it('with the target cleared, turns go to the orchestrator again', () => {
-    const { bridge, sent, orchestrator, target } = targeted();
+    const { bridge, sent, orchestrator, target, transcript } = targeted();
     target.project = undefined;
     bridge.emit('transcript', 'what is billing doing', 3, false);
     expect(sent).toEqual([]);
     expect(orchestrator.sent).toEqual(['what is billing doing']);
+    expect(transcript).toEqual([['you', 'what is billing doing']]);
   });
 
   it('talking still interrupts a busy orchestrator', () => {
@@ -741,13 +763,18 @@ describe('Conversation, Phase 5 test engineer: typing to a targeted agent', () =
   });
 
   it('the confirmation counts as something else said (no bare yes after it)', () => {
-    const { conversation, other, transcript } = typedTo(true);
+    const { conversation, other } = typedTo(true);
     conversation.typed('run the tests');
     expect(other).toEqual([LINES.sentTo('billing')]);
-    expect(transcript).toEqual([
-      ['you', 'run the tests'],
-      ['system', LINES.sentTo('billing')],
-    ]);
+  });
+
+  it("typed words for the agent stay out of Home's transcript, delivered or not", () => {
+    const delivered = typedTo(true);
+    delivered.conversation.typed('run the tests');
+    expect(delivered.transcript).toEqual([]);
+    const stopped = typedTo(false);
+    stopped.conversation.typed('run the tests');
+    expect(stopped.transcript).toEqual([]);
   });
 });
 

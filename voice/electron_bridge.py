@@ -40,6 +40,11 @@ Control messages (JSON over the WebSocket at /ws):
                      requests no longer wait (answered, refused, or the
                      agent stopped), so they must not be said late. A line
                      already handed to Kokoro still plays.
+
+When the control channel goes away (or a new connection replaces it), held
+prompts are dropped too: Electron forgets the prompts it sent then (a bare
+yes can't answer them), and an "unsay" for one may have been lost with the
+channel. Held announcements still play.
 """
 
 import asyncio
@@ -95,6 +100,8 @@ class Control:
         self.on_say: Callable[..., Awaitable[None]] | None = None
         # Drops held lines by id ("unsay").
         self.on_unsay: Callable[[set[str]], None] | None = None
+        # Drops held prompts: the channel they came on is gone.
+        self.on_channel_lost: Callable[[], None] | None = None
         # A voice session is attached, so what Electron sends can be spoken.
         self.session_up = False
         # Counts sessions: a new one taking over from another that is still
@@ -126,6 +133,10 @@ class Control:
         if self._ws is not None and not self._ws.closed:
             await self._ws.close()
         self._ws = ws
+        # Prompts held from a connection this one replaced: its own close
+        # below may no longer see it as current. Nothing sent on this one has
+        # been read yet, so none of its lines are dropped.
+        self._channel_lost()
         logger.info("Control channel connected")
         hello = {"type": "hello", "epoch": self.epoch, "session": self.session_up}
         if self.session_up:
@@ -137,8 +148,15 @@ class Control:
             await self._dispatch(msg.data)
         if self._ws is ws:
             self._ws = None
+            # At once, not when Electron reconnects: the user's turn may end
+            # in between, and a held prompt would play.
+            self._channel_lost()
         logger.info("Control channel closed")
         return ws
+
+    def _channel_lost(self) -> None:
+        if self.on_channel_lost is not None:
+            self.on_channel_lost()
 
     async def _dispatch(self, data: str) -> None:
         try:
@@ -197,11 +215,13 @@ class ElectronBridge(UserTurnProcessor):
         self._user_speaking = False
         # Between the start and the end of the user's turn.
         self._in_turn = False
-        # Prompts and announcements waiting for the user to finish: (text, id).
-        self._held: list[tuple[str, str | None]] = []
+        # Prompts and announcements waiting for the user to finish:
+        # (text, id, is a prompt).
+        self._held: list[tuple[str, str | None, bool]] = []
         self.overlap_after_secs = OVERLAP_AFTER_SECS
         control.on_say = self.say
         control.on_unsay = self.unsay
+        control.on_channel_lost = self.drop_prompts
         self.add_event_handler("on_user_turn_started", self._on_turn_started)
         # Also after a turn with no words: the stop timeout ends it this way.
         self.add_event_handler("on_user_turn_stopped", self._on_turn_stopped)
@@ -214,6 +234,7 @@ class ElectronBridge(UserTurnProcessor):
         if self._control.on_say == self.say:
             self._control.on_say = None
             self._control.on_unsay = None
+            self._control.on_channel_lost = None
             await self._control.set_session(False)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
@@ -273,7 +294,7 @@ class ElectronBridge(UserTurnProcessor):
             # turn it waited out can't answer it, and with nothing queued
             # ahead of it, it plays right away.
             if len(self._held) < MAX_HELD:
-                self._held.append((text, line_id))
+                self._held.append((text, line_id, prompt))
             await self._speak_held()
             return
         if epoch != self._control.epoch:
@@ -284,7 +305,13 @@ class ElectronBridge(UserTurnProcessor):
     def unsay(self, ids: set[str]) -> None:
         # Their requests no longer wait: drop the held lines with exactly
         # these ids. A line without an id is never dropped this way.
-        self._held = [(text, line_id) for text, line_id in self._held if line_id is None or line_id not in ids]
+        self._held = [line for line in self._held if line[1] is None or line[1] not in ids]
+
+    def drop_prompts(self) -> None:
+        # The control channel went away: Electron no longer counts the
+        # prompts it sent (a bare yes can't answer them), and an "unsay" for
+        # one may have been lost with it. Announcements still hold.
+        self._held = [line for line in self._held if not line[2]]
 
     def _user_busy(self) -> bool:
         return self._in_turn or self._user_speaking
@@ -308,7 +335,7 @@ class ElectronBridge(UserTurnProcessor):
         # One at a time: each waits until the one before has played, and the
         # rest wait for the user whenever they start again.
         if self._held and not self._user_busy() and not self._app_busy():
-            text, line_id = self._held.pop(0)
+            text, line_id, _ = self._held.pop(0)
             await self._speak(text, line_id)
         if self._held and not self._user_busy():
             self._release_later()

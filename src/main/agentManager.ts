@@ -106,9 +106,11 @@ type Agent = {
   // replaced. The session may report any mode up to this one (a mode change
   // can still be in flight); anything looser was not the app's doing.
   allowedRank: number;
-  // The mode the session last confirmed switching to (or started in), and
-  // a count of mode switches, so only the latest one's answer acts.
-  sessionMode: Mode;
+  // The strictest mode the session started in or confirmed switching to
+  // since its waiting requests were last checked against its mode (a
+  // request may have been asked in any of them), and a count of mode
+  // switches, so only the latest one's answer acts.
+  strictestSince: Mode;
   modeSeq: number;
   // Resolves true once the session's login is confirmed as the Max plan:
   // nothing is sent to it before.
@@ -556,7 +558,7 @@ export class AgentManager extends EventEmitter {
       deniedTools: new Set(),
       pending: new Map(),
       allowedRank: sdkRank(SDK_MODE[mode]),
-      sessionMode: mode,
+      strictestSince: mode,
       modeSeq: 0,
       ready: Promise.resolve(false),
       idleSince: 0,
@@ -759,9 +761,9 @@ export class AgentManager extends EventEmitter {
     return this.byId(id)?.view.approvals ?? [];
   }
 
-  // A tool call that needs the user's yes or no. It waits on the card (and
-  // is announced) until answered, cancelled, the session ends, or a looser
-  // mode retries it.
+  // A tool call that needs the user's yes or no. It waits on the card (with
+  // a transcript line and a chime) until answered, cancelled, the session
+  // ends, or a looser mode retries it.
   // blockedPath: the path outside the agent's folder that made the SDK ask
   // (a shell command naming it). That is refused without asking: no answer
   // may take an agent outside its folder.
@@ -961,10 +963,14 @@ export class AgentManager extends EventEmitter {
     agent.session.setPermissionMode(target).then(
       () => {
         if (agent.view.mode === mode) agent.allowedRank = sdkRank(target);
+        // Every switch that went through counts, even one a newer switch
+        // has overtaken: the session was in that mode, and the agent may
+        // have asked in it.
+        if (isLooser(agent.strictestSince, mode)) agent.strictestSince = mode;
         // Only the latest switch's answer says which mode the session is in.
         if (seq !== agent.modeSeq || agent.view.mode !== mode) return;
-        const was = agent.sessionMode;
-        agent.sessionMode = mode;
+        const was = agent.strictestSince;
+        agent.strictestSince = mode;
         // Looser now: the requests waiting are retried. Only once the switch
         // is done, never at the click: a retry before it would meet the old
         // mode and just ask again.

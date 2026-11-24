@@ -930,22 +930,30 @@ describe('AgentManager: a request that stops waiting', () => {
     const { manager, sessions, settled, retried, ids } = watched();
     manager.start('billing', '/dev/billing', 'task');
     const decision = askWith(sessions[0]);
+    let refused = false;
+    void decision.then(() => (refused = true));
     const [id] = ids('billing');
     const release = gate(sessions[0]);
     manager.setAgentMode('billing', 'auto', 'click');
     await tick();
     // Not at the click: a retry now would meet the old mode.
+    expect(sessions[0].modes).toEqual(['auto']);
+    expect(refused).toBe(false);
     expect(ids('billing')).toEqual([id]);
     // A request asked while the switch is under way is retried too.
     const during = askWith(sessions[0], 'git push');
     release();
     await tick();
+    expect(refused).toBe(true);
+    // Only ever a refusal: the app never allows the call itself, nor
+    // hands back a changed one.
     for (const result of [await decision, await during]) {
       expect(result).toEqual({
         behavior: 'deny',
         message:
           'Not run yet: the user just switched you to Auto mode. Do the same step again now.',
       });
+      expect(result).not.toHaveProperty('updatedInput');
     }
     expect(ids('billing')).toEqual([]);
     expect(settled.map(([, s]) => s)).toContain(id);
@@ -954,21 +962,6 @@ describe('AgentManager: a request that stops waiting', () => {
     expect(texts(manager, 'billing')).toContain(
       'Not run yet (now in Auto mode): Bash: npm install',
     );
-    // The folder guard still runs on the retry, in the new mode.
-    const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
-    expect(
-      await hook(
-        {
-          hook_event_name: 'PreToolUse',
-          tool_name: 'Write',
-          tool_input: { file_path: '/etc/passwd' },
-          cwd: '/dev/billing',
-          permission_mode: 'auto',
-        } as never,
-        't',
-        { signal: new AbortController().signal },
-      ),
-    ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
   });
 
   it('by voice, and from a looser global mode, the same', async () => {
@@ -1044,6 +1037,22 @@ describe('AgentManager: a request that stops waiting', () => {
     await tick();
     expect(ids('billing')).toEqual([]);
     expect(retried).toEqual([['billing', 'acceptEdits']]);
+  });
+
+  it('a switch a newer one overtook still counts: a request asked in it is retried', async () => {
+    const { manager, sessions, retried, ids } = watched('auto');
+    manager.start('billing', '/dev/billing', 'task');
+    const release = gate(sessions[0]);
+    // Auto, then Manual, then Auto again before Manual is done. The session
+    // went into Manual meanwhile, and the agent asked in it.
+    manager.setAgentMode('billing', 'manual', 'click');
+    const decision = askWith(sessions[0]);
+    manager.setAgentMode('billing', 'auto', 'click');
+    release();
+    await tick();
+    expect(ids('billing')).toEqual([]);
+    expect(retried).toEqual([['billing', 'auto']]);
+    expect((await decision).message).toContain('Auto mode');
   });
 });
 

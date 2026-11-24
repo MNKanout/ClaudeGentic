@@ -56,7 +56,7 @@ import { LINES } from './main/permissions';
 import { finishSpeech } from './main/spokenAnswer';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
-import { buildToolServer, createToolHandlers } from './main/tools';
+import { buildToolServer, contextLine, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
 import { VoiceBridge } from './main/voiceBridge';
 import { VoiceProcess } from './main/voiceProcess';
@@ -151,17 +151,7 @@ function buildContextSnapshot(): string {
     .map((p) => p.name);
   const agents = manager?.list() ?? [];
   const agentSummary =
-    agents.length === 0
-      ? 'none'
-      : agents
-          .map((a) => {
-            const waiting = a.approvals.length
-              ? `, waiting ${a.approvals.length} approval`
-              : '';
-            const taskPart = a.task ? `, "${a.task}"` : '';
-            return `${a.name} = ${a.id} (${a.status}${waiting}${taskPart})`;
-          })
-          .join('; ');
+    agents.length === 0 ? 'none' : agents.map(contextLine).join('; ');
   return `[Context: projects: ${names.join(', ') || 'none (the user adds them in the sidebar)'}; active subagents: ${agentSummary}]`;
 }
 

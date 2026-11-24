@@ -5,13 +5,15 @@
 //
 // A new request is not read out: a lead with helpers can ask many in a row,
 // and the user would hear a long backlog. It gets a line in the transcript
-// and a short chime from the window. "allow <project>" for a request the
-// user hasn't heard reads that one out; then a "yes" (or "allow <project>"
-// again) answers it.
+// and a short chime from the window. A spoken "allow <project>" or "deny
+// <project>" for a request the user hasn't heard reads that one out; then a
+// "yes" or "no" (or the same words again) answers it. Typed, they answer at
+// once: the user is looking at the card.
 //
 // A bare "yes" or "no" answers only the approval whose prompt the app spoke
 // last, and only in the user's very next turn (within a minute, with nothing
-// else spoken since). "allow <project>" or "deny <project>" always works.
+// else spoken since). "allow <project>" or "deny <project>" works for any
+// request of that project the user heard.
 //
 // A prompt counts as spoken only once the voice process reports that it
 // handed it to speech: it holds prompts while the user is talking, so one
@@ -325,12 +327,14 @@ export class Commands {
         this.reply(LINES.nothingWaiting(project));
         return true;
       }
-      // A spoken allow takes only a request whose prompt played before this
-      // turn began (the one heard last, else the oldest). Saying no is
-      // always safe, and typing is done looking at the card: those take the
-      // one heard last, else the oldest.
+      // A spoken allow or deny takes only a request whose prompt played
+      // before this turn began (the one heard last, else the oldest): no
+      // request is read out when it comes in, so the user may not know
+      // which one is oldest, and a no to one they never heard would be
+      // blind. Typing is done looking at the card: it takes the one heard
+      // last, else the oldest.
       const candidates =
-        turn.epoch === undefined || !answer.allow
+        turn.epoch === undefined
           ? waiting
           : waiting.filter(
               (a) => (this.spokenAt.get(a.id)?.epoch ?? Infinity) < turn.epoch!,

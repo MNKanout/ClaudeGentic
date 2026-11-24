@@ -591,7 +591,7 @@ function matchProject(spoken: string, projects: string[]): string | undefined {
 
 export type Answer = { allow: boolean; project?: string };
 
-// A bare "yes" / "no" (for the approval just announced), or a named
+// A bare "yes" / "no" (for the approval just read out), or a named
 // "allow <project>" / "deny <project>". Anything else: undefined.
 export function parseAnswer(
   text: string,

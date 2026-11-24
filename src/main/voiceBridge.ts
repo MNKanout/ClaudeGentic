@@ -20,6 +20,9 @@
 //                {type: 'unsay', ids} drop the held lines with exactly these
 //                  ids (their requests no longer wait); a line already
 //                  handed to speech still plays.
+// When the channel goes, the voice process drops the prompts it still holds
+// (main forgets them too: see Commands.voiceLost), so an unsay that could
+// not be sent then is not needed.
 // The epoch counts the user's turns. A reply is tagged with the epoch of the
 // turn it answers, and Python only speaks text tagged with the current one,
 // so once the user starts talking again, the rest of an older reply is
@@ -189,7 +192,9 @@ export class VoiceBridge extends EventEmitter {
   // Take back lines sent with these ids that the voice process still holds
   // (the user was talking, or it was saying something else): their requests
   // no longer wait, so they must not be said late. Ids are cut as say() cut
-  // them. Sent while dictating too: lines held from before still wait.
+  // them. Sent while dictating too: lines held from before still wait. Not
+  // sent while the channel is down: the voice process dropped its held
+  // prompts when it went.
   unsay(ids: string[]): void {
     if (!this.connected) return;
     const valid = ids

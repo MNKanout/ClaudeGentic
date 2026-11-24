@@ -333,12 +333,29 @@ describe('Commands: new requests', () => {
     expect((await first)?.behavior).toBe('allow');
   });
 
-  it('"deny <project>" refuses the oldest at once (saying no is always safe)', async () => {
-    const { commands, speech, ask } = plain();
+  it('a spoken "deny <project>" with nothing heard reads the oldest out first', async () => {
+    const { commands, manager, speech, ask } = plain();
     const decision = ask('billing', 'rm -rf build');
+    void ask('billing', 'git push');
     commands.handle('deny billing', { epoch: 11, overlap: true });
+    // No no to a request the user never heard: they may mean the newer one.
+    expect(waiting(manager.get('billing'))).toBe(2);
+    expect(speech.said).toEqual([
+      'billing wants to run rm. Answer yes or no for billing.',
+    ]);
+    // Heard now: a no takes it, even one that overlapped the app (saying no
+    // is always safe).
+    commands.handle('deny billing', { epoch: 12, overlap: true });
     expect((await decision)?.behavior).toBe('deny');
-    expect(speech.said).toEqual([LINES.denied('billing', 'run rm')]);
+    expect(waiting(manager.get('billing'))).toBe(1);
+    expect(speech.said.at(-1)).toBe(LINES.denied('billing', 'run rm'));
+  });
+
+  it('a typed "deny <project>" refuses at once (the card shows it)', async () => {
+    const { commands, ask } = plain();
+    const decision = ask('billing', 'rm -rf build');
+    commands.handle('deny billing', { overlap: false });
+    expect((await decision)?.behavior).toBe('deny');
   });
 
   it('a typed "allow <project>" allows at once (the card shows it)', async () => {
@@ -873,12 +890,15 @@ describe('Commands, round 3: prompts cut off or never played', () => {
     expect((await decision)?.behavior).toBe('allow');
   });
 
-  it('"deny <project>" works whether or not the prompt was heard', async () => {
-    const { commands, speech, ask } = setup();
+  it('"deny <project>" for a prompt never heard reads it out, then refuses', async () => {
+    const { commands, manager, speech, ask } = setup();
     speech.connected = false;
     const decision = ask('billing', 'rm -rf build'); // never spoken
     speech.connected = true;
     commands.handle('deny billing', { epoch: 11, overlap: false });
+    expect(waiting(manager.get('billing'))).toBe(1);
+    expect(speech.said.at(-1)).toContain('Answer yes or no for billing');
+    commands.handle('deny billing', { epoch: 12, overlap: false });
     expect((await decision)?.behavior).toBe('deny');
   });
 
@@ -1338,11 +1358,17 @@ describe('Commands, Phase 5 test engineer: binding on the report', () => {
     expect(waiting(manager.get('billing'))).toBe(1);
   });
 
-  it('a named no works before the prompt is reported spoken', async () => {
-    const { commands, speech, ask } = setup();
+  it('a named no before the prompt is reported spoken waits for it, then works', async () => {
+    const { commands, manager, speech, ask } = setup();
     speech.ack = false;
     const decision = ask('billing');
     commands.handle('deny billing', { epoch: 11, overlap: false });
+    // Its prompt is about to play: not sent twice, and nothing refused
+    // before the user heard it.
+    expect(waiting(manager.get('billing'))).toBe(1);
+    expect(speech.said).toHaveLength(1);
+    commands.spoken(lastId(speech), 11); // played after turn 11
+    commands.handle('deny billing', { epoch: 12, overlap: false });
     expect((await decision)?.behavior).toBe('deny');
   });
 

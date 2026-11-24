@@ -33,6 +33,9 @@ export function App() {
   const [mic, setMic] = useState<{ status: MicStatus; detail?: string }>({
     status: 'off',
   });
+  // Mute keeps the voice process running but stops sending the microphone.
+  // Turning voice off (the switch) stops the voice process entirely.
+  const [muted, setMuted] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const voice = useRef<VoiceClient>(undefined);
 
@@ -48,6 +51,20 @@ export function App() {
     );
   }, []);
 
+  // Turning voice off clears Mute, so turning it back on starts live.
+  useEffect(() => {
+    if (!state.voiceOn) {
+      setMuted(false);
+      voice.current?.setMuted(false);
+    }
+  }, [state.voiceOn]);
+
+  const toggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    voice.current?.setMuted(next);
+  };
+
   // (Re)connect whenever the voice process becomes ready on a new port.
   const port = state.voice.status === 'ready' ? state.voice.port : undefined;
   useEffect(() => {
@@ -59,13 +76,15 @@ export function App() {
   }, [port]);
 
   const voiceText =
-    state.voice.status === 'ready'
-      ? MIC_LABEL[mic.status]
-      : state.voice.status === 'error'
-        ? 'Voice unavailable'
-        : state.voice.status === 'starting'
-          ? 'Voice starting…'
-          : 'Voice off';
+    state.voiceOn && muted
+      ? 'Muted'
+      : state.voice.status === 'ready'
+        ? MIC_LABEL[mic.status]
+        : state.voice.status === 'error'
+          ? 'Voice unavailable'
+          : state.voice.status === 'starting'
+            ? 'Voice starting…'
+            : 'Voice off';
   const voiceDetail =
     state.voice.status === 'ready' ? mic.detail : state.voice.text;
 
@@ -84,19 +103,31 @@ export function App() {
           <h1>Agents</h1>
           <span
             className={`voice-state voice-${
-              state.voice.status === 'ready'
-                ? mic.status
-                : state.voice.status === 'error'
-                  ? 'error'
-                  : state.voice.status === 'starting'
-                    ? 'connecting'
-                    : 'off'
+              state.voiceOn && muted
+                ? 'muted'
+                : state.voice.status === 'ready'
+                  ? mic.status
+                  : state.voice.status === 'error'
+                    ? 'error'
+                    : state.voice.status === 'starting'
+                      ? 'connecting'
+                      : 'off'
             }`}
             title={voiceDetail}
             data-testid="voice-state"
           >
             {voiceText}
           </span>
+          {state.voiceOn && (
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-pressed={muted}
+              data-testid="mute"
+            >
+              {muted ? 'Unmute' : 'Mute'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.api.setVoice(!state.voiceOn)}

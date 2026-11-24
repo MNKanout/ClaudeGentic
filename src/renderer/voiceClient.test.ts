@@ -588,4 +588,56 @@ describe('VoiceClient reconnect loop', () => {
     expect(statuses.filter(([s]) => s === 'error')).toHaveLength(1);
     await voice.disconnect();
   });
+
+  it('toggles mic mute immediately and preserves mute state across connects and reconnects', async () => {
+    const { voice } = makeClient();
+    voice.setMuted(true);
+    expect(voice.isMuted()).toBe(true);
+
+    const done = voice.connect(INFO);
+    await settle();
+    expect(newest().options.enableMic).toBe(false);
+    newest().finishConnect();
+    await done;
+
+    // Unmute then re-mute while connected.
+    voice.setMuted(false);
+    expect(voice.isMuted()).toBe(false);
+    voice.setMuted(true);
+    expect(newest().micEnabled).toEqual([true, false]);
+
+    // Reconnect keeps muted state on the newly constructed PipecatClient.
+    newest().options.callbacks.onDisconnected();
+    await advance(2000);
+    expect(made()).toHaveLength(2);
+    expect(newest().options.enableMic).toBe(false);
+    await voice.disconnect();
+  });
+
+  it('handles mute toggled mid-connect and resets cleanly when unmuted after disconnect', async () => {
+    const { voice } = makeClient();
+    const pending = voice.connect(INFO);
+    await settle();
+    expect(newest().options.enableMic).toBe(true);
+
+    // User clicks Mute while WebRTC connect() is still negotiating.
+    voice.setMuted(true);
+    expect(voice.isMuted()).toBe(true);
+    expect(newest().micEnabled).toEqual([false]);
+
+    newest().finishConnect();
+    await pending;
+
+    // Turning voice off resets mute so the next voice session starts live.
+    await voice.disconnect();
+    voice.setMuted(false);
+    expect(voice.isMuted()).toBe(false);
+
+    const next = voice.connect(INFO2);
+    await settle();
+    expect(newest().options.enableMic).toBe(true);
+    newest().finishConnect();
+    await next;
+    await voice.disconnect();
+  });
 });

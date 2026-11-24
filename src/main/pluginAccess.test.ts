@@ -120,6 +120,7 @@ describe('installed plugins', () => {
       plugins: [],
       mcpServers: {},
       readDirs: [],
+      remote: [],
     });
   });
 });
@@ -187,12 +188,19 @@ describe('what an agent loads for allowed plugins', () => {
     expect(run.plugins).toEqual([
       { type: 'local', path: root, skipMcpDiscovery: true },
     ]);
-    expect(run.mcpServers).toEqual({
-      plugin_job_account: {
+    // Its online server goes through the app (which adds the sign-in and
+    // keeps the key off the command line): not passed to Claude Code.
+    expect(run.remote).toEqual([
+      {
+        key: 'plugin_job_account',
+        signInKey: 'job@shop account',
+        label: 'Job Plugin (account)',
         type: 'http',
         url: 'https://mcp.example.com/mcp',
         headers: { 'X-Key': 'SECRET-HEADER' },
       },
+    ]);
+    expect(run.mcpServers).toEqual({
       plugin_job_finder1: {
         type: 'stdio',
         command: 'python3',
@@ -222,6 +230,7 @@ describe('what an agent loads for allowed plugins', () => {
       plugins: [],
       mcpServers: {},
       readDirs: [],
+      remote: [],
     });
     expect(pluginAccess({ 'job@shop': grant }, home)).toEqual({
       'job@shop': 'changed',

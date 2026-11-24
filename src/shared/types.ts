@@ -223,7 +223,16 @@ export type ToolServerView = {
   browser?: boolean;
   // Standalone servers: "All folders", or the one folder it's set up for.
   scope?: string;
+  // An online server of a plugin agents may use: whether the app holds a
+  // sign-in for it (the login itself never leaves the main process).
+  signIn?: 'signed-in' | 'signed-out';
 };
+
+// Whether an online server answers with the app's sign-in.
+export type ServerCheck =
+  | { status: 'connected'; tools: number }
+  | { status: 'needs-sign-in' }
+  | { status: 'failed'; reason: string };
 
 export type PluginPart = { name: string; description?: string };
 
@@ -300,6 +309,14 @@ export type RendererApi = {
   // Let agents use a plugin (after the Mac's own confirmation) or stop.
   // Resolves to whether it changed.
   allowPlugin(id: string, allowed: boolean): Promise<boolean>;
+  // Sign in to an allowed plugin's online server (opens the browser), sign
+  // out, or check that it answers.
+  signInPluginServer(
+    id: string,
+    server: string,
+  ): Promise<{ ok: true } | { error: string }>;
+  signOutPluginServer(id: string, server: string): Promise<boolean>;
+  checkPluginServer(id: string, server: string): Promise<ServerCheck>;
   // Live-switch the orchestrator's model and/or effort from the chat bar.
   setOrchestratorModel(
     model: string | undefined,

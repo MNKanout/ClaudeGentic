@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   BuiltInToolView,
   PluginInventory,
   PluginPart,
   PluginView,
+  ServerCheck,
   ToolServerView,
 } from '../shared/types';
 import {
@@ -20,6 +21,15 @@ import { usePersistentFlag } from './usePersistentFlag';
 // and Claude Code's built-in tools); on the right, the details of the one
 // picked, with a switch that lets this app's agents use a plugin. Turning it
 // on asks again in the Mac's own dialog (main.ts) before anything runs.
+
+// Signing in to a plugin's online server, and checking that it answers.
+export type AccountActions = {
+  signIn(id: string, server: string): Promise<{ ok: true } | { error: string }>;
+  signOut(id: string, server: string): Promise<boolean>;
+  check(id: string, server: string): Promise<ServerCheck>;
+  // Something changed: read the list again.
+  changed(): void;
+};
 
 type Pick =
   | { kind: 'plugin'; id: string }
@@ -52,10 +62,24 @@ export default function PluginsPage() {
     },
     [load],
   );
+  const accounts = useMemo<AccountActions>(
+    () => ({
+      signIn: (id, server) => window.api.signInPluginServer(id, server),
+      signOut: (id, server) => window.api.signOutPluginServer(id, server),
+      check: (id, server) => window.api.checkPluginServer(id, server),
+      changed: load,
+    }),
+    [load],
+  );
   if (problem) return <p className="plugins-empty">{problem}</p>;
   if (!inventory) return <p className="plugins-empty">Reading your plugins…</p>;
   return (
-    <PluginsPanel inventory={inventory} onRefresh={load} onAllow={allow} />
+    <PluginsPanel
+      inventory={inventory}
+      onRefresh={load}
+      onAllow={allow}
+      accounts={accounts}
+    />
   );
 }
 
@@ -63,12 +87,14 @@ export function PluginsPanel({
   inventory,
   onRefresh,
   onAllow,
+  accounts,
   initialPick,
 }: {
   inventory: PluginInventory;
   onRefresh?: () => void;
   // The plugin switch: let agents use plugin `id`, or stop.
   onAllow?: (id: string, allowed: boolean) => void;
+  accounts?: AccountActions;
   initialPick?: Pick;
 }) {
   const [filter, setFilter] = useState('');
@@ -213,7 +239,11 @@ export function PluginsPanel({
 
       <div className="plugins-details" data-testid="plugin-details">
         {picked ? (
-          <PluginDetails plugin={picked} onAllow={onAllow} />
+          <PluginDetails
+            plugin={picked}
+            onAllow={onAllow}
+            accounts={accounts}
+          />
         ) : pickedServer ? (
           <ServerDetails server={pickedServer} />
         ) : pickedTool ? (
@@ -404,13 +434,18 @@ function AgentAccess({
           <span className="switch-knob" />
         </button>
       </div>
-      {on && online.length > 0 && (
+      {on && online.some((sv) => sv.signIn === 'signed-out') && (
         <p className="plugin-hint" data-testid="plugin-signin-note">
-          {online.map((s) => s.name).join(', ')}{' '}
-          {online.length === 1 ? 'is an online service' : 'are online services'}
-          : if {online.length === 1 ? 'it needs' : 'they need'} you to sign in,
-          agents can’t use {online.length === 1 ? 'it' : 'them'} yet. Signing in
-          from this app comes next.
+          Sign in to{' '}
+          {online
+            .filter((sv) => sv.signIn === 'signed-out')
+            .map((sv) => sv.name)
+            .join(', ')}{' '}
+          below, so agents can use{' '}
+          {online.filter((sv) => sv.signIn === 'signed-out').length === 1
+            ? 'it'
+            : 'them'}
+          .
         </p>
       )}
     </section>
@@ -420,9 +455,11 @@ function AgentAccess({
 function PluginDetails({
   plugin: p,
   onAllow,
+  accounts,
 }: {
   plugin: PluginView;
   onAllow?: (id: string, allowed: boolean) => void;
+  accounts?: AccountActions;
 }) {
   return (
     <article className="plugin-details">
@@ -457,7 +494,13 @@ function PluginDetails({
       {p.servers.length > 0 && (
         <DetailSection title="Tool servers" count={p.servers.length}>
           {p.servers.map((s) => (
-            <ServerLine key={s.name} server={s} />
+            <ServerLine
+              key={s.name}
+              server={s}
+              account={
+                s.signIn ? { pluginId: p.id, actions: accounts } : undefined
+              }
+            />
           ))}
         </DetailSection>
       )}
@@ -491,7 +534,14 @@ function PluginDetails({
   );
 }
 
-function ServerLine({ server: s }: { server: ToolServerView }) {
+function ServerLine({
+  server: s,
+  account,
+}: {
+  server: ToolServerView;
+  // An online server of a plugin agents may use: its sign-in.
+  account?: { pluginId: string; actions?: AccountActions };
+}) {
   return (
     <div className="plugin-server" data-testid={`server-line-${s.name}`}>
       <ServerIcon server={s} />
@@ -511,7 +561,128 @@ function ServerLine({ server: s }: { server: ToolServerView }) {
             <span className="plugin-badge plugin-badge--key">Uses a key</span>
           )}
         </span>
+        {account && (
+          <ServerAccount
+            server={s}
+            pluginId={account.pluginId}
+            actions={account.actions}
+          />
+        )}
       </div>
+    </div>
+  );
+}
+
+// An online server's sign-in: whether it answers with the app's sign-in,
+// and the button to sign in (in the browser) or out.
+function ServerAccount({
+  server: s,
+  pluginId,
+  actions,
+}: {
+  server: ToolServerView;
+  pluginId: string;
+  actions?: AccountActions;
+}) {
+  const [check, setCheck] = useState<ServerCheck | 'checking'>();
+  const [signingIn, setSigningIn] = useState(false);
+  const [error, setError] = useState<string>();
+  const runCheck = useCallback(() => {
+    if (!actions) return;
+    setCheck('checking');
+    actions
+      .check(pluginId, s.name)
+      .then(setCheck)
+      .catch((err: unknown) =>
+        setCheck({
+          status: 'failed',
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+      );
+  }, [actions, pluginId, s.name]);
+  // Again whenever the sign-in changes.
+  useEffect(runCheck, [runCheck, s.signIn]);
+  const signedIn =
+    s.signIn === 'signed-in' &&
+    !(typeof check === 'object' && check.status === 'needs-sign-in');
+  const signInNow = () => {
+    if (!actions) return;
+    setSigningIn(true);
+    setError(undefined);
+    actions
+      .signIn(pluginId, s.name)
+      .then((result) => {
+        if ('error' in result) setError(result.error);
+      })
+      .catch((err: unknown) =>
+        setError(err instanceof Error ? err.message : String(err)),
+      )
+      .finally(() => {
+        setSigningIn(false);
+        actions.changed();
+      });
+  };
+  const signOut = () => {
+    if (!actions) return;
+    setError(undefined);
+    actions
+      .signOut(pluginId, s.name)
+      .catch(() => false)
+      .finally(actions.changed);
+  };
+  const status = signingIn
+    ? 'Finish signing in in your browser…'
+    : check === 'checking'
+      ? 'Checking…'
+      : check?.status === 'connected'
+        ? `Connected · ${check.tools} tool${check.tools === 1 ? '' : 's'}`
+        : check?.status === 'needs-sign-in' || s.signIn === 'signed-out'
+          ? 'Not signed in'
+          : check?.status === 'failed'
+            ? `Couldn’t connect: ${check.reason}`
+            : signedIn
+              ? 'Signed in'
+              : 'Not signed in';
+  const tone =
+    check && typeof check === 'object' && check.status === 'connected'
+      ? 'on'
+      : check && typeof check === 'object' && check.status === 'failed'
+        ? 'key'
+        : 'off';
+  return (
+    <div className="server-account" data-testid={`server-account-${s.name}`}>
+      <span
+        className={`plugin-badge plugin-badge--${tone}`}
+        data-testid="server-status"
+      >
+        {status}
+      </span>
+      {signedIn ? (
+        <button
+          type="button"
+          className="server-account-button"
+          onClick={signOut}
+          disabled={!actions || signingIn}
+          data-testid="server-sign-out"
+        >
+          Sign out
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="server-account-button server-account-button--primary"
+          onClick={signInNow}
+          disabled={!actions}
+          data-testid="server-sign-in"
+        >
+          {signingIn ? 'Start again' : 'Sign in'}
+        </button>
+      )}
+      {error && (
+        <p className="plugin-hint server-account-error" role="alert">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

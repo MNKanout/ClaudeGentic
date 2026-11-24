@@ -14,7 +14,8 @@ import { ProjectTiles } from './ProjectsView';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { Transcript } from './Transcript';
-import { SparkleIcon } from './icons';
+import { PanelLeftIcon, PanelRightIcon, SparkleIcon } from './icons';
+import { usePersistentFlag } from './usePersistentFlag';
 import { type MicStatus, VoiceClient } from './voiceClient';
 
 // The code view brings Monaco, which is big: it loads the first time a
@@ -73,6 +74,21 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   // The Plugins view (picked in the sidebar) in the middle of the window.
   const [pluginsOpen, setPluginsOpen] = useState(false);
+  // The side panels folded away, to give the middle the whole window.
+  // Cmd+B and Cmd+Alt+B, as in VS Code.
+  const [sidebarFolded, setSidebarFolded] =
+    usePersistentFlag('vo-fold-sidebar');
+  const [chatFolded, setChatFolded] = usePersistentFlag('vo-fold-chat');
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.code !== 'KeyB') return;
+      event.preventDefault();
+      if (event.altKey) setChatFolded((v) => !v);
+      else setSidebarFolded((v) => !v);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setSidebarFolded, setChatFolded]);
   // Projects (your projects and their code) or Agents (every agent and what
   // it's doing). Remembered in this window only; it's a view preference.
   const [view, setView] = useState<View>(() => {
@@ -197,8 +213,11 @@ export function App() {
         : `${visibleAgents.length} subagent${visibleAgents.length === 1 ? '' : 's'} · idle`;
 
   return (
-    <div className="layout">
+    <div
+      className={`layout${sidebarFolded ? ' sidebar-folded' : ''}${chatFolded ? ' chat-folded' : ''}`}
+    >
       <Sidebar
+        collapsed={sidebarFolded}
         auth={state.auth}
         projects={state.projects}
         agents={state.agents}
@@ -218,6 +237,17 @@ export function App() {
 
       <main className="workspace">
         <header className="workspace-header">
+          <button
+            type="button"
+            className="panel-toggle"
+            onClick={() => setSidebarFolded((v) => !v)}
+            aria-pressed={!sidebarFolded}
+            aria-label={sidebarFolded ? 'Show the sidebar' : 'Hide the sidebar'}
+            title={`${sidebarFolded ? 'Show' : 'Hide'} the sidebar (⌘B)`}
+            data-testid="toggle-sidebar"
+          >
+            <PanelLeftIcon size={16} />
+          </button>
           <div className="workspace-heading">
             <h1 className="workspace-title">
               {pluginsOpen ? 'Plugins' : (targetProject ?? 'Home')}
@@ -245,6 +275,17 @@ export function App() {
               ))}
             </div>
           )}
+          <button
+            type="button"
+            className="panel-toggle"
+            onClick={() => setChatFolded((v) => !v)}
+            aria-pressed={!chatFolded}
+            aria-label={chatFolded ? 'Show the chat' : 'Hide the chat'}
+            title={`${chatFolded ? 'Show' : 'Hide'} the chat (⌥⌘B)`}
+            data-testid="toggle-chat"
+          >
+            <PanelRightIcon size={16} />
+          </button>
         </header>
 
         <div
@@ -340,6 +381,7 @@ export function App() {
       </main>
 
       <Transcript
+        folded={chatFolded}
         entries={state.transcript}
         busy={state.orchestratorBusy}
         target={targetLabel}

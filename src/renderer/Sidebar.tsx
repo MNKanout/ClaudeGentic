@@ -36,6 +36,7 @@ export function Sidebar({
   onToggleSettings,
   pluginsOpen = false,
   onOpenPlugins,
+  collapsed = false,
 }: {
   auth: AuthState;
   projects: ProjectInfo[];
@@ -47,6 +48,8 @@ export function Sidebar({
   // The Plugins view is showing in the middle of the window.
   pluginsOpen?: boolean;
   onOpenPlugins?: () => void;
+  // Folded away: kept, but out of sight and out of the tab order.
+  collapsed?: boolean;
 }) {
   // Folded projects, by name. A project starts open.
   const [folded, setFolded] = useState<Set<string>>(new Set());
@@ -73,7 +76,7 @@ export function Sidebar({
   };
 
   return (
-    <aside className="sidebar" aria-label="Projects">
+    <aside className="sidebar" aria-label="Projects" inert={collapsed}>
       <div className="sidebar-brand">
         <div className="brand-row">
           <span className="brand-mark" aria-hidden="true">

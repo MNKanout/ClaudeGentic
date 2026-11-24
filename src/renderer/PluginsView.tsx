@@ -6,7 +6,14 @@ import type {
   PluginView,
   ToolServerView,
 } from '../shared/types';
-import { GlobeIcon, PuzzleIcon, RefreshIcon, TerminalIcon } from './icons';
+import {
+  GlobeIcon,
+  PanelLeftIcon,
+  PuzzleIcon,
+  RefreshIcon,
+  TerminalIcon,
+} from './icons';
+import { usePersistentFlag } from './usePersistentFlag';
 
 // The Plugins view, like VS Code's Extensions: on the left, what's installed
 // in your Claude Code (its plugins, the tool servers added outside plugins,
@@ -50,6 +57,8 @@ export function PluginsPanel({
   initialPick?: Pick;
 }) {
   const [filter, setFilter] = useState('');
+  // The list folded to a thin strip, so the details get the whole width.
+  const [listFolded, setListFolded] = usePersistentFlag('vo-fold-plugin-list');
   const [pick, setPick] = useState<Pick | undefined>(
     initialPick ??
       (inventory.plugins[0]
@@ -84,78 +93,108 @@ export function PluginsPanel({
       : undefined;
 
   return (
-    <div className="plugins" data-testid="plugins-view">
-      <div className="plugins-list" aria-label="Installed">
-        <div className="plugins-search">
-          <input
-            type="search"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder="Filter plugins and tools"
-            aria-label="Filter plugins and tools"
-          />
-          {onRefresh && (
+    <div
+      className={`plugins${listFolded ? ' plugins--list-folded' : ''}`}
+      data-testid="plugins-view"
+    >
+      {listFolded ? (
+        <div className="fold-strip">
+          <button
+            type="button"
+            className="panel-toggle"
+            onClick={() => setListFolded(false)}
+            aria-label="Show the list"
+            title="Show the list"
+            data-testid="unfold-plugin-list"
+          >
+            <PanelLeftIcon size={15} />
+          </button>
+        </div>
+      ) : (
+        <div className="plugins-list" aria-label="Installed">
+          <div className="plugins-search">
+            <input
+              type="search"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="Filter plugins and tools"
+              aria-label="Filter plugins and tools"
+            />
             <button
               type="button"
               className="plugins-refresh"
-              onClick={onRefresh}
-              aria-label="Read again"
-              title="Read again (after installing a plugin in Claude Code)"
+              onClick={() => setListFolded(true)}
+              aria-label="Hide the list"
+              title="Hide the list"
+              data-testid="fold-plugin-list"
             >
-              <RefreshIcon size={13} />
+              <PanelLeftIcon size={13} />
             </button>
+            {onRefresh && (
+              <button
+                type="button"
+                className="plugins-refresh"
+                onClick={onRefresh}
+                aria-label="Read again"
+                title="Read again (after installing a plugin in Claude Code)"
+              >
+                <RefreshIcon size={13} />
+              </button>
+            )}
+          </div>
+          {inventory.problem && (
+            <p className="plugins-note">{inventory.problem}</p>
           )}
+
+          <ListSection title="Installed plugins" count={plugins.length}>
+            {plugins.map((p) => (
+              <ListRow
+                key={p.id}
+                active={pick?.kind === 'plugin' && pick.id === p.id}
+                onClick={() => setPick({ kind: 'plugin', id: p.id })}
+                icon={<PluginIcon plugin={p} />}
+                title={p.displayName}
+                version={p.version}
+                subtitle={p.description}
+                badges={pluginBadges(p)}
+                testId={`plugin-${p.name}`}
+              />
+            ))}
+          </ListSection>
+
+          <ListSection title="Tool servers" count={servers.length}>
+            {servers.map((s) => (
+              <ListRow
+                key={serverKey(s)}
+                active={pick?.kind === 'server' && pick.key === serverKey(s)}
+                onClick={() => setPick({ kind: 'server', key: serverKey(s) })}
+                icon={<ServerIcon server={s} />}
+                title={s.name}
+                subtitle={s.scope}
+                badges={serverBadges(s)}
+                testId={`server-${s.name}`}
+              />
+            ))}
+          </ListSection>
+
+          <ListSection title="Built in" count={builtIn.length}>
+            {builtIn.map((t) => (
+              <ListRow
+                key={t.name}
+                active={pick?.kind === 'builtin' && pick.name === t.name}
+                onClick={() => setPick({ kind: 'builtin', name: t.name })}
+                icon={
+                  <span className="plugin-tile plugin-tile--builtin">C</span>
+                }
+                title={t.name}
+                subtitle={t.description}
+                badges={[]}
+                testId={`builtin-${t.name}`}
+              />
+            ))}
+          </ListSection>
         </div>
-        {inventory.problem && (
-          <p className="plugins-note">{inventory.problem}</p>
-        )}
-
-        <ListSection title="Installed plugins" count={plugins.length}>
-          {plugins.map((p) => (
-            <ListRow
-              key={p.id}
-              active={pick?.kind === 'plugin' && pick.id === p.id}
-              onClick={() => setPick({ kind: 'plugin', id: p.id })}
-              icon={<PluginIcon plugin={p} />}
-              title={p.displayName}
-              version={p.version}
-              subtitle={p.description}
-              badges={pluginBadges(p)}
-              testId={`plugin-${p.name}`}
-            />
-          ))}
-        </ListSection>
-
-        <ListSection title="Tool servers" count={servers.length}>
-          {servers.map((s) => (
-            <ListRow
-              key={serverKey(s)}
-              active={pick?.kind === 'server' && pick.key === serverKey(s)}
-              onClick={() => setPick({ kind: 'server', key: serverKey(s) })}
-              icon={<ServerIcon server={s} />}
-              title={s.name}
-              subtitle={s.scope}
-              badges={serverBadges(s)}
-              testId={`server-${s.name}`}
-            />
-          ))}
-        </ListSection>
-
-        <ListSection title="Built in" count={builtIn.length}>
-          {builtIn.map((t) => (
-            <ListRow
-              key={t.name}
-              active={pick?.kind === 'builtin' && pick.name === t.name}
-              onClick={() => setPick({ kind: 'builtin', name: t.name })}
-              icon={<span className="plugin-tile plugin-tile--builtin">C</span>}
-              title={t.name}
-              subtitle={t.description}
-              badges={[]}
-              testId={`builtin-${t.name}`}
-            />
-          ))}
-        </ListSection>
-      </div>
+      )}
 
       <div className="plugins-details" data-testid="plugin-details">
         {picked ? (

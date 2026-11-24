@@ -221,16 +221,47 @@ code {
 /* ---------- 3-Pane Shell ---------- */
 
 .layout {
+  --sidebar-w: 236px;
+  --chat-w: 390px;
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr) 390px;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--chat-w);
   height: 100vh;
   overflow: hidden;
   background: var(--bg-canvas);
+  transition: grid-template-columns 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 @media (max-width: 1120px) {
   .layout {
-    grid-template-columns: 210px minmax(0, 1fr) 340px;
+    --sidebar-w: 210px;
+    --chat-w: 340px;
+  }
+}
+
+/* Folded side panels: the middle gets the whole window. */
+.layout.sidebar-folded {
+  --sidebar-w: 0px;
+}
+
+.layout.chat-folded {
+  --chat-w: 0px;
+}
+
+.layout > .sidebar,
+.layout > .transcript {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.layout.sidebar-folded > .sidebar,
+.layout.chat-folded > .transcript {
+  visibility: hidden;
+  border: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout {
+    transition: none;
   }
 }
 
@@ -3083,4 +3114,48 @@ button.danger:hover:not(:disabled) {
   margin: 24px;
   color: var(--text-muted);
   font-size: 13px;
+}
+
+/* The buttons that fold the side panels, at the ends of the top bar. */
+.panel-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--text-muted);
+}
+
+.panel-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.panel-toggle[aria-pressed='false'] {
+  color: var(--accent);
+}
+
+.workspace-heading {
+  flex: 1;
+}
+
+/* An inner list (plugins, code files) folded to a thin strip. */
+.plugins.plugins--list-folded,
+.code-view.code-view--tree-folded {
+  grid-template-columns: 40px 1fr;
+}
+
+.fold-strip {
+  display: flex;
+  justify-content: center;
+  padding-top: 8px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+
+.code-tree-actions {
+  display: inline-flex;
+  gap: 2px;
 }

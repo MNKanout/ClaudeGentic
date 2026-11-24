@@ -75,6 +75,8 @@ export type VoiceControls = {
 };
 
 export function Transcript(props: {
+  // Folded away: kept (the draft stays), out of sight and the tab order.
+  folded?: boolean;
   entries: TranscriptEntry[];
   busy: boolean;
   // The project or agent the user is talking to (its name), if any: the pane
@@ -225,7 +227,11 @@ export function Transcript(props: {
   };
 
   return (
-    <section className="transcript" aria-label="Conversation">
+    <section
+      className="transcript"
+      aria-label="Conversation"
+      inert={props.folded === true}
+    >
       <header className="transcript-header">
         <div className="transcript-title-row">
           <span className="pane-title-row">

@@ -14,8 +14,15 @@ import {
   folderHasChanges,
   showFor,
 } from './codeShow';
-import { ChevronRightIcon, FileIcon, FolderIcon, RefreshIcon } from './icons';
+import {
+  ChevronRightIcon,
+  FileIcon,
+  FolderIcon,
+  PanelLeftIcon,
+  RefreshIcon,
+} from './icons';
 import { languageFor, type monaco } from './monaco';
+import { usePersistentFlag } from './usePersistentFlag';
 
 // The Projects view of one project: its files, what the agents changed since
 // the last commit, and each file in Monaco (read-only). A change shows as the
@@ -99,6 +106,8 @@ export default function CodeView({
   const [file, setFile] = useState<FileView>();
   const [problem, setProblem] = useState<string>();
   const [mode, setMode] = useState<CodeMode>(savedMode);
+  // The file tree folded to a thin strip, so the code gets the whole width.
+  const [treeFolded, setTreeFolded] = usePersistentFlag('vo-fold-code-tree');
   const dark = useDark();
   // Answers for a project you've since left are dropped.
   const current = useRef(project);
@@ -258,57 +267,87 @@ export default function CodeView({
   const theme = dark ? 'vs-dark' : 'vs';
 
   return (
-    <div className="code-view" data-testid="code-view">
-      <aside className="code-tree" aria-label="Files">
-        <div className="code-tree-head">
-          <span>Changes{isGit ? ` · ${changes.length}` : ''}</span>
+    <div
+      className={`code-view${treeFolded ? ' code-view--tree-folded' : ''}`}
+      data-testid="code-view"
+    >
+      {treeFolded ? (
+        <div className="fold-strip">
           <button
             type="button"
-            className="code-refresh"
-            onClick={refresh}
-            aria-label="Refresh"
-            title="Refresh"
-            data-testid="code-refresh"
+            className="panel-toggle"
+            onClick={() => setTreeFolded(false)}
+            aria-label="Show the files"
+            title="Show the files"
+            data-testid="unfold-code-tree"
           >
-            <RefreshIcon size={13} />
+            <PanelLeftIcon size={15} />
           </button>
         </div>
-        {!isGit ? (
-          <p className="code-tree-note">
-            Not a git project, so changes aren't tracked.
-          </p>
-        ) : changes.length === 0 ? (
-          <p className="code-tree-note">No changes since the last commit.</p>
-        ) : (
-          changes.map((c) => (
-            <button
-              key={c.path}
-              type="button"
-              className={`code-row${selected === c.path ? ' selected' : ''}`}
-              onClick={() => setSelected(c.path)}
-              title={`${c.path} · ${STATUS_LABEL[c.status]}`}
-              data-testid={`code-change-${c.path}`}
-            >
-              <FileIcon size={13} />
-              <span className={`code-row-name code-status-${c.status}`}>
-                {c.path.split('/').pop()}
-              </span>
-              <span className="code-row-dir">
-                {c.path.includes('/')
-                  ? c.path.slice(0, c.path.lastIndexOf('/'))
-                  : ''}
-              </span>
-              <span className={`code-badge code-status-${c.status}`}>
-                {c.status}
-              </span>
-            </button>
-          ))
-        )}
-        <div className="code-tree-head">
-          <span>Files</span>
-        </div>
-        {tree('', 0)}
-      </aside>
+      ) : (
+        <aside className="code-tree" aria-label="Files">
+          <div className="code-tree-head">
+            <span>Changes{isGit ? ` · ${changes.length}` : ''}</span>
+            <span className="code-tree-actions">
+              <button
+                type="button"
+                className="code-refresh"
+                onClick={() => setTreeFolded(true)}
+                aria-label="Hide the files"
+                title="Hide the files"
+                data-testid="fold-code-tree"
+              >
+                <PanelLeftIcon size={13} />
+              </button>
+              <button
+                type="button"
+                className="code-refresh"
+                onClick={refresh}
+                aria-label="Refresh"
+                title="Refresh"
+                data-testid="code-refresh"
+              >
+                <RefreshIcon size={13} />
+              </button>
+            </span>
+          </div>
+          {!isGit ? (
+            <p className="code-tree-note">
+              Not a git project, so changes aren't tracked.
+            </p>
+          ) : changes.length === 0 ? (
+            <p className="code-tree-note">No changes since the last commit.</p>
+          ) : (
+            changes.map((c) => (
+              <button
+                key={c.path}
+                type="button"
+                className={`code-row${selected === c.path ? ' selected' : ''}`}
+                onClick={() => setSelected(c.path)}
+                title={`${c.path} · ${STATUS_LABEL[c.status]}`}
+                data-testid={`code-change-${c.path}`}
+              >
+                <FileIcon size={13} />
+                <span className={`code-row-name code-status-${c.status}`}>
+                  {c.path.split('/').pop()}
+                </span>
+                <span className="code-row-dir">
+                  {c.path.includes('/')
+                    ? c.path.slice(0, c.path.lastIndexOf('/'))
+                    : ''}
+                </span>
+                <span className={`code-badge code-status-${c.status}`}>
+                  {c.status}
+                </span>
+              </button>
+            ))
+          )}
+          <div className="code-tree-head">
+            <span>Files</span>
+          </div>
+          {tree('', 0)}
+        </aside>
+      )}
 
       <section className="code-main">
         <header className="code-main-head">

@@ -3,9 +3,9 @@ import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { Login } from './Login';
 import { Settings } from './Settings';
-import { Sidebar, allProjectNames } from './Sidebar';
+import { Sidebar } from './Sidebar';
 import { Transcript } from './Transcript';
-import { MicIcon, MicOffIcon, PlusIcon, SparkleIcon } from './icons';
+import { MicIcon, MicOffIcon, SparkleIcon } from './icons';
 import { type MicStatus, VoiceClient } from './voiceClient';
 
 const EMPTY: AppState = {
@@ -18,7 +18,7 @@ const EMPTY: AppState = {
   voiceOn: false,
   globalMode: 'manual',
   availableModels: [],
-  settings: { maxAgents: 4, workspace: '' },
+  settings: { maxAgents: 4 },
 };
 
 const MIC_LABEL: Record<MicStatus, string> = {
@@ -56,9 +56,6 @@ export function App() {
   });
   const [muted, setMuted] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [selectedProject, setSelectedProject] = useState<string | null>(null);
-  const [taskDraft, setTaskDraft] = useState('');
-  const [taskProject, setTaskProject] = useState('');
   const voice = useRef<VoiceClient>(undefined);
 
   useEffect(() => {
@@ -120,24 +117,34 @@ export function App() {
   const voiceDetail =
     state.voice.status === 'ready' ? mic.detail : state.voice.text;
 
-  const targetedAgent = state.target
-    ? state.agents.find(
-        (a) => a.id === state.target || a.project === state.target,
-      )
-    : undefined;
+  // Who the chat box talks to: an agent, a project (its latest running
+  // agent, if any), or Home.
+  const target = state.target;
+  const targetAgentId = target && 'agent' in target ? target.agent : undefined;
+  const targetProject =
+    target && 'project' in target
+      ? target.project
+      : state.agents.find((a) => a.id === targetAgentId)?.project;
+  const targetedAgent = targetAgentId
+    ? state.agents.find((a) => a.id === targetAgentId)
+    : targetProject
+      ? state.agents
+          .filter(
+            (a) =>
+              a.project === targetProject &&
+              a.status !== 'stopped' &&
+              a.status !== 'error',
+          )
+          .sort((a, b) => b.startedAt - a.startedAt)[0]
+      : undefined;
+  const targetLabel = targetAgentId ?? targetProject;
 
   if (state.auth.status !== 'signed-in' && !window.api.testMode) {
     return <Login auth={state.auth} />;
   }
 
-  const allProjects = allProjectNames(state.projects, state.agents);
-  const effectiveProject =
-    selectedProject && allProjects.includes(selectedProject)
-      ? selectedProject
-      : null;
-
-  const filteredAgents = effectiveProject
-    ? state.agents.filter((a) => a.project === effectiveProject)
+  const filteredAgents = targetProject
+    ? state.agents.filter((a) => a.project === targetProject)
     : state.agents;
   const visibleAgents = sortAgents(filteredAgents);
   const activeCount = visibleAgents.filter(
@@ -155,32 +162,14 @@ export function App() {
           }`
         : `${visibleAgents.length} subagent${visibleAgents.length === 1 ? '' : 's'} · idle`;
 
-  const scopedTaskProject =
-    effectiveProject && state.projects.includes(effectiveProject)
-      ? effectiveProject
-      : !effectiveProject
-        ? taskProject && state.projects.includes(taskProject)
-          ? taskProject
-          : (state.projects[0] ?? '')
-        : '';
-
-  const submitNewTask = (event: React.FormEvent) => {
-    event.preventDefault();
-    const task = taskDraft.trim();
-    if (!scopedTaskProject || !task) return;
-    window.api.startTask(scopedTaskProject, task);
-    setTaskDraft('');
-  };
-
   return (
     <div className="layout">
       <Sidebar
         auth={state.auth}
         projects={state.projects}
         agents={state.agents}
-        selectedProject={effectiveProject}
-        onSelectProject={setSelectedProject}
-        workspace={state.settings.workspace}
+        target={state.target}
+        onTarget={(next) => window.api.setTarget(next)}
         showSettings={showSettings}
         onToggleSettings={() => setShowSettings((v) => !v)}
       />
@@ -188,9 +177,7 @@ export function App() {
       <main className="workspace">
         <header className="workspace-header">
           <div className="workspace-heading">
-            <h1 className="workspace-title">
-              {effectiveProject ?? 'All Projects'}
-            </h1>
+            <h1 className="workspace-title">{targetProject ?? 'Home'}</h1>
             <p className="workspace-subtitle">{summaryText}</p>
           </div>
 
@@ -261,66 +248,24 @@ export function App() {
             mic.status === 'error' &&
             mic.detail && <p className="banner banner-error">{mic.detail}</p>}
 
-          <form
-            className="new-task-bar"
-            onSubmit={submitNewTask}
-            data-testid="new-task-form"
-          >
-            {effectiveProject === null && state.projects.length > 0 && (
-              <select
-                className="new-task-project"
-                value={scopedTaskProject}
-                onChange={(event) => setTaskProject(event.target.value)}
-                aria-label="Project for new task"
-                data-testid="new-task-project"
-              >
-                {state.projects.map((project) => (
-                  <option key={project} value={project}>
-                    {project}
-                  </option>
-                ))}
-              </select>
-            )}
-            <input
-              className="new-task-input"
-              value={taskDraft}
-              onChange={(event) => setTaskDraft(event.target.value)}
-              disabled={!scopedTaskProject}
-              placeholder={
-                effectiveProject
-                  ? `Start a new task in ${effectiveProject}…`
-                  : scopedTaskProject
-                    ? 'Describe a new task to launch a subagent…'
-                    : 'Choose a workspace folder with projects to start tasks…'
-              }
-              aria-label="New task description"
-              data-testid="new-task-input"
-            />
-            <button
-              type="submit"
-              className="new-task-submit"
-              disabled={!scopedTaskProject || !taskDraft.trim()}
-              data-testid="new-task-submit"
-            >
-              <PlusIcon size={14} />
-              <span>Start task</span>
-            </button>
-          </form>
-
           {visibleAgents.length === 0 ? (
             <div className="empty-state">
               <span className="empty-state-icon" aria-hidden="true">
                 <SparkleIcon size={20} />
               </span>
               <h2>
-                {effectiveProject
-                  ? `No subagents in ${effectiveProject}`
-                  : 'No subagents running yet'}
+                {targetProject
+                  ? `No agents in ${targetProject} yet`
+                  : state.projects.length
+                    ? 'No agents running yet'
+                    : 'Add your first project'}
               </h2>
               <p>
-                {effectiveProject
-                  ? `Launch a task above to start a subagent in ${effectiveProject}, or ask the orchestrator in the conversation pane.`
-                  : 'Launch a task above or ask the orchestrator to start one — for example, “Start an agent in billing to fix the failing test”.'}
+                {targetProject
+                  ? `Say what to do in the chat, and an agent starts in ${targetProject}.`
+                  : state.projects.length
+                    ? 'Pick a project on the left and say what to do, or ask here at Home, for example “Start an agent in billing to fix the failing test”.'
+                    : 'Use + next to Projects to add a folder. Agents can only work inside the projects you add.'}
               </p>
             </div>
           ) : (
@@ -329,7 +274,7 @@ export function App() {
                 <AgentCard
                   key={agent.id}
                   agent={agent}
-                  targeted={state.target === agent.id}
+                  targeted={targetAgentId === agent.id}
                   availableModels={state.availableModels}
                   defaultModel={state.settings.agentModel}
                   defaultEffort={state.settings.agentEffort}
@@ -343,7 +288,7 @@ export function App() {
       <Transcript
         entries={state.transcript}
         busy={state.orchestratorBusy}
-        target={state.target}
+        target={targetLabel}
         targetedAgent={targetedAgent}
         availableModels={state.availableModels}
         orchestratorModel={state.orchestratorModel}

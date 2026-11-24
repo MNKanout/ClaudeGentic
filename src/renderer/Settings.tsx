@@ -43,10 +43,7 @@ export function Settings({
     return () => clearTimeout(timer);
   }, [maxAgents, settings.maxAgents]);
   // Why the last folder picked was refused.
-  const [folderProblem, setFolderProblem] = useState<string>();
   const [accountPending, setAccountPending] = useState(false);
-  const changeFolder = async () =>
-    setFolderProblem(await window.api.pickWorkspace());
 
   const runAccountAction = async (work: () => Promise<void>) => {
     setAccountPending(true);
@@ -174,36 +171,7 @@ export function Settings({
       </div>
 
       <div className="settings-group">
-        <h3 className="settings-group-title">Workspace &amp; Limits</h3>
-        <div className="setting-row">
-          <span className="setting-name">Workspace</span>
-          <div className="setting-control-stack">
-            <div className="setting-inline">
-              <code className="setting-path" data-testid="workspace">
-                {settings.workspace}
-              </code>
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => void changeFolder()}
-                data-testid="change-workspace"
-              >
-                Change folder…
-              </button>
-            </div>
-            {folderProblem && (
-              <p className="error" data-testid="workspace-problem">
-                {folderProblem}
-              </p>
-            )}
-            <p className="setting-help">
-              Agents work in this folder, or in a project folder inside it, and
-              can&apos;t read or change anything else in your home folder, in
-              any mode. Changing it stops the agents that are running.
-            </p>
-          </div>
-        </div>
-
+        <h3 className="settings-group-title">Limits</h3>
         <label className="setting-row">
           <span className="setting-name">Agents at once</span>
           <div className="setting-control-stack">

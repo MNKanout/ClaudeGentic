@@ -1,11 +1,10 @@
 // The orchestrator's tools. The handlers are plain functions (easy to test);
 // buildToolServer() wraps them as an in-process MCP server for the SDK.
-import { readdir, realpath } from 'node:fs/promises';
-import path from 'node:path';
 import { z } from 'zod';
-import type { AgentView } from '../shared/types';
+import type { AgentView, ProjectInfo } from '../shared/types';
 import type { AgentManager } from './agentManager';
-import { MODE_LABEL, checkWorkspace } from './permissions';
+import { MODE_LABEL } from './permissions';
+import { findProject, projectFolder } from './projects';
 import type { Sdk } from './sdk';
 
 export const TOOL_SERVER = 'orchestrator';
@@ -22,81 +21,43 @@ export type ToolHandlers = Omit<
   'restartAgent'
 >;
 
-// The project name that means the whole workspace, for a task across every
-// project in it.
-export const WHOLE_WORKSPACE = '.';
-
-// workspace: the folder set in Settings, read on every call so a change
-// applies at once. Its subfolders are the projects, and an agent can also
-// work in the whole workspace.
-// onlyProjects: automated tests limit the orchestrator to these folders, so
-// a misheard project name can never start an agent in a real project (or in
-// the whole workspace).
+// projects: the projects the user added, read on every call so an added or
+// removed project applies at once. Agents only ever work inside one of them.
+// onlyProjects: automated tests limit the orchestrator to these projects, so
+// a misheard project name can never start an agent in a real project.
 export function createToolHandlers(
   manager: AgentManager,
-  workspace: () => string,
+  projects: () => ProjectInfo[],
   onlyProjects?: string[],
 ) {
-  // The workspace, if it may be one: a config file edited by hand could name
-  // the home folder itself, which would put everything in reach.
-  function root(): string {
-    const dir = workspace();
-    const problem = checkWorkspace(dir);
-    if (problem)
-      throw new Error(
-        `The workspace ${dir} can't be used: ${problem} Pick another folder in Settings.`,
-      );
-    return dir;
+  function listProjects(): ProjectInfo[] {
+    return projects().filter(
+      (p) => !p.missing && (!onlyProjects || onlyProjects.includes(p.name)),
+    );
   }
 
-  async function listProjects(): Promise<string[]> {
-    const entries = await readdir(root(), { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-      .map((entry) => entry.name)
-      .filter((name) => !onlyProjects || onlyProjects.includes(name))
-      .sort();
-  }
-
-  // The agent name for the whole workspace: its folder's name, unless a
-  // project inside it has that name too.
-  function wholeName(projects: string[]): string {
-    const name = path.basename(workspace());
-    return projects.some((p) => p.toLowerCase() === name.toLowerCase())
-      ? `${name} (whole workspace)`
-      : name;
-  }
-
-  // Match a project name from the model against real folders, case-insensitively,
-  // and make sure the resolved path stays inside the workspace. "." (or the
-  // workspace's own name) is the whole workspace.
+  // Match a project name from the model against the added projects,
+  // case-insensitively, and check its folder again before an agent runs
+  // there.
   async function resolveProject(
     name: string,
   ): Promise<{ project: string; cwd: string }> {
-    const projects = await listProjects();
-    const wanted = name.trim().toLowerCase();
-    const folder = await realpath(root());
-    if (!onlyProjects) {
-      const whole = wholeName(projects);
-      if (wanted === WHOLE_WORKSPACE || wanted === whole.toLowerCase())
-        return { project: whole, cwd: folder };
-    }
-    const project = projects.find((p) => p.toLowerCase() === wanted);
+    const known = listProjects();
+    const project = findProject(known, name);
     if (!project) {
       throw new Error(
-        `No project named "${name}". Known projects: ${projects.join(', ')}.`,
+        known.length
+          ? `No project named "${name}". Known projects: ${known.map((p) => p.name).join(', ')}. To work in another folder, the user adds it as a project in the sidebar.`
+          : 'No projects yet. The user adds project folders in the sidebar ("Add project").',
       );
     }
-    const cwd = await realpath(path.join(folder, project));
-    if (path.dirname(cwd) !== folder)
-      throw new Error(`"${name}" is outside ${workspace()}.`);
-    return { project, cwd };
+    return { project: project.name, cwd: projectFolder(project) };
   }
 
   return {
     // Not an orchestrator tool: Start again on a stopped card. The folder is
-    // resolved in the current workspace, which may have changed since the
-    // agent ran, so an agent is never started outside it.
+    // resolved among the current projects (the project may have been removed
+    // since the agent ran), so an agent is never started outside one.
     async restartAgent(id: string): Promise<void> {
       const view = manager.get(id);
       if (!view) throw new Error(`No agent for ${id}.`);
@@ -105,10 +66,10 @@ export function createToolHandlers(
     },
 
     async listProjects(): Promise<string> {
-      const projects = await listProjects();
-      const list = `The workspace is ${workspace()}. Agents can't reach anything outside it. Projects in it: ${projects.join(', ')}`;
-      if (onlyProjects) return list;
-      return `${list}\nFor a task across several projects, use project "${WHOLE_WORKSPACE}" (the whole workspace, named "${wholeName(projects)}"): one agent that can see every project.`;
+      const known = listProjects();
+      if (!known.length)
+        return 'No projects yet. The user adds project folders in the sidebar ("Add project").';
+      return `Projects (each agent can only reach its own project's folder): ${known.map((p) => `${p.name} (${p.path})`).join(', ')}.\nFor a task across several projects, start one agent per project, within the agent limit.`;
     },
 
     // Returns as soon as the task is queued; the agent works in the background.
@@ -232,13 +193,11 @@ export function buildToolServer(sdk: Sdk, handlers: ToolHandlers) {
       ),
       sdk.tool(
         'start_agent',
-        'Start a Claude Code agent in a project folder with a task. Returns immediately; the agent works in the background. An agent can only reach its own folder. Only a few agents can run at once, so for a task across several projects start one agent with project "." (the whole workspace), never one per project.',
+        'Start a Claude Code agent in a project folder with a task. Returns immediately; the agent works in the background. An agent can only reach its own folder. Only a few agents can run at once: for a task across several projects, start one agent per project, within the limit.',
         {
           project: z
             .string()
-            .describe(
-              'Project folder name, exactly as list_projects returns it, or "." for the whole workspace',
-            ),
+            .describe('Project name, exactly as list_projects returns it'),
           task: z
             .string()
             .describe('What the agent should do, in clear instructions'),

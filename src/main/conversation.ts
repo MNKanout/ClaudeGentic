@@ -31,11 +31,14 @@ export type CommandsLike = {
   isEcho?(text: string): boolean;
 };
 
-// The agent the user is talking to (its card was clicked), if any.
+// The project or agent the user is talking to (picked in the sidebar or on
+// a card), if any.
 export type TargetLike = {
+  // Its name, for the spoken replies; undefined: Home (the orchestrator).
   current(): string | undefined;
-  // Send the user's own words to it; false if it is no longer running.
-  send(project: string, text: string): boolean;
+  // Send the user's own words to it. Returns true, or the line to say
+  // instead (it stopped, or a new agent couldn't start).
+  send(name: string, text: string): true | string;
 };
 
 export type AddTranscript = (
@@ -119,13 +122,9 @@ export class Conversation {
     this.orchestrator.send(text);
   }
 
-  private toAgent(project: string, text: string, epoch: number): void {
-    this.say(
-      this.target!.send(project, text)
-        ? LINES.sentTo(project)
-        : LINES.notRunning(project),
-      epoch,
-    );
+  private toAgent(name: string, text: string, epoch: number): void {
+    const sent = this.target!.send(name, text);
+    this.say(sent === true ? LINES.sentTo(name) : sent, epoch);
   }
 
   // A fixed line in reply to the user's turn `epoch`.

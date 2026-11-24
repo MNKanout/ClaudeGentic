@@ -19,7 +19,8 @@ const api: RendererApi = {
     ipcRenderer.send('set-orchestrator-model', model ?? null, effort),
   setAgentModel: (project, model, effort) =>
     ipcRenderer.send('set-agent-model', project, model ?? null, effort),
-  pickWorkspace: () => ipcRenderer.invoke('pick-workspace'),
+  addProject: () => ipcRenderer.invoke('add-project'),
+  removeProject: (name) => ipcRenderer.send('remove-project', name),
   setAgentMode: (project, mode, confirmed) =>
     ipcRenderer.send(
       'set-agent-mode',
@@ -29,9 +30,7 @@ const api: RendererApi = {
     ),
   answerApproval: (project, id, allow) =>
     ipcRenderer.send('answer-approval', project, id, allow),
-  setTarget: (agentId) => ipcRenderer.send('set-target', agentId ?? null),
-  startTask: (project, task, model, effort) =>
-    ipcRenderer.send('start-task', project, task, model ?? null, effort),
+  setTarget: (target) => ipcRenderer.send('set-target', target ?? null),
   stopAgent: (agentId) => ipcRenderer.send('stop-agent', agentId),
   restartAgent: (agentId) => ipcRenderer.send('restart-agent', agentId),
   signIn: () => ipcRenderer.invoke('sign-in'),

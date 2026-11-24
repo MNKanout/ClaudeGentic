@@ -1,9 +1,10 @@
 import * as realSdk from '@anthropic-ai/claude-agent-sdk';
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AgentManager } from './agentManager';
+import { type ProjectSetting, projectList } from './projects';
 import type { Sdk } from './sdk';
 import { fakeQuery } from './testing';
 import {
@@ -18,16 +19,23 @@ describe('orchestrator tools', () => {
   let manager: AgentManager;
   let sessions: ReturnType<typeof fakeQuery>['sessions'];
   let tools: ReturnType<typeof createToolHandlers>;
+  // The projects the user added (a folder that isn't added is no project).
+  let added: ProjectSetting[];
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'vo-projects-'));
     await mkdir(path.join(root, 'billing'));
     await mkdir(path.join(root, 'website'));
+    await mkdir(path.join(root, 'not-added'));
     await mkdir(path.join(root, '.hidden'));
+    added = [
+      { path: path.join(root, 'billing') },
+      { path: path.join(root, 'website') },
+    ];
     const fake = fakeQuery();
     sessions = fake.sessions;
     manager = new AgentManager(fake.queryFn);
-    tools = createToolHandlers(manager, () => root);
+    tools = createToolHandlers(manager, () => projectList(added));
   });
 
   afterEach(async () => {
@@ -35,86 +43,86 @@ describe('orchestrator tools', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it('lists visible project folders', async () => {
+  it('lists the projects the user added, with their folders', async () => {
     expect(await tools.listProjects()).toBe(
-      `The workspace is ${root}. Agents can't reach anything outside it. Projects in it: billing, website\nFor a task across several projects, use project "." (the whole workspace, named "${path.basename(root)}"): one agent that can see every project.`,
+      `Projects (each agent can only reach its own project's folder): billing (${path.join(root, 'billing')}), website (${path.join(root, 'website')}).\nFor a task across several projects, start one agent per project, within the agent limit.`,
     );
   });
 
+  it('says how to add a project when there is none', async () => {
+    added = [];
+    expect(await tools.listProjects()).toContain('No projects yet');
+    await expect(
+      tools.startAgent({ project: 'billing', task: 'x' }),
+    ).rejects.toThrow('Add project');
+    expect(sessions).toHaveLength(0);
+  });
+
   it('can be limited to some projects (automated tests)', async () => {
-    const limited = createToolHandlers(manager, () => root, ['website']);
-    expect(await limited.listProjects()).toBe(
-      `The workspace is ${root}. Agents can't reach anything outside it. Projects in it: website`,
-    );
+    const limited = createToolHandlers(manager, () => projectList(added), [
+      'website',
+    ]);
+    expect(await limited.listProjects()).toContain('website');
+    expect(await limited.listProjects()).not.toContain('billing');
     await expect(
       limited.startAgent({ project: 'billing', task: 'list files' }),
     ).rejects.toThrow('No project named "billing"');
     expect(sessions).toHaveLength(0);
   });
 
-  it('starts one agent in the whole workspace for "." or its name', async () => {
-    const whole = path.basename(root);
-    const reply = await tools.startAgent({ project: '.', task: 'check all' });
-    expect(reply).toContain(`Started an agent in ${whole}`);
-    expect(sessions[0].options.cwd).toBe(await realpath(root));
-    expect(manager.get(whole)).toBeDefined();
-
-    // Its name reaches the same agent.
-    expect(
-      await tools.sendToAgent({
-        project: whole.toUpperCase(),
-        message: 'and?',
-      }),
-    ).toBe(`Sent to the ${whole} agent.`);
-    expect(sessions).toHaveLength(1);
-  });
-
-  it('names the whole workspace apart from a project with the same name', async () => {
-    await mkdir(path.join(root, path.basename(root)));
-    const whole = `${path.basename(root)} (whole workspace)`;
-    expect(await tools.listProjects()).toContain(`named "${whole}"`);
-    await tools.startAgent({ project: '.', task: 'check all' });
-    await tools.startAgent({ project: path.basename(root), task: 'one' });
-    expect(sessions[0].options.cwd).toBe(await realpath(root));
-    expect(sessions[1].options.cwd).toBe(
-      await realpath(path.join(root, path.basename(root))),
-    );
-    expect(manager.get(whole)).toBeDefined();
-  });
-
-  it('never offers the whole workspace to automated tests', async () => {
-    const limited = createToolHandlers(manager, () => root, ['website']);
-    await expect(
-      limited.startAgent({ project: '.', task: 'check all' }),
-    ).rejects.toThrow('No project named "."');
+  it('only works in added projects: other folders, "." and the parent are not projects', async () => {
+    for (const project of [
+      'not-added',
+      '.',
+      '..',
+      root,
+      '.hidden',
+      '../secret',
+    ])
+      await expect(tools.startAgent({ project, task: 'x' })).rejects.toThrow(
+        /No project named/,
+      );
     expect(sessions).toHaveLength(0);
   });
 
-  it('refuses a workspace that holds the home folder', async () => {
-    const home = createToolHandlers(manager, () => os.homedir());
-    await expect(home.listProjects()).rejects.toThrow(
-      'Pick another folder in Settings',
-    );
+  it('refuses a project whose folder holds the home folder', async () => {
+    added = [{ path: os.homedir() }];
     await expect(
-      home.startAgent({ project: '.', task: 'look around' }),
+      tools.startAgent({ project: path.basename(os.homedir()), task: 'look' }),
     ).rejects.toThrow("can't be used");
     expect(sessions).toHaveLength(0);
   });
 
-  it('follows a change of workspace at once', async () => {
-    const other = await mkdtemp(path.join(tmpdir(), 'vo-other-'));
-    await mkdir(path.join(other, 'docs'));
-    let current = root;
-    const moving = createToolHandlers(manager, () => current);
-    current = other;
-    expect(await moving.listProjects()).toContain(`The workspace is ${other}.`);
+  it('leaves out a project whose folder is gone', async () => {
+    await rm(path.join(root, 'website'), { recursive: true, force: true });
+    expect(await tools.listProjects()).not.toContain('website');
     await expect(
-      moving.startAgent({ project: 'billing', task: 'x' }),
-    ).rejects.toThrow('No project named "billing"');
-    await rm(other, { recursive: true, force: true });
+      tools.startAgent({ project: 'website', task: 'x' }),
+    ).rejects.toThrow('No project named "website"');
   });
 
-  it('starts an agent in the matching folder, ignoring case', async () => {
+  it('follows added and removed projects at once', async () => {
+    added = [{ path: path.join(root, 'not-added') }];
+    expect(await tools.listProjects()).toContain('not-added');
+    await expect(
+      tools.startAgent({ project: 'billing', task: 'x' }),
+    ).rejects.toThrow('No project named "billing"');
+  });
+
+  it('names two projects with the same folder name apart', async () => {
+    await mkdir(path.join(root, 'a', 'api'), { recursive: true });
+    await mkdir(path.join(root, 'b', 'api'), { recursive: true });
+    added = [
+      { path: path.join(root, 'a', 'api') },
+      { path: path.join(root, 'b', 'api') },
+    ];
+    await tools.startAgent({ project: 'api (b)', task: 'one' });
+    expect(sessions[0].options.cwd).toBe(
+      await realpath(path.join(root, 'b', 'api')),
+    );
+  });
+
+  it('starts an agent in the matching project, ignoring case', async () => {
     const reply = await tools.startAgent({
       project: 'Billing',
       task: 'list files',
@@ -132,18 +140,6 @@ describe('orchestrator tools', () => {
       tools.startAgent({ project: '../etc', task: 'x' }),
     ).rejects.toThrow('Known projects: billing, website');
     expect(sessions).toHaveLength(0);
-  });
-
-  it('does not treat a link to a folder outside the root as a project', async () => {
-    const outside = await mkdtemp(path.join(tmpdir(), 'vo-outside-'));
-    await symlink(outside, path.join(root, 'sneaky'));
-
-    expect(await tools.listProjects()).not.toContain('sneaky');
-    await expect(
-      tools.startAgent({ project: 'sneaky', task: 'x' }),
-    ).rejects.toThrow();
-    expect(sessions).toHaveLength(0);
-    await rm(outside, { recursive: true, force: true });
   });
 
   it('sends follow-ups only to agents that exist', async () => {
@@ -276,7 +272,7 @@ describe('orchestrator tools', () => {
     ]);
   });
 
-  it('starts a stopped agent again only in a folder of the current workspace', async () => {
+  it('starts a stopped agent again only while its project is still added', async () => {
     await tools.startAgent({ project: 'billing', task: 'fix it' });
     manager.stopAgent('billing');
     await tools.restartAgent('billing');
@@ -285,44 +281,13 @@ describe('orchestrator tools', () => {
       await realpath(path.join(root, 'billing')),
     );
 
-    // The workspace changed and has no billing folder: nothing starts.
+    // The project was removed: nothing starts.
     manager.stopAgent('billing');
-    await rm(path.join(root, 'billing'), { recursive: true, force: true });
+    added = added.filter((p) => !p.path.endsWith('billing'));
     await expect(tools.restartAgent('billing')).rejects.toThrow(
       'No project named "billing"',
     );
     expect(manager.isRunning('billing')).toBe(false);
-  });
-
-  it('blocks workspace escapes via traversal, hidden folders, or symlinks even with new_agent: true', async () => {
-    const outside = await mkdtemp(path.join(tmpdir(), 'vo-secret-'));
-    try {
-      await symlink(outside, path.join(root, 'escape-link'));
-      await expect(
-        tools.startAgent({
-          project: '../secret',
-          task: 'read secrets',
-          new_agent: true,
-        }),
-      ).rejects.toThrow(/No project named/);
-      await expect(
-        tools.startAgent({
-          project: '.hidden',
-          task: 'read hidden',
-          new_agent: true,
-        }),
-      ).rejects.toThrow(/No project named/);
-      await expect(
-        tools.startAgent({
-          project: 'escape-link',
-          task: 'read outside',
-          new_agent: true,
-        }),
-      ).rejects.toThrow(/No project named/);
-      expect(sessions).toHaveLength(0);
-    } finally {
-      await rm(outside, { recursive: true, force: true });
-    }
   });
 });
 
@@ -363,7 +328,9 @@ describe('orchestrator tool server', () => {
     } as Sdk;
     server = buildToolServer(
       sdk,
-      createToolHandlers(manager, () => root),
+      createToolHandlers(manager, () =>
+        projectList([{ path: path.join(root, 'billing') }]),
+      ),
     );
   });
 
@@ -398,7 +365,9 @@ describe('orchestrator tool server', () => {
   it('runs the handlers and returns their text', async () => {
     const listed = await call('list_projects');
     expect(listed.isError).toBeUndefined();
-    expect(listed.content[0].text).toContain(`Projects in it: billing\n`);
+    expect(listed.content[0].text).toContain(
+      `billing (${path.join(root, 'billing')})`,
+    );
 
     const started = await call('start_agent', {
       project: 'billing',
@@ -426,7 +395,7 @@ describe('orchestrator tool server', () => {
     expect(result.content).toEqual([
       {
         type: 'text',
-        text: 'No project named "payroll". Known projects: billing.',
+        text: 'No project named "payroll". Known projects: billing. To work in another folder, the user adds it as a project in the sidebar.',
       },
     ]);
     expect(sessions).toHaveLength(0);

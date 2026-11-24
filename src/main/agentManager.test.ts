@@ -2083,6 +2083,10 @@ describe('AgentManager, the folder lock', () => {
     });
     // Not in the managed tier, which an IT-managed Mac would drop.
     expect(JSON.stringify(options.managedSettings)).not.toContain('sandbox');
+    // No tool server from .mcp.json, settings or plugins: each would run
+    // outside the sandbox, and an agent can write its folder's .mcp.json.
+    expect(options.strictMcpConfig).toBe(true);
+    expect(options.mcpServers).toBeUndefined();
   });
 
   it('refuses a file tool path outside the folder in every mode', async () => {

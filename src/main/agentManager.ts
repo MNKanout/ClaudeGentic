@@ -538,7 +538,10 @@ export class AgentManager extends EventEmitter {
 
     // No `model` or `settingSources`: agents behave like a normal Claude Code
     // session in that folder (the user's model, settings and CLAUDE.md),
-    // except that they can't reach anything outside it (boundaryOptions).
+    // except that they can't reach anything outside it (boundaryOptions),
+    // and they start no tool servers (MCP) from files: a server is its own
+    // program, outside the sandbox, and a project's .mcp.json is a file an
+    // agent can write for the next agent in that folder to start.
     let session: ReturnType<QueryFn>;
     try {
       // Never start a session whose settings could bill a paid backend.
@@ -577,6 +580,9 @@ export class AgentManager extends EventEmitter {
           },
           // Locked inside `cwd`: file tools and shell commands alike.
           ...boundaryOptions(cwd, this.protectedDir),
+          // Only tool servers the app passes (none): .mcp.json, the user's
+          // settings and plugins can't start one outside the sandbox.
+          strictMcpConfig: true,
           // A guard that fails blocks the call instead of letting it through.
           hooks: {
             PreToolUse: [{ hooks: [this.guard(agent)], onFailure: 'block' }],

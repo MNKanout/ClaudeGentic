@@ -32,6 +32,8 @@ describe('Orchestrator', () => {
     expect(options.settingSources).toEqual([]);
     expect(options.permissionMode).toBe('default'); // never Auto by default
     expect(options.mcpServers).toEqual({ orchestrator: server });
+    // Its own tool server only, never one from a file.
+    expect(options.strictMcpConfig).toBe(true);
     expect(options.allowedTools).toEqual([
       'mcp__orchestrator__list_projects',
       'mcp__orchestrator__start_agent',

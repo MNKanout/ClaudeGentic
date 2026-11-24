@@ -258,6 +258,9 @@ export class Orchestrator extends EventEmitter {
         // Auto where that is the default; the orchestrator stays Manual.
         permissionMode: 'default',
         mcpServers: { [TOOL_SERVER]: this.toolServer },
+        // Its own tool server only: no server from a .mcp.json, the user's
+        // settings or plugins is started (each would run outside any sandbox).
+        strictMcpConfig: true,
         allowedTools: TOOL_NAMES.map((name) => `mcp__${TOOL_SERVER}__${name}`),
         persistSession: false,
         includePartialMessages: true,

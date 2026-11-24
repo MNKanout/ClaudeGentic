@@ -23,6 +23,7 @@ export const TOOL_SERVER = 'orchestrator';
 export const TOOL_NAMES = [
   'list_projects',
   'start_agent',
+  'start_chat',
   'send_to_agent',
   'get_status',
 ];
@@ -43,10 +44,17 @@ export function createToolHandlers(
   projects: () => ProjectInfo[],
   onlyProjects?: string[],
   models: () => ModelOption[] = fallbackModels,
+  // The chat for an allowed plugin (by name), or a new one without a
+  // plugin, made by the app (chats.ts). Throws if the plugin isn't allowed.
+  openChat?: (plugin?: string) => ProjectInfo,
 ) {
   function listProjects(): ProjectInfo[] {
+    // Automated tests keep to their own projects, but may use chats (the
+    // app makes their folders).
     return projects().filter(
-      (p) => !p.missing && (!onlyProjects || onlyProjects.includes(p.name)),
+      (p) =>
+        !p.missing &&
+        (p.chat || !onlyProjects || onlyProjects.includes(p.name)),
     );
   }
 
@@ -109,6 +117,44 @@ export function createToolHandlers(
       : name;
   }
 
+  // Returns as soon as the task is queued; the agent works in the background.
+  async function startAgent(args: {
+    project: string;
+    task: string;
+    title?: string;
+    new_agent?: boolean;
+    model?: string;
+    effort?: EffortLevel;
+  }): Promise<string> {
+    const { project, cwd } = await resolveProject(args.project);
+    const model = resolveModel(args.model);
+    const { outcome, id } = manager.start(project, cwd, args.task, {
+      newAgent: args.new_agent,
+      title: args.title,
+      ...(model ? { model } : {}),
+      ...(args.effort ? { effort: args.effort } : {}),
+    });
+    if (outcome === 'sent') {
+      const kept =
+        model || args.effort
+          ? ` It keeps running on ${runsOn(manager.get(id))}; for another model or effort, start a new agent (new_agent: true).`
+          : '';
+      return `An agent was already running in ${project} (${id}); sent it the task as a follow-up.${kept}`;
+    }
+    const view = manager.get(id);
+    // A model with fixed effort, or without that level, runs without it.
+    const noEffort =
+      args.effort && view?.effort !== args.effort
+        ? ` ${EFFORT_LABEL[args.effort]} effort isn't available for that model, so it uses the model's own.`
+        : '';
+    const name = view?.name ?? id;
+    const where =
+      id !== project
+        ? `Started a new subagent, ${name} (${id}), in ${project} (${cwd})`
+        : `Started an agent, ${name}, in ${project} (${cwd})`;
+    return `${where} on ${runsOn(view)}.${noEffort} It is working in the background, and can only reach files in that folder.`;
+  }
+
   return {
     // Not an orchestrator tool: Start again on a stopped card. The folder is
     // resolved among the current projects (the project may have been removed
@@ -122,47 +168,35 @@ export function createToolHandlers(
 
     async listProjects(): Promise<string> {
       const known = listProjects();
-      if (!known.length)
-        return 'No projects yet. The user adds project folders in the sidebar ("Add project").';
-      return `Projects (each agent can only reach its own project's folder): ${known.map((p) => `${p.name} (${p.path})`).join(', ')}.\nFor a task across several projects, start one agent per project, within the agent limit.`;
+      const folders = known.filter((p) => !p.chat);
+      const chats = known.filter((p) => p.chat);
+      const lines = [
+        folders.length
+          ? `Projects (each agent can only reach its own project's folder): ${folders.map((p) => `${p.name} (${p.path})`).join(', ')}.\nFor a task across several projects, start one agent per project, within the agent limit.`
+          : 'No projects yet. The user adds project folders in the sidebar ("Add project").',
+      ];
+      if (chats.length)
+        lines.push(
+          `Chats (not tied to a project; each has a folder the app made, and start_agent takes their names too): ${chats.map((p) => p.name).join(', ')}.`,
+        );
+      return lines.join('\n');
     },
 
-    // Returns as soon as the task is queued; the agent works in the background.
-    async startAgent(args: {
-      project: string;
+    startAgent,
+
+    // A chat (not a project): for a plugin the user allowed, or without
+    // one. The app makes its folder, or uses the plugin's chat from before.
+    async startChat(args: {
+      plugin?: string;
       task: string;
       title?: string;
-      new_agent?: boolean;
       model?: string;
       effort?: EffortLevel;
     }): Promise<string> {
-      const { project, cwd } = await resolveProject(args.project);
-      const model = resolveModel(args.model);
-      const { outcome, id } = manager.start(project, cwd, args.task, {
-        newAgent: args.new_agent,
-        title: args.title,
-        ...(model ? { model } : {}),
-        ...(args.effort ? { effort: args.effort } : {}),
-      });
-      if (outcome === 'sent') {
-        const kept =
-          model || args.effort
-            ? ` It keeps running on ${runsOn(manager.get(id))}; for another model or effort, start a new agent (new_agent: true).`
-            : '';
-        return `An agent was already running in ${project} (${id}); sent it the task as a follow-up.${kept}`;
-      }
-      const view = manager.get(id);
-      // A model with fixed effort, or without that level, runs without it.
-      const noEffort =
-        args.effort && view?.effort !== args.effort
-          ? ` ${EFFORT_LABEL[args.effort]} effort isn't available for that model, so it uses the model's own.`
-          : '';
-      const name = view?.name ?? id;
-      const where =
-        id !== project
-          ? `Started a new subagent, ${name} (${id}), in ${project} (${cwd})`
-          : `Started an agent, ${name}, in ${project} (${cwd})`;
-      return `${where} on ${runsOn(view)}.${noEffort} It is working in the background, and can only reach files in that folder.`;
+      if (!openChat) throw new Error('Chats are not available.');
+      const chat = openChat(args.plugin);
+      const started = await startAgent({ ...args, project: chat.name });
+      return `${started} This is a chat (${chat.name}), not a project.`;
     },
 
     async sendToAgent(args: {
@@ -302,6 +336,39 @@ export function buildToolServer(sdk: Sdk, handlers: ToolHandlers) {
             ),
         },
         (args) => run(() => handlers.startAgent(args)),
+      ),
+      sdk.tool(
+        'start_chat',
+        "Start an agent in a chat: not tied to a project, for a plugin the user turned on for agents (such as JobAgento), or for anything else when no plugin is named. A plugin has one chat, made the first time and used again after; without a plugin, each call makes a new chat. Like start_agent, it returns immediately and the agent can only reach its chat's own folder.",
+        {
+          plugin: z
+            .string()
+            .optional()
+            .describe(
+              'The plugin the chat is for, by name (such as "JobAgento"). Omit for a chat without a plugin.',
+            ),
+          task: z
+            .string()
+            .describe('What the agent should do, in clear instructions'),
+          title: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('Optional short 3-6 word task label for the UI card'),
+          model: z
+            .string()
+            .optional()
+            .describe(
+              "Only when the user asks for a model: its name, such as opus, sonnet or haiku. Omit to use the user's default agent model.",
+            ),
+          effort: z
+            .enum(EFFORT_LEVELS)
+            .optional()
+            .describe(
+              'Only when the user asks for a thinking effort: low, medium, high, xhigh (extra high) or max. Omit to use the default.',
+            ),
+        },
+        (args) => run(() => handlers.startChat(args)),
       ),
       sdk.tool(
         'send_to_agent',

@@ -6,26 +6,38 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AgentView, ChatTarget, ProjectInfo } from '../shared/types';
 import type { StartOptions } from './agentManager';
+import { chatFolder } from './chats';
 import { configDir } from './config';
 import { LINES, checkWorkspace } from './permissions';
 
-export type ProjectSetting = { path: string; permissionMode?: string };
+export type ProjectSetting = {
+  path: string;
+  permissionMode?: string;
+  // A chat (chats.ts): a folder the app made, its name and its plugin.
+  chat?: true;
+  name?: string;
+  plugin?: string;
+};
 
 // Names for the projects, in the order they were added. A folder that is
 // gone (deleted, or a disk that isn't attached) is still listed, as missing,
 // so the user sees it and can remove it.
 export function projectList(settings: ProjectSetting[]): ProjectInfo[] {
-  const bases = settings.map((p) => path.basename(p.path));
+  const bases = settings.map((p) =>
+    p.chat && p.name ? p.name : path.basename(p.path),
+  );
   return settings.map((p, i) => {
     const base = bases[i];
     const clash = bases.some(
       (other, j) => j !== i && other.toLowerCase() === base.toLowerCase(),
     );
-    const parent = path.basename(path.dirname(p.path));
+    const parent = p.chat ? 'chat' : path.basename(path.dirname(p.path));
     return {
       name: clash ? `${base} (${parent})` : base,
       path: p.path,
       missing: !isFolder(p.path),
+      ...(p.chat ? { chat: true as const } : {}),
+      ...(p.chat && p.plugin ? { plugin: p.plugin } : {}),
     };
   });
 }
@@ -64,6 +76,8 @@ export function projectFolder(
   project: ProjectInfo,
   home = os.homedir(),
 ): string {
+  // A chat's folder: only the one the app made for it (chats.ts).
+  if (project.chat) return chatFolder(project.path);
   const problem = checkWorkspace(project.path, home);
   if (problem)
     throw new Error(`The project ${project.name} can't be used: ${problem}`);

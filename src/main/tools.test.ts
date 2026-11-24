@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CLAUDE_FALLBACK_MODELS, supportedEffortsFor } from '../shared/models';
 import { AgentManager } from './agentManager';
+import { CHATS_FOLDER, chatFor, setChatsRootForTests } from './chats';
 import { type ProjectSetting, projectList } from './projects';
 import type { Sdk } from './sdk';
 import { fakeQuery, tick } from './testing';
@@ -378,6 +379,85 @@ describe('orchestrator tools', () => {
 
 // The MCP server the orchestrator gets: its whole tool surface. Built with
 // the real SDK, capturing the tool definitions it is given.
+describe('chats from the orchestrator', () => {
+  let home: string;
+  let manager: AgentManager;
+  let sessions: ReturnType<typeof fakeQuery>['sessions'];
+  let added: ProjectSetting[];
+  let tools: ReturnType<typeof createToolHandlers>;
+
+  beforeEach(async () => {
+    home = await realpath(await mkdtemp(path.join(tmpdir(), 'vo-chat-tools-')));
+    setChatsRootForTests(path.join(home, '.claude', CHATS_FOLDER));
+    await mkdir(path.join(home, 'dev', 'billing'), { recursive: true });
+    added = [{ path: path.join(home, 'dev', 'billing') }];
+    const fake = fakeQuery();
+    sessions = fake.sessions;
+    manager = new AgentManager(fake.queryFn);
+    // As main.ts does it: only JobAgento is on for agents.
+    const openChat = (plugin?: string) => {
+      if (plugin && plugin.toLowerCase() !== 'jobagento')
+        throw new Error(`${plugin} isn't on for agents.`);
+      const { path: dir, added: made } = chatFor(
+        added,
+        plugin
+          ? {
+              id: 'jobagento@jobagento',
+              name: 'jobagento',
+              displayName: 'JobAgento',
+            }
+          : undefined,
+      );
+      if (made) added = [...added, made];
+      return projectList(added).find((p) => p.path === dir)!;
+    };
+    tools = createToolHandlers(
+      manager,
+      () => projectList(added),
+      // Automated tests keep the orchestrator to their own projects, but
+      // chats are allowed.
+      ['billing'],
+      undefined,
+      openChat,
+    );
+  });
+
+  afterEach(async () => {
+    manager.closeAll();
+    setChatsRootForTests(undefined);
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("starts an agent in the plugin's chat folder, made once", async () => {
+    const reply = await tools.startChat({
+      plugin: 'JobAgento',
+      task: 'Find new jobs',
+    });
+    const folder = path.join(home, '.claude', CHATS_FOLDER, 'jobagento');
+    expect(reply).toContain(`in JobAgento (${folder})`);
+    expect(reply).toContain('This is a chat (JobAgento), not a project.');
+    expect(sessions[0].options.cwd).toBe(folder);
+    // The same chat next time: the running agent gets the task.
+    const again = await tools.startChat({ plugin: 'jobagento', task: 'More' });
+    expect(again).toContain('sent it the task as a follow-up');
+    expect(sessions).toHaveLength(1);
+    expect(await tools.listProjects()).toContain(
+      'Chats (not tied to a project; each has a folder the app made, and start_agent takes their names too): JobAgento.',
+    );
+  });
+
+  it("refuses a plugin that isn't on, and makes a new chat without one", async () => {
+    await expect(
+      tools.startChat({ plugin: 'Canva', task: 'x' }),
+    ).rejects.toThrow("Canva isn't on for agents.");
+    expect(sessions).toHaveLength(0);
+    await tools.startChat({ task: 'Plan my week' });
+    expect(sessions[0].options.cwd).toBe(
+      path.join(home, '.claude', CHATS_FOLDER, 'chat'),
+    );
+  });
+});
+
 describe('orchestrator tool server', () => {
   type Tool = ReturnType<typeof realSdk.tool>;
   let root: string;
@@ -424,7 +504,7 @@ describe('orchestrator tool server', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it('is the server the orchestrator allows, with exactly its four tools', () => {
+  it('is the server the orchestrator allows, with exactly its five tools', () => {
     expect(server.type).toBe('sdk');
     expect(server.name).toBe(TOOL_SERVER);
     // The orchestrator's allowedTools are built from TOOL_NAMES.
@@ -432,6 +512,7 @@ describe('orchestrator tool server', () => {
     expect(TOOL_NAMES).toEqual([
       'list_projects',
       'start_agent',
+      'start_chat',
       'send_to_agent',
       'get_status',
     ]);

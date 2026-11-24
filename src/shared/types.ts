@@ -114,7 +114,15 @@ export type VoiceState = {
 
 // A project the user added: a folder anywhere, which its agents are locked
 // inside. name is the folder's name (with its parent's when two clash).
-export type ProjectInfo = { name: string; path: string; missing?: boolean };
+export type ProjectInfo = {
+  name: string;
+  path: string;
+  missing?: boolean;
+  // A chat: not a folder the user added but one the app made for it, in
+  // ~/.claude/voice-orchestrator, for a plugin (its id) or none.
+  chat?: true;
+  plugin?: string;
+};
 
 // The code view: a project's files and what changed since the last commit.
 export type FileEntry = {
@@ -331,6 +339,9 @@ export type RendererApi = {
   // Opens the folder dialog to add a project. Resolves to why the folder was
   // refused, if it was.
   addProject(): Promise<string | undefined>;
+  // A new chat for an allowed plugin (its id), or without one (null); for
+  // a plugin that has its chat already, that one. Resolves to its name.
+  addChat(plugin: string | null): Promise<{ name: string } | { error: string }>;
   // Stops the project's agents and removes it from the list.
   removeProject(name: string): void;
   // The code view, read-only: a folder's entries, a file (now and in the

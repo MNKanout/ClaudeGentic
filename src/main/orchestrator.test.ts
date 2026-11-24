@@ -37,6 +37,7 @@ describe('Orchestrator', () => {
     expect(options.allowedTools).toEqual([
       'mcp__orchestrator__list_projects',
       'mcp__orchestrator__start_agent',
+      'mcp__orchestrator__start_chat',
       'mcp__orchestrator__send_to_agent',
       'mcp__orchestrator__get_status',
     ]);

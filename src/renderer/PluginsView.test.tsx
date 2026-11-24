@@ -174,6 +174,38 @@ describe('the Plugins view', () => {
 });
 
 describe('the sidebar', () => {
+  it('lists chats under their own heading, above the projects, with New chat', () => {
+    const html = renderToStaticMarkup(
+      <Sidebar
+        auth={{ status: 'signed-in' }}
+        projects={[
+          { name: 'billing', path: '/Users/me/dev/billing' },
+          {
+            name: 'JobAgento',
+            path: '/Users/me/.claude/voice-orchestrator/jobagento',
+            chat: true,
+            plugin: 'jobagento@jobagento',
+          },
+        ]}
+        agents={[]}
+        target={{ project: 'JobAgento' }}
+        onTarget={() => {}}
+        showSettings={false}
+        onToggleSettings={() => {}}
+      />,
+    );
+    expect(html).toMatch(
+      /<span>Chats<\/span>.*data-testid="add-chat".*data-testid="nav-chats".*data-testid="nav-project-JobAgento".*<span>Projects<\/span>.*data-testid="nav-project-billing"/s,
+    );
+    expect(html).toContain('aria-label="New chat"');
+    expect(html).toMatch(
+      /class="nav-item nav-project-row active".*?Pick the chat and\s*say what to do/s,
+    );
+    expect(html).toContain('title="Remove chat"');
+    // No menu until New chat is clicked.
+    expect(html).not.toContain('new-chat-menu');
+  });
+
   it('has a Plugins entry under Home, marked while the view is open', () => {
     const html = renderToStaticMarkup(
       <Sidebar

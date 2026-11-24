@@ -178,11 +178,20 @@ export type AppState = {
 // Code process, so too many can exhaust the Mac's memory.
 export const MAX_AGENTS_LIMIT = 12;
 
+// Light, Dark, or follow the Mac (System).
+export const THEMES = ['system', 'light', 'dark'] as const;
+export type Theme = (typeof THEMES)[number];
+// How big the whole window's UI is drawn (the zoom factor).
+export const UI_SCALES = [0.9, 1, 1.1, 1.25] as const;
+export type UiScale = (typeof UI_SCALES)[number];
+
 // The settings the Settings panel shows and changes (saved to the config
 // file).
 export type Settings = {
   // How many agents may run at once.
   maxAgents: number;
+  theme: Theme;
+  uiScale: UiScale;
   orchestratorModel?: string;
   orchestratorEffort?: EffortLevel;
   agentModel?: string;
@@ -191,6 +200,8 @@ export type Settings = {
 
 export type SettingsChange = {
   maxAgents?: number;
+  theme?: Theme;
+  uiScale?: UiScale;
   orchestratorModel?: string | null;
   orchestratorEffort?: EffortLevel | null;
   agentModel?: string | null;

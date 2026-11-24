@@ -53,9 +53,32 @@ describe('loadConfig', () => {
       orchestratorModel: 'haiku',
       defaultPermissionMode: 'manual',
       maxAgents: 4,
+      theme: 'system',
+      uiScale: 1,
       projects: [],
       kokoroVoice: 'af_heart',
       whisperModel: 'mlx-community/whisper-large-v3-turbo',
+    });
+  });
+
+  it('keeps the theme and UI size, and refuses ones the app does not offer', () => {
+    const good = write({ theme: 'dark', uiScale: 1.25 });
+    expect(loadConfig(good).config).toMatchObject({
+      theme: 'dark',
+      uiScale: 1.25,
+    });
+    for (const bad of [{ theme: 'neon' }, { uiScale: 3 }, { uiScale: 1.05 }]) {
+      const loaded = loadConfig(write(bad));
+      expect(loaded.error).toBeDefined();
+      expect(loaded.config).toMatchObject({ theme: 'system', uiScale: 1 });
+    }
+    expect(
+      SettingsUpdateSchema.safeParse({ theme: 'light', uiScale: 0.9 }).success,
+    ).toBe(true);
+    expect(SettingsUpdateSchema.safeParse({ uiScale: 2 }).success).toBe(false);
+    expect(applyModelUpdate({ theme: 'light', uiScale: 1.1 })).toEqual({
+      theme: 'light',
+      uiScale: 1.1,
     });
   });
 

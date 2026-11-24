@@ -44,18 +44,21 @@ The app opens with voice off: the microphone isn't touched and the voice process
 - **Model and thinking effort.** Pick the model and thinking effort for the orchestrator and default agents in Settings, switch the active orchestrator or targeted agent live from the bar above the chat input, or override an individual agent's model and thinking effort on its card. You can also ask at Home: "start an agent in billing on Opus with high effort". The orchestrator says what the agent runs on, for example if a model doesn't have that effort level. Supported models and effort levels come directly from the Claude SDK.
 - **Projects.** Use + next to Projects in the sidebar to add a folder, from anywhere on your Mac. Only folders you add are projects. Agents work in one project folder and are locked in: in every mode, Bypass included, their file tools can't read or change anything outside their own folder, and their shell commands run in the macOS sandbox, which can't read your home folder (or other disks) outside it or write anywhere outside it. System folders such as `/usr` stay readable so programs run, and so do `~/.gitconfig`, `~/.config/git` and the folders where tools are installed for you (`~/.local/bin`, `~/.nvm`, `~/.cargo/bin` and the like). A command that names a path outside is refused without asking: no answer can take an agent out of its folder. Agents start no tool servers (MCP) from files, whether a project's `.mcp.json`, your Claude settings or plugins: a tool server is its own program and would run outside the sandbox, and `.mcp.json` is a file an agent could write for the next agent in that folder. Other commands are asked about as usual, and even if you allow one, the sandbox still keeps it inside. One cost: tools that keep a cache in your home folder fail inside an agent for now, for example `npm install` (`~/.npm`) and `uv run` (`~/.cache/uv`). The home folder itself, a folder that holds it, `~/.voice-orchestrator`, `~/.claude` and `~/.gemini` can't be added. Removing a project (× on its row) stops its agents; the folder itself is not touched.
 - **Projects and Agents views.** The switch at the top picks what the middle shows. **Agents**: a card for every agent (or the picked project's), each with its own little robot that shows whether it's working, waiting for you, done or stopped, and its own made-up name that goes with its robot (the one with a propeller might be Whirly, the one with a leaf Sprout). No two agents share a name, an agent keeps its name when started again, and you can ask the orchestrator about an agent by name ("what is Whirly doing?"). Spoken approvals and announcements still use the project's name. **Projects**: at Home, a tile per project; with a project picked, its code, like VS Code. On the left, what changed since the last commit (M modified, A added, D deleted) and the project's files; pick a file to see it. A changed file can be shown three ways: **Full file** (the whole file, changes marked), **Changes only** (the changed parts with a few lines around them) or **Side by side** (old and new). The view only reads: nothing here can change a file. It refreshes when the project's agents finish, or with the refresh button. A folder that isn't a git project shows its files, without changes.
+- **Appearance.** In Settings, pick the theme (System follows your Mac's light or dark mode; Light; Dark: neon violet and teal) and the UI size (90%, 100%, 110% or 125%, code view included). Both are saved in the config file (`theme`, `uiScale`). Cmd + and Cmd − still zoom until the app restarts.
 - **Account.** At the top of Settings, you can see your Claude plan, or sign out.
 - **The transcript** on the right shows what you said (marked "spoken") or typed, the orchestrator's replies, and the app's own lines (approvals, confirmations, announcements). Errors are red.
 
 ## The config file
 
-`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, `projects`, the models, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
+`~/.voice-orchestrator/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, `theme`, `uiScale`, `projects`, the models, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
 
 ```json
 {
   "orchestratorModel": "haiku",
   "defaultPermissionMode": "manual",
   "maxAgents": 4,
+  "theme": "system",
+  "uiScale": 1,
   "projects": [
     { "path": "/Users/me/dev/billing", "permissionMode": "acceptEdits" },
     { "path": "/Users/me/work/website" }
@@ -71,6 +74,8 @@ The app opens with voice off: the microphone isn't touched and the voice process
 - `agentEffort`: optional default thinking effort for newly started Claude agents.
 - `defaultPermissionMode`: the global mode at startup (the last one set), `manual`, `acceptEdits` or `auto`.
 - `maxAgents`: how many agents may run at once, 1 to 12.
+- `theme`: `system` (follow the Mac), `light` or `dark`.
+- `uiScale`: how big the UI is drawn: `0.9`, `1`, `1.1` or `1.25`.
 - `projects`: the project folders you added (with + in the sidebar), each with an optional mode that wins over the global mode. This is the only place besides a card click where `bypass` is allowed. Files from before keep the projects they gave a mode to, and their `workspace` is dropped.
 - `kokoroVoice`: an English Kokoro voice, such as `af_heart`, `am_michael` or `bf_emma`.
 - `whisperModel`: the speech-to-text model. Only the pinned one is supported.

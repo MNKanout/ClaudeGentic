@@ -12,12 +12,25 @@ import {
   type Mode,
   type ModelOption,
   type Settings as SettingsState,
+  type Theme,
+  UI_SCALES,
 } from '../shared/types';
 import { MODE_NAME } from './AgentCard';
+import { Segmented } from './Segmented';
 import { XIcon } from './icons';
 
 // Bypass is never global: it is set on one card at a time.
 const GLOBAL_MODES: Mode[] = ['manual', 'acceptEdits', 'auto'];
+
+const THEME_OPTIONS: { value: Theme; label: string }[] = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+];
+const SCALE_OPTIONS = UI_SCALES.map((value) => ({
+  value,
+  label: `${Math.round(value * 100)}%`,
+}));
 
 // The Settings panel. Changes are saved to the config file at once and apply
 // to the next agent started.
@@ -165,6 +178,41 @@ export function Settings({
             <p className="setting-help">
               Uses its own Claude sign-in inside ~/.voice-orchestrator, separate
               from your global Claude login.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-group">
+        <h3 className="settings-group-title">Appearance</h3>
+        <div className="setting-row">
+          <span className="setting-name">Theme</span>
+          <div className="setting-control-stack">
+            <Segmented
+              label="Theme"
+              options={THEME_OPTIONS}
+              value={settings.theme}
+              onChange={(theme) => window.api.saveSettings({ theme })}
+              testId="theme"
+            />
+            <p className="setting-help">
+              System follows your Mac's light or dark mode.
+            </p>
+          </div>
+        </div>
+        <div className="setting-row">
+          <span className="setting-name">UI size</span>
+          <div className="setting-control-stack">
+            <Segmented
+              label="UI size"
+              options={SCALE_OPTIONS}
+              value={settings.uiScale}
+              onChange={(uiScale) => window.api.saveSettings({ uiScale })}
+              testId="ui-scale"
+            />
+            <p className="setting-help">
+              Everything in the window, code view included. Cmd + and Cmd − zoom
+              too, until the app restarts.
             </p>
           </div>
         </div>

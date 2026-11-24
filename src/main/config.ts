@@ -24,6 +24,9 @@ import {
   type EffortLevel,
   MAX_AGENTS_LIMIT,
   MODES,
+  THEMES,
+  UI_SCALES,
+  type UiScale,
 } from '../shared/types';
 
 // The voice process pins this exact model (voice/models.py), so it is the
@@ -68,6 +71,15 @@ const MaxAgents = z
   .int()
   .min(1, 'must be at least 1')
   .max(MAX_AGENTS_LIMIT, `must be at most ${MAX_AGENTS_LIMIT}`);
+
+const ThemeSetting = z.enum(THEMES, {
+  error: 'must be "system", "light" or "dark"',
+});
+const UiScaleSetting = z
+  .number()
+  .refine((n): n is UiScale => (UI_SCALES as readonly number[]).includes(n), {
+    message: `must be one of ${UI_SCALES.join(', ')}`,
+  });
 
 export const ModelName = z
   .string()
@@ -143,6 +155,10 @@ export const ConfigSchema = z.preprocess(
         })
         .default('manual'),
       maxAgents: MaxAgents.default(4),
+      // How the window looks: Light, Dark or the Mac's own (System), and
+      // how big its UI is drawn.
+      theme: ThemeSetting.default('system'),
+      uiScale: UiScaleSetting.default(1),
       // The projects the user added: folders anywhere (never the home folder
       // itself), each locked for its agents, with an optional own mode.
       projects: z
@@ -176,6 +192,8 @@ const NullableEffort = Effort.nullable().optional();
 export const SettingsUpdateSchema = z
   .object({
     maxAgents: MaxAgents.optional(),
+    theme: ThemeSetting.optional(),
+    uiScale: UiScaleSetting.optional(),
     orchestratorModel: NullableModel,
     orchestratorEffort: NullableEffort,
     agentModel: NullableModel,
@@ -208,6 +226,8 @@ export function modelConfig(config: Config): ModelSettings {
 export function applyModelUpdate(update: SettingsUpdate): Partial<Config> {
   const patch: Partial<Config> = {};
   if (update.maxAgents !== undefined) patch.maxAgents = update.maxAgents;
+  if (update.theme !== undefined) patch.theme = update.theme;
+  if (update.uiScale !== undefined) patch.uiScale = update.uiScale;
   if (update.orchestratorModel !== undefined) {
     patch.orchestratorModel =
       update.orchestratorModel || DEFAULT_CLAUDE_ORCHESTRATOR_MODEL;

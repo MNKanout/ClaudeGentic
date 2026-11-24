@@ -11,6 +11,7 @@ import {
   FolderIcon,
   HomeIcon,
   PlusIcon,
+  PuzzleIcon,
   SettingsIcon,
   WaveformIcon,
   XIcon,
@@ -33,6 +34,8 @@ export function Sidebar({
   onTarget,
   showSettings,
   onToggleSettings,
+  pluginsOpen = false,
+  onOpenPlugins,
 }: {
   auth: AuthState;
   projects: ProjectInfo[];
@@ -41,13 +44,16 @@ export function Sidebar({
   onTarget: (target: ChatTarget | undefined) => void;
   showSettings: boolean;
   onToggleSettings: () => void;
+  // The Plugins view is showing in the middle of the window.
+  pluginsOpen?: boolean;
+  onOpenPlugins?: () => void;
 }) {
   // Folded projects, by name. A project starts open.
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [addProblem, setAddProblem] = useState<string>();
   const totalActive = agents.filter(isActiveAgent).length;
   const anyApproval = agents.some((a) => a.approvals.length > 0);
-  const atHome = !target;
+  const atHome = !target && !pluginsOpen;
 
   const toggleFold = (name: string) =>
     setFolded((prev) => {
@@ -109,6 +115,21 @@ export function Sidebar({
             )}
           </span>
         </button>
+        {onOpenPlugins && (
+          <button
+            type="button"
+            className={`nav-item${pluginsOpen ? ' active' : ''}`}
+            aria-current={pluginsOpen ? 'page' : undefined}
+            onClick={onOpenPlugins}
+            title="Your Claude Code plugins and tools"
+            data-testid="nav-plugins"
+          >
+            <span className="nav-item-main">
+              <PuzzleIcon size={14} className="nav-icon" />
+              <span className="nav-label">Plugins</span>
+            </span>
+          </button>
+        )}
 
         <div className="nav-section-header">
           <span>Projects</span>

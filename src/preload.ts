@@ -21,6 +21,7 @@ const api: RendererApi = {
     return () => ipcRenderer.removeListener('dictation', listener);
   },
   saveSettings: (change) => ipcRenderer.send('save-settings', change),
+  listPlugins: () => ipcRenderer.invoke('list-plugins'),
   setOrchestratorModel: (model, effort) =>
     ipcRenderer.send('set-orchestrator-model', model ?? null, effort),
   setAgentModel: (project, model, effort) =>

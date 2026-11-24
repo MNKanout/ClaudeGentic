@@ -44,6 +44,7 @@ import {
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
+import { readPluginInventory } from './main/plugins';
 import { changedFiles, listFiles, readProjectFile } from './main/projectFiles';
 import {
   checkProjectFolder,
@@ -52,7 +53,6 @@ import {
   sendToTarget,
   userClaudeMd,
 } from './main/projects';
-import { LINES } from './main/permissions';
 import { finishSpeech } from './main/spokenAnswer';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
@@ -656,6 +656,13 @@ ipcMain.handle('add-project', async (event) => {
 // The code view, read-only. Only a project the user added, and only paths
 // inside its folder (checked in projectFiles).
 const projectRoot = (name: unknown) => codeViewRoot(projects(), name);
+
+// The Plugins view: what's installed in the user's Claude Code. Read-only;
+// nothing is started.
+ipcMain.handle('list-plugins', (event) => {
+  if (!fromApp(event)) throw new Error('Not allowed.');
+  return readPluginInventory();
+});
 
 ipcMain.handle('list-files', (event, project: unknown, dir: unknown) => {
   if (!fromApp(event)) throw new Error('Not allowed.');

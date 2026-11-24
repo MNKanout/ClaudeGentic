@@ -1,0 +1,507 @@
+import { useCallback, useEffect, useState } from 'react';
+import type {
+  BuiltInToolView,
+  PluginInventory,
+  PluginPart,
+  PluginView,
+  ToolServerView,
+} from '../shared/types';
+import { GlobeIcon, PuzzleIcon, RefreshIcon, TerminalIcon } from './icons';
+
+// The Plugins view, like VS Code's Extensions: on the left, what's installed
+// in your Claude Code (its plugins, the tool servers added outside plugins,
+// and Claude Code's built-in tools); on the right, the details of the one
+// picked. It only shows what's there: nothing here runs any of it.
+
+type Pick =
+  | { kind: 'plugin'; id: string }
+  | { kind: 'server'; key: string }
+  | { kind: 'builtin'; name: string };
+
+const serverKey = (s: ToolServerView) => `${s.scope ?? ''}\u0000${s.name}`;
+
+export default function PluginsPage() {
+  const [inventory, setInventory] = useState<PluginInventory>();
+  const [problem, setProblem] = useState<string>();
+  const load = useCallback(() => {
+    window.api
+      .listPlugins()
+      .then((inv) => {
+        setInventory(inv);
+        setProblem(undefined);
+      })
+      .catch((err: unknown) =>
+        setProblem(err instanceof Error ? err.message : String(err)),
+      );
+  }, []);
+  useEffect(load, [load]);
+  if (problem) return <p className="plugins-empty">{problem}</p>;
+  if (!inventory) return <p className="plugins-empty">Reading your plugins…</p>;
+  return <PluginsPanel inventory={inventory} onRefresh={load} />;
+}
+
+export function PluginsPanel({
+  inventory,
+  onRefresh,
+  initialPick,
+}: {
+  inventory: PluginInventory;
+  onRefresh?: () => void;
+  initialPick?: Pick;
+}) {
+  const [filter, setFilter] = useState('');
+  const [pick, setPick] = useState<Pick | undefined>(
+    initialPick ??
+      (inventory.plugins[0]
+        ? { kind: 'plugin', id: inventory.plugins[0].id }
+        : undefined),
+  );
+  const wanted = filter.trim().toLowerCase();
+  const matches = (...words: (string | undefined)[]) =>
+    !wanted || words.some((w) => w?.toLowerCase().includes(wanted));
+
+  const plugins = inventory.plugins.filter((p) =>
+    matches(p.displayName, p.name, p.description, p.author),
+  );
+  const servers = inventory.servers.filter((s) =>
+    matches(s.name, s.runs, s.scope),
+  );
+  const builtIn = inventory.builtIn.filter((t) =>
+    matches(t.name, t.description),
+  );
+
+  const picked =
+    pick?.kind === 'plugin'
+      ? inventory.plugins.find((p) => p.id === pick.id)
+      : undefined;
+  const pickedServer =
+    pick?.kind === 'server'
+      ? inventory.servers.find((s) => serverKey(s) === pick.key)
+      : undefined;
+  const pickedTool =
+    pick?.kind === 'builtin'
+      ? inventory.builtIn.find((t) => t.name === pick.name)
+      : undefined;
+
+  return (
+    <div className="plugins" data-testid="plugins-view">
+      <div className="plugins-list" aria-label="Installed">
+        <div className="plugins-search">
+          <input
+            type="search"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            placeholder="Filter plugins and tools"
+            aria-label="Filter plugins and tools"
+          />
+          {onRefresh && (
+            <button
+              type="button"
+              className="plugins-refresh"
+              onClick={onRefresh}
+              aria-label="Read again"
+              title="Read again (after installing a plugin in Claude Code)"
+            >
+              <RefreshIcon size={13} />
+            </button>
+          )}
+        </div>
+        {inventory.problem && (
+          <p className="plugins-note">{inventory.problem}</p>
+        )}
+
+        <ListSection title="Installed plugins" count={plugins.length}>
+          {plugins.map((p) => (
+            <ListRow
+              key={p.id}
+              active={pick?.kind === 'plugin' && pick.id === p.id}
+              onClick={() => setPick({ kind: 'plugin', id: p.id })}
+              icon={<PluginIcon plugin={p} />}
+              title={p.displayName}
+              version={p.version}
+              subtitle={p.description}
+              badges={pluginBadges(p)}
+              testId={`plugin-${p.name}`}
+            />
+          ))}
+        </ListSection>
+
+        <ListSection title="Tool servers" count={servers.length}>
+          {servers.map((s) => (
+            <ListRow
+              key={serverKey(s)}
+              active={pick?.kind === 'server' && pick.key === serverKey(s)}
+              onClick={() => setPick({ kind: 'server', key: serverKey(s) })}
+              icon={<ServerIcon server={s} />}
+              title={s.name}
+              subtitle={s.scope}
+              badges={serverBadges(s)}
+              testId={`server-${s.name}`}
+            />
+          ))}
+        </ListSection>
+
+        <ListSection title="Built in" count={builtIn.length}>
+          {builtIn.map((t) => (
+            <ListRow
+              key={t.name}
+              active={pick?.kind === 'builtin' && pick.name === t.name}
+              onClick={() => setPick({ kind: 'builtin', name: t.name })}
+              icon={<span className="plugin-tile plugin-tile--builtin">C</span>}
+              title={t.name}
+              subtitle={t.description}
+              badges={[]}
+              testId={`builtin-${t.name}`}
+            />
+          ))}
+        </ListSection>
+      </div>
+
+      <div className="plugins-details" data-testid="plugin-details">
+        {picked ? (
+          <PluginDetails plugin={picked} />
+        ) : pickedServer ? (
+          <ServerDetails server={pickedServer} />
+        ) : pickedTool ? (
+          <BuiltInDetails tool={pickedTool} />
+        ) : (
+          <p className="plugins-empty">
+            Pick a plugin or tool on the left to see what it adds.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type Badge = { text: string; tone: 'on' | 'off' | 'browser' | 'key' };
+
+function pluginBadges(p: PluginView): Badge[] {
+  return [
+    p.enabledInClaudeCode
+      ? { text: 'On in Claude Code', tone: 'on' }
+      : { text: 'Off in Claude Code', tone: 'off' },
+    ...(p.servers.some((s) => s.browser)
+      ? [{ text: 'Browser', tone: 'browser' } as const]
+      : []),
+  ];
+}
+
+function serverBadges(s: ToolServerView): Badge[] {
+  return [
+    { text: s.kind === 'online' ? 'Online' : 'Local program', tone: 'off' },
+    ...(s.browser ? [{ text: 'Browser', tone: 'browser' } as const] : []),
+  ];
+}
+
+function ListSection({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count: number;
+  children: React.ReactNode;
+}) {
+  if (count === 0) return null;
+  return (
+    <section className="plugins-section">
+      <h3 className="plugins-section-title">
+        {title} <span className="plugins-count">{count}</span>
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+function ListRow({
+  active,
+  onClick,
+  icon,
+  title,
+  version,
+  subtitle,
+  badges,
+  testId,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  title: string;
+  version?: string;
+  subtitle?: string;
+  badges: Badge[];
+  testId: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={`plugin-row${active ? ' active' : ''}`}
+      aria-current={active ? 'true' : undefined}
+      onClick={onClick}
+      data-testid={testId}
+    >
+      {icon}
+      <span className="plugin-row-text">
+        <span className="plugin-row-title">
+          {title}
+          {version && <span className="plugin-version">{version}</span>}
+        </span>
+        {subtitle && <span className="plugin-row-subtitle">{subtitle}</span>}
+        {badges.length > 0 && (
+          <span className="plugin-badges">
+            {badges.map((b) => (
+              <span
+                key={b.text}
+                className={`plugin-badge plugin-badge--${b.tone}`}
+              >
+                {b.text}
+              </span>
+            ))}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}
+
+function PluginIcon({
+  plugin,
+  large,
+}: {
+  plugin: PluginView;
+  large?: boolean;
+}) {
+  return plugin.icon ? (
+    <img
+      className={`plugin-tile${large ? ' plugin-tile--large' : ''}`}
+      src={plugin.icon}
+      alt=""
+    />
+  ) : (
+    <span
+      className={`plugin-tile${large ? ' plugin-tile--large' : ''}`}
+      aria-hidden="true"
+    >
+      {plugin.displayName.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+function ServerIcon({ server }: { server: ToolServerView }) {
+  return (
+    <span className="plugin-tile plugin-tile--server" aria-hidden="true">
+      {server.kind === 'online' ? (
+        <GlobeIcon size={15} />
+      ) : (
+        <TerminalIcon size={15} />
+      )}
+    </span>
+  );
+}
+
+// Not running here yet: turning plugins on for agents comes next.
+function NotRunningNote() {
+  return (
+    <p className="plugins-note" data-testid="not-running-note">
+      Agents in this app don't use it yet. Turning plugins on for agents, with a
+      check that they connect, comes next.
+    </p>
+  );
+}
+
+function PluginDetails({ plugin: p }: { plugin: PluginView }) {
+  return (
+    <article className="plugin-details">
+      <header className="plugin-details-head">
+        <PluginIcon plugin={p} large />
+        <div>
+          <h2 className="plugin-details-title">
+            {p.displayName}
+            {p.version && <span className="plugin-version">{p.version}</span>}
+          </h2>
+          <p className="plugin-details-meta">
+            {[p.author, p.marketplace && `from ${p.marketplace}`]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+          <span className="plugin-badges">
+            {pluginBadges(p).map((b) => (
+              <span
+                key={b.text}
+                className={`plugin-badge plugin-badge--${b.tone}`}
+              >
+                {b.text}
+              </span>
+            ))}
+          </span>
+        </div>
+      </header>
+      {p.description && <p className="plugin-details-desc">{p.description}</p>}
+      <NotRunningNote />
+      {p.problem && <p className="plugins-note">{p.problem}</p>}
+
+      {p.servers.length > 0 && (
+        <DetailSection title="Tool servers" count={p.servers.length}>
+          {p.servers.map((s) => (
+            <ServerLine key={s.name} server={s} />
+          ))}
+        </DetailSection>
+      )}
+      <PartsSection title="Skills" parts={p.skills} />
+      <PartsSection title="Commands" parts={p.commands} prefix="/" />
+      <PartsSection title="Agents" parts={p.agents} />
+      {p.hooks.length > 0 && (
+        <DetailSection title="Hooks" count={p.hooks.length}>
+          <p className="plugin-hint">
+            Run commands on these events, outside the folder lock:
+          </p>
+          <span className="plugin-badges">
+            {p.hooks.map((event) => (
+              <span key={event} className="plugin-badge plugin-badge--off">
+                {event}
+              </span>
+            ))}
+          </span>
+        </DetailSection>
+      )}
+      <p className="plugin-folder">
+        Installed in <code>{p.folder}</code>
+        {p.homepage && (
+          <>
+            {' · '}
+            <code>{p.homepage}</code>
+          </>
+        )}
+      </p>
+    </article>
+  );
+}
+
+function ServerLine({ server: s }: { server: ToolServerView }) {
+  return (
+    <div className="plugin-server" data-testid={`server-line-${s.name}`}>
+      <ServerIcon server={s} />
+      <div className="plugin-server-text">
+        <span className="plugin-row-title">{s.name}</span>
+        <code className="plugin-server-runs">{s.runs}</code>
+        <span className="plugin-badges">
+          {serverBadges(s).map((b) => (
+            <span
+              key={b.text}
+              className={`plugin-badge plugin-badge--${b.tone}`}
+            >
+              {b.text}
+            </span>
+          ))}
+          {s.usesKey && (
+            <span className="plugin-badge plugin-badge--key">Uses a key</span>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function ServerDetails({ server: s }: { server: ToolServerView }) {
+  return (
+    <article className="plugin-details">
+      <header className="plugin-details-head">
+        <span className="plugin-tile plugin-tile--large plugin-tile--server">
+          {s.kind === 'online' ? (
+            <GlobeIcon size={22} />
+          ) : (
+            <TerminalIcon size={22} />
+          )}
+        </span>
+        <div>
+          <h2 className="plugin-details-title">{s.name}</h2>
+          <p className="plugin-details-meta">
+            Tool server added in Claude Code
+            {s.scope ? ` · ${s.scope}` : ''}
+          </p>
+        </div>
+      </header>
+      <p className="plugin-details-desc">
+        {s.kind === 'online'
+          ? 'An online service agents can call for tools.'
+          : 'A program on this Mac that Claude Code starts to give agents more tools. It runs outside the folder lock.'}
+      </p>
+      <NotRunningNote />
+      <DetailSection title="Connection" count={1}>
+        <ServerLine server={s} />
+      </DetailSection>
+    </article>
+  );
+}
+
+function BuiltInDetails({ tool: t }: { tool: BuiltInToolView }) {
+  return (
+    <article className="plugin-details">
+      <header className="plugin-details-head">
+        <span className="plugin-tile plugin-tile--large plugin-tile--builtin">
+          <PuzzleIcon size={22} />
+        </span>
+        <div>
+          <h2 className="plugin-details-title">{t.name}</h2>
+          <p className="plugin-details-meta">Built in to Claude Code</p>
+          <span className="plugin-badges">
+            <span className="plugin-badge plugin-badge--on">
+              Every agent has it
+            </span>
+          </span>
+        </div>
+      </header>
+      <p className="plugin-details-desc">{t.description}</p>
+      <DetailSection title="What it can reach here" count={1}>
+        <p className="plugin-hint">{t.reach}</p>
+      </DetailSection>
+    </article>
+  );
+}
+
+function DetailSection({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="plugin-details-section">
+      <h3 className="plugins-section-title">
+        {title} <span className="plugins-count">{count}</span>
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+function PartsSection({
+  title,
+  parts,
+  prefix = '',
+}: {
+  title: string;
+  parts: PluginPart[];
+  prefix?: string;
+}) {
+  if (parts.length === 0) return null;
+  return (
+    <DetailSection title={title} count={parts.length}>
+      <ul className="plugin-parts">
+        {parts.map((part) => (
+          <li key={part.name}>
+            <code>
+              {prefix}
+              {part.name}
+            </code>
+            {part.description && <span>{part.description}</span>}
+          </li>
+        ))}
+      </ul>
+    </DetailSection>
+  );
+}

@@ -20,7 +20,7 @@ export function RecordingWave({ level }: { level: () => number }) {
   const bars = useRef<(HTMLSpanElement | null)[]>([]);
 
   useEffect(() => {
-    const history: number[] = new Array(WAVE_BARS).fill(0);
+    const history: number[] = Array.from({ length: WAVE_BARS }, () => 0);
     let frame = 0;
     let last = 0;
     let peak = 0;

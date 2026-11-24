@@ -9,6 +9,7 @@ import {
 import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { Login } from './Login';
+import PluginsPage from './PluginsView';
 import { ProjectTiles } from './ProjectsView';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
@@ -70,6 +71,8 @@ export function App() {
     status: 'off',
   });
   const [showSettings, setShowSettings] = useState(false);
+  // The Plugins view (picked in the sidebar) in the middle of the window.
+  const [pluginsOpen, setPluginsOpen] = useState(false);
   // Projects (your projects and their code) or Agents (every agent and what
   // it's doing). Remembered in this window only; it's a view preference.
   const [view, setView] = useState<View>(() => {
@@ -200,36 +203,56 @@ export function App() {
         projects={state.projects}
         agents={state.agents}
         target={state.target}
-        onTarget={(next) => window.api.setTarget(next)}
+        onTarget={(next) => {
+          setPluginsOpen(false);
+          window.api.setTarget(next);
+        }}
         showSettings={showSettings}
         onToggleSettings={() => setShowSettings((v) => !v)}
+        pluginsOpen={pluginsOpen}
+        onOpenPlugins={() => {
+          setPluginsOpen(true);
+          setShowSettings(false);
+        }}
       />
 
       <main className="workspace">
         <header className="workspace-header">
           <div className="workspace-heading">
-            <h1 className="workspace-title">{targetProject ?? 'Home'}</h1>
-            <p className="workspace-subtitle">{summaryText}</p>
+            <h1 className="workspace-title">
+              {pluginsOpen ? 'Plugins' : (targetProject ?? 'Home')}
+            </h1>
+            <p className="workspace-subtitle">
+              {pluginsOpen
+                ? 'What’s installed in your Claude Code'
+                : summaryText}
+            </p>
           </div>
-          <div className="view-switch" role="tablist" aria-label="View">
-            {(['projects', 'agents'] as const).map((v) => (
-              <button
-                key={v}
-                type="button"
-                role="tab"
-                aria-selected={view === v}
-                className={`view-switch-btn${view === v ? ' active' : ''}`}
-                onClick={() => pickView(v)}
-                data-testid={`view-${v}`}
-              >
-                {v === 'projects' ? 'Projects' : 'Agents'}
-              </button>
-            ))}
-          </div>
+          {!pluginsOpen && (
+            <div className="view-switch" role="tablist" aria-label="View">
+              {(['projects', 'agents'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="tab"
+                  aria-selected={view === v}
+                  className={`view-switch-btn${view === v ? ' active' : ''}`}
+                  onClick={() => pickView(v)}
+                  data-testid={`view-${v}`}
+                >
+                  {v === 'projects' ? 'Projects' : 'Agents'}
+                </button>
+              ))}
+            </div>
+          )}
         </header>
 
         <div
-          className={`workspace-body${showCode ? ' workspace-body--code' : ''}`}
+          className={`workspace-body${
+            (pluginsOpen || showCode) && !showSettings
+              ? ' workspace-body--code'
+              : ''
+          }`}
         >
           {showSettings && (
             <Settings
@@ -260,7 +283,11 @@ export function App() {
             mic.status === 'error' &&
             mic.detail && <p className="banner banner-error">{mic.detail}</p>}
 
-          {codeProject && showSettings ? null : showCode && targetProject ? (
+          {pluginsOpen ? (
+            showSettings ? null : (
+              <PluginsPage />
+            )
+          ) : codeProject && showSettings ? null : showCode && targetProject ? (
             <Suspense fallback={<p className="code-empty">Loading…</p>}>
               <CodeView
                 project={targetProject}

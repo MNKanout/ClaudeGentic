@@ -208,6 +208,67 @@ export type SettingsChange = {
   agentEffort?: EffortLevel | null;
 };
 
+// --- The Plugins view (what's installed in the user's Claude Code) ---------
+
+// A tool server (MCP): a local program the CLI starts, or an online service.
+// Never its keys, tokens, environment or headers: only whether it uses one.
+export type ToolServerView = {
+  name: string;
+  kind: 'local' | 'online';
+  // Local: the program it runs ("python3 scripts/playwright_mcp.py").
+  // Online: its address, without any query string.
+  runs: string;
+  usesKey?: boolean;
+  // It looks like it opens and controls a web browser (Playwright and such).
+  browser?: boolean;
+  // Standalone servers: "All folders", or the one folder it's set up for.
+  scope?: string;
+};
+
+export type PluginPart = { name: string; description?: string };
+
+export type PluginView = {
+  // As Claude Code knows it: "jobagento@jobagento".
+  id: string;
+  name: string;
+  displayName: string;
+  version?: string;
+  description?: string;
+  author?: string;
+  homepage?: string;
+  marketplace: string;
+  // Whether it's turned on in the user's Claude Code (not in this app).
+  enabledInClaudeCode: boolean;
+  // A data: URL of its own icon, if it ships one.
+  icon?: string;
+  // Where it's installed, with ~ for the home folder.
+  folder: string;
+  skills: PluginPart[];
+  commands: PluginPart[];
+  agents: PluginPart[];
+  // The events its hooks run on ("PreToolUse").
+  hooks: string[];
+  servers: ToolServerView[];
+  // Part of it couldn't be read.
+  problem?: string;
+};
+
+export type BuiltInToolView = {
+  name: string;
+  description: string;
+  // What it can reach from an agent in this app.
+  reach: string;
+};
+
+export type PluginInventory = {
+  plugins: PluginView[];
+  // Tool servers added to Claude Code outside any plugin.
+  servers: ToolServerView[];
+  builtIn: BuiltInToolView[];
+  // Claude Code's plugin list couldn't be read.
+  problem?: string;
+};
+
 // Where the renderer reaches the voice process, and the secret it must send.
 export type VoiceConnectInfo = { url: string; secret: string };
 
@@ -228,6 +289,8 @@ export type RendererApi = {
   // The Settings panel saves maxAgents and the model/effort
   // defaults. Projects are added with addProject.
   saveSettings(change: SettingsChange): void;
+  // What's installed in the user's Claude Code (read-only).
+  listPlugins(): Promise<PluginInventory>;
   // Live-switch the orchestrator's model and/or effort from the chat bar.
   setOrchestratorModel(
     model: string | undefined,

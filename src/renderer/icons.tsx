@@ -236,3 +236,20 @@ export function MinusIcon(props: IconProps & { size?: number }) {
     </Icon>
   );
 }
+
+export function PuzzleIcon(props: IconProps & { size?: number }) {
+  return (
+    <Icon {...props}>
+      <path d="M19.44 11.11a2.5 2.5 0 1 0-3.55-3.55L15 8.44V5a1 1 0 0 0-1-1h-3.44l.89-.89a2.5 2.5 0 1 0-3.55 3.55l.89.89H5a1 1 0 0 0-1 1v3.44l.89-.89a2.5 2.5 0 1 1 3.55 3.55l-.89.89V19a1 1 0 0 0 1 1h3.44l-.89-.89a2.5 2.5 0 1 1 3.55-3.55l.89.89H19a1 1 0 0 0 1-1v-3.44l-.89.89a2.5 2.5 0 1 1-3.55-3.55z" />
+    </Icon>
+  );
+}
+
+export function GlobeIcon(props: IconProps & { size?: number }) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+    </Icon>
+  );
+}

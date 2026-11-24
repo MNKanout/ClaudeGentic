@@ -52,7 +52,6 @@ import {
   sendToTarget,
   userClaudeMd,
 } from './main/projects';
-import { LINES } from './main/permissions';
 import { finishSpeech, summaryLine } from './main/spokenAnswer';
 import { SpokenDetails } from './main/spokenDetails';
 import { Summarizer } from './main/summarizer';

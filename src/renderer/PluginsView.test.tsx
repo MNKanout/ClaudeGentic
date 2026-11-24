@@ -100,24 +100,47 @@ describe('the Plugins view', () => {
 
   it('shows whether agents may use a plugin, with its switch', () => {
     const [jobagento, ...rest] = INVENTORY.plugins;
-    const render = (access?: 'allowed' | 'changed') =>
+    const render = (
+      access?: 'allowed' | 'changed',
+      signIn?: 'signed-in' | 'signed-out',
+    ) =>
       renderToStaticMarkup(
         <PluginsPanel
           inventory={{
             ...INVENTORY,
-            plugins: [{ ...jobagento, ...(access ? { access } : {}) }, ...rest],
+            plugins: [
+              {
+                ...jobagento,
+                ...(access ? { access } : {}),
+                servers: jobagento.servers.map((s) =>
+                  s.kind === 'online' && signIn ? { ...s, signIn } : s,
+                ),
+              },
+              ...rest,
+            ],
           }}
           onAllow={() => {}}
         />,
       );
-    const on = render('allowed');
+    const on = render('allowed', 'signed-out');
     expect(on).toMatch(/role="switch" aria-checked="true"/);
     expect(on).toContain('switch switch--on');
     expect(on).toContain('On for agents you start from now on');
     expect(on).toContain('plugin-badge--on">On for agents');
-    // Its online service may need a sign-in the app can't do yet.
+    // Its online server isn't signed in: a hint, and a Sign in button on
+    // that server's line (the local one has none).
     expect(on).toContain('data-testid="plugin-signin-note"');
-    expect(on).toContain('jobagento is an online service');
+    expect(on).toMatch(/Sign in to.*jobagento.*below, so agents can use.*it/s);
+    expect(on).toMatch(
+      /data-testid="server-line-jobagento".*data-testid="server-sign-in"[^>]*>Sign in</s,
+    );
+    expect(on).not.toMatch(
+      /data-testid="server-line-playwright".*server-account/s,
+    );
+    const signedIn = render('allowed', 'signed-in');
+    expect(signedIn).not.toContain('plugin-signin-note');
+    expect(signedIn).toContain('data-testid="server-sign-out"');
+    expect(signedIn).toContain('>Signed in<');
     const changed = render('changed');
     expect(changed).toMatch(/role="switch" aria-checked="false"/);
     expect(changed).toContain('It changed since you allowed it');

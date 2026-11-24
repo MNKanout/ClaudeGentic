@@ -960,6 +960,7 @@ describe('AgentManager, review: the protected folder', () => {
         },
       },
       readDirs: [plugin, data],
+      remote: [],
     };
     const { queryFn, sessions } = fakeQuery();
     new AgentManager(queryFn, {
@@ -975,6 +976,8 @@ describe('AgentManager, review: the protected folder', () => {
     expect(options.plugins).toEqual(run.plugins);
     expect(options.mcpServers).toEqual(run.mcpServers);
     expect(options.strictMcpConfig).toBe(true);
+    // Their settings (keys included) go over stdin, not the command line.
+    expect(options.mcpServersDelivery).toBe('initialize');
     expect(options.sandbox?.filesystem?.allowRead).toEqual(
       expect.arrayContaining([plugin, data]),
     );

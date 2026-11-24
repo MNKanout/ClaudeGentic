@@ -631,7 +631,12 @@ export class AgentManager extends EventEmitter {
           strictMcpConfig: true,
           ...(run.plugins.length ? { plugins: run.plugins } : {}),
           ...(Object.keys(run.mcpServers).length
-            ? { mcpServers: run.mcpServers }
+            ? {
+                mcpServers: run.mcpServers,
+                // Their settings (keys included) over stdin, never on the
+                // command line.
+                mcpServersDelivery: 'initialize' as const,
+              }
             : {}),
           // A guard that fails blocks the call instead of letting it through.
           hooks: {

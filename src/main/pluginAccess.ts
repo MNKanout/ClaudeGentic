@@ -13,7 +13,8 @@
 // - its tool servers, passed by the app under the names Claude Code gives
 //   them (plugin_<plugin>_<server>), so its agents find their tools. The
 //   app passes them itself (skipMcpDiscovery) and keeps strictMcpConfig on:
-//   nothing else starts one;
+//   nothing else starts one. Online ones go through the app, which adds
+//   its sign-in (pluginProxy.ts, pluginSignIn.ts);
 // - read-only access to its own folder and its data folder (where its setup
 //   keeps things such as a Python environment). Nothing else: the agent's
 //   folder lock holds as before, and nothing is writable outside it.
@@ -29,6 +30,7 @@ import type {
   SdkPluginConfig,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { PluginAccess } from '../shared/types';
+import type { RemoteServer } from './pluginProxy';
 import { type Json, rawHooks, rawServers, readJson } from './plugins';
 
 // Plugin id ("jobagento@jobagento") → the fingerprint the user allowed.
@@ -37,16 +39,21 @@ export type PluginGrants = Record<string, string>;
 // What an agent session loads for the allowed plugins.
 export type PluginRun = {
   plugins: SdkPluginConfig[];
+  // Its local servers (programs); main.ts adds the online ones, reached
+  // through the app.
   mcpServers: Record<string, McpServerConfig>;
   // Read-only folders outside the agent's own: each plugin's folder and its
   // data folder.
   readDirs: string[];
+  // Its online servers.
+  remote: RemoteServer[];
 };
 
 export const NO_PLUGINS: PluginRun = {
   plugins: [],
   mcpServers: {},
   readDirs: [],
+  remote: [],
 };
 
 export type InstalledPlugin = {
@@ -221,7 +228,12 @@ export function pluginRun(
   home = os.homedir(),
 ): PluginRun {
   if (Object.keys(grants).length === 0) return NO_PLUGINS;
-  const run: PluginRun = { plugins: [], mcpServers: {}, readDirs: [] };
+  const run: PluginRun = {
+    plugins: [],
+    mcpServers: {},
+    readDirs: [],
+    remote: [],
+  };
   for (const plugin of installedPlugins(home)) {
     if (grants[plugin.id] !== pluginFingerprint(plugin)) continue;
     const data = pluginDataDir(plugin.name, claudeConfigDir);
@@ -232,11 +244,40 @@ export function pluginRun(
     });
     for (const [server, entry] of Object.entries(plugin.servers)) {
       const config = serverConfig(entry, plugin.root, data);
-      if (config) run.mcpServers[`plugin_${plugin.name}_${server}`] = config;
+      const key = `plugin_${plugin.name}_${server}`;
+      if (config?.type === 'http' || config?.type === 'sse')
+        run.remote.push({
+          key,
+          signInKey: signInKey(plugin.id, server),
+          label: `${plugin.displayName} (${server})`,
+          type: config.type,
+          url: config.url,
+          headers: config.headers ?? {},
+        });
+      else if (config) run.mcpServers[key] = config;
     }
     run.readDirs.push(plugin.root, data);
   }
   return run;
+}
+
+// The key a server's sign-in is kept under.
+export const signInKey = (pluginId: string, server: string) =>
+  `${pluginId} ${server}`;
+
+// The online servers of the allowed plugins, by sign-in key, for the view
+// and the sign-in buttons.
+export function remoteServers(
+  grants: PluginGrants,
+  claudeConfigDir?: string,
+  home = os.homedir(),
+): Map<string, RemoteServer> {
+  return new Map(
+    pluginRun(grants, claudeConfigDir, home).remote.map((r) => [
+      r.signInKey,
+      r,
+    ]),
+  );
 }
 
 // How each installed plugin stands with the user's grants, for the view:

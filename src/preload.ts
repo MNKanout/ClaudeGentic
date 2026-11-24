@@ -24,6 +24,12 @@ const api: RendererApi = {
   listPlugins: () => ipcRenderer.invoke('list-plugins'),
   allowPlugin: (id: string, allowed: boolean) =>
     ipcRenderer.invoke('allow-plugin', id, allowed),
+  signInPluginServer: (id: string, server: string) =>
+    ipcRenderer.invoke('sign-in-plugin-server', id, server),
+  signOutPluginServer: (id: string, server: string) =>
+    ipcRenderer.invoke('sign-out-plugin-server', id, server),
+  checkPluginServer: (id: string, server: string) =>
+    ipcRenderer.invoke('check-plugin-server', id, server),
   setOrchestratorModel: (model, effort) =>
     ipcRenderer.send('set-orchestrator-model', model ?? null, effort),
   setAgentModel: (project, model, effort) =>

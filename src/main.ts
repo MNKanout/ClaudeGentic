@@ -5,7 +5,9 @@ import {
   type IpcMainEvent,
   ipcMain,
   nativeTheme,
+  safeStorage,
   session,
+  shell,
   systemPreferences,
 } from 'electron';
 import { realpathSync } from 'node:fs';
@@ -50,7 +52,15 @@ import {
   pluginAccess,
   pluginFingerprint,
   pluginRun,
+  remoteServers,
+  signInKey,
 } from './main/pluginAccess';
+import {
+  checkRemote,
+  proxyServer,
+  type RemoteServer,
+} from './main/pluginProxy';
+import { SignInStore, StoredLogin, signIn } from './main/pluginSignIn';
 import { readPluginInventory } from './main/plugins';
 import { changedFiles, listFiles, readProjectFile } from './main/projectFiles';
 import {
@@ -109,6 +119,16 @@ const CLAUDE_DIR = claudeDataDir(APP_DIR);
 // have no login in their own folder, so they use the user's normal Claude
 // login instead (as before the app had its own).
 const RUN_CLAUDE_DIR = TEST_MODE ? undefined : CLAUDE_DIR;
+// Sign-ins to plugins' online servers, encrypted with the Mac's keychain,
+// in the app's own folder (agents can't read it).
+const signIns = new SignInStore(path.join(APP_DIR, 'sign-ins.json'), {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (text) => safeStorage.encryptString(text),
+  decrypt: (data) => safeStorage.decryptString(data),
+});
+// An agent's (or a check's) use of a saved sign-in: never a new one.
+const savedLogin = (remote: RemoteServer) =>
+  new StoredLogin(signIns, remote.signInKey, remote.url, remote.label);
 const loaded = loadConfig(CONFIG_FILE);
 let config: Config = loaded.config;
 let configError = loaded.error;
@@ -299,7 +319,13 @@ async function startCore(): Promise<void> {
     agentEffort,
     supportedEfforts,
     // Only plugins the user allowed by a click, checked at every start.
-    plugins: () => pluginRun(config.allowedPlugins, RUN_CLAUDE_DIR),
+    // Their online servers are reached through the app, with its sign-in.
+    plugins: () => {
+      const run = pluginRun(config.allowedPlugins, RUN_CLAUDE_DIR);
+      for (const remote of run.remote)
+        run.mcpServers[remote.key] = proxyServer(remote, savedLogin(remote));
+      return run;
+    },
   });
   const handlers = (toolHandlers = createToolHandlers(
     manager,
@@ -694,12 +720,76 @@ ipcMain.handle('list-plugins', (event) => {
   if (!fromApp(event)) throw new Error('Not allowed.');
   const inventory = readPluginInventory();
   const access = pluginAccess(config.allowedPlugins);
+  const remotes = remoteServers(config.allowedPlugins, RUN_CLAUDE_DIR);
   return {
     ...inventory,
     plugins: inventory.plugins.map((p) =>
-      access[p.id] ? { ...p, access: access[p.id] } : p,
+      access[p.id]
+        ? {
+            ...p,
+            access: access[p.id],
+            servers: p.servers.map((s) => {
+              const remote = remotes.get(signInKey(p.id, s.name));
+              if (!remote) return s;
+              const signedIn = signIns.signedIn(remote.signInKey, remote.url);
+              return { ...s, signIn: signedIn ? 'signed-in' : 'signed-out' };
+            }),
+          }
+        : p,
     ),
   };
+});
+
+// An online server of an allowed plugin, as the window names it.
+const remoteFor = (id: unknown, server: unknown) =>
+  typeof id === 'string' && typeof server === 'string'
+    ? remoteServers(config.allowedPlugins, RUN_CLAUDE_DIR).get(
+        signInKey(id, server),
+      )
+    : undefined;
+
+// Sign in to a plugin's online server: only by a click on its Sign in
+// button, only for a plugin the user allowed. Opens its sign-in page in the
+// user's browser; one sign-in at a time.
+let cancelSignIn: (() => void) | undefined;
+ipcMain.handle('sign-in-plugin-server', async (event, id, server) => {
+  if (!fromApp(event)) return { error: 'Not allowed.' };
+  const remote = remoteFor(id, server);
+  if (!remote) return { error: 'Let agents use the plugin first.' };
+  cancelSignIn?.();
+  try {
+    await signIn(
+      signIns,
+      remote.signInKey,
+      remote.url,
+      remote.label,
+      (url) => shell.openExternal(url.href),
+      { onStart: (cancel) => (cancelSignIn = cancel) },
+    );
+    return { ok: true };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    cancelSignIn = undefined;
+  }
+});
+
+ipcMain.handle('sign-out-plugin-server', (event, id, server) => {
+  if (!fromApp(event)) return false;
+  const remote = remoteFor(id, server);
+  if (!remote) return false;
+  signIns.forget(remote.signInKey);
+  return true;
+});
+
+// Whether the server answers with the saved sign-in (the Plugins view's
+// live status). Never starts a sign-in.
+ipcMain.handle('check-plugin-server', (event, id, server) => {
+  if (!fromApp(event)) return { status: 'failed', reason: 'Not allowed.' };
+  const remote = remoteFor(id, server);
+  if (!remote)
+    return { status: 'failed', reason: 'Let agents use the plugin first.' };
+  return checkRemote(remote, savedLogin(remote));
 });
 
 // A plugin's switch in the Plugins view. Allowing it takes the user's own

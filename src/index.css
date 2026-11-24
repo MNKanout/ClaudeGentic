@@ -3115,6 +3115,54 @@ button.danger:hover:not(:disabled) {
   background: #fff;
 }
 
+/* An online server's sign-in, under its line in a plugin's details. */
+.server-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.server-account-button {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.server-account-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.server-account-button--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 0 10px var(--accent-ring);
+}
+
+.server-account-button--primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: #fff;
+}
+
+.server-account-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.server-account-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--warn);
+}
+
 .plugin-details-section {
   margin-top: 18px;
   padding-top: 12px;

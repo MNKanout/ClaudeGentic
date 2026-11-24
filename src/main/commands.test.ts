@@ -881,6 +881,23 @@ describe('Commands, round 3: prompts cut off or never played', () => {
     expect(waiting(manager.get('billing'))).toBe(1);
   });
 
+  it('a turn the voice process dropped (echo or filler) still uses up the very next turn', () => {
+    // The dropped turn was reported starting but sent no words. The user's
+    // next turn is then not the one right after the prompt: a bare yes in
+    // it answers nothing, as after any turn that came between.
+    const { commands, manager, speech, ask, later } = setup();
+    void ask('billing', 'npm install'); // epoch 10, played in full
+    later(4_000);
+    commands.userSpeaking(11, false); // "Thank you." from noise: dropped
+    speech.epoch = 11;
+    later(2_000);
+    commands.userSpeaking(12, false);
+    speech.epoch = 12;
+    expect(commands.handle('yes', { epoch: 12, overlap: false })).toBe(true);
+    expect(waiting(manager.get('billing'))).toBe(1);
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+  });
+
   it('a prompt that had time to play still counts', async () => {
     const { commands, ask, later } = setup();
     const decision = ask('billing', 'npm install');

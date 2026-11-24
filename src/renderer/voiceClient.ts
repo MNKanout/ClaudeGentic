@@ -41,6 +41,8 @@ export class VoiceClient {
   // still closing the previous client knows it has been superseded.
   private generation = 0;
   private muted = false;
+  // The microphone's live volume, for the recording waveform.
+  private meter = new LevelMeter();
 
   constructor(
     private events: VoiceClientEvents,
@@ -131,7 +133,10 @@ export class VoiceClient {
     }
     if (this.client !== client) return; // replaced while connecting
     const mic = media.tracks().local.audio;
-    if (mic) this.trace?.watchMic(mic);
+    if (mic) {
+      this.trace?.watchMic(mic);
+      this.meter.watch(mic);
+    }
     this.events.onStatus('listening');
     this.watchConnection(client, transport);
   }
@@ -168,6 +173,12 @@ export class VoiceClient {
     return this.muted;
   }
 
+  // How loud the microphone is right now (RMS, 0 to 1); 0 when muted or
+  // not connected.
+  micLevel(): number {
+    return this.muted ? 0 : this.meter.level();
+  }
+
   // Stop for good (until the next connect()).
   async disconnect(): Promise<void> {
     this.generation++;
@@ -191,7 +202,45 @@ export class VoiceClient {
     const client = this.client;
     this.client = undefined;
     this.player.srcObject = null;
+    this.meter.stop();
     if (client) await client.disconnect().catch(() => {});
+  }
+}
+
+// Measures one track's volume on demand. The audio is only analysed in the
+// window, never recorded or sent anywhere.
+class LevelMeter {
+  private context?: AudioContext;
+  private source?: MediaStreamAudioSourceNode;
+  private node?: AnalyserNode;
+
+  // Only for the waveform: if the audio can't be analysed, the voice
+  // connection carries on without it (the wave stays flat).
+  watch(track: MediaStreamTrack): void {
+    this.stop();
+    try {
+      this.context ??= new AudioContext();
+      void this.context.resume();
+      const node = this.context.createAnalyser();
+      node.fftSize = 512;
+      this.source = this.context.createMediaStreamSource(
+        new MediaStream([track]),
+      );
+      this.source.connect(node);
+      this.node = node;
+    } catch {
+      this.stop();
+    }
+  }
+
+  level(): number {
+    return rms(this.node);
+  }
+
+  stop(): void {
+    this.source?.disconnect();
+    this.source = undefined;
+    this.node = undefined;
   }
 }
 

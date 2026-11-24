@@ -180,6 +180,15 @@ describe('VoiceClient', () => {
     await done;
   });
 
+  it('connects even where the mic level cannot be measured (the wave stays flat)', async () => {
+    const { voice, statuses } = makeClient();
+    // No AudioContext here, as when audio analysis is unavailable.
+    expect(typeof globalThis.AudioContext).toBe('undefined');
+    await connected(voice);
+    expect(statuses.at(-1)?.[0]).toBe('listening');
+    expect(voice.micLevel()).toBe(0);
+  });
+
   it('reconnects when the voice process ends the session', async () => {
     vi.useFakeTimers();
     try {

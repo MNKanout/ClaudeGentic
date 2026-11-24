@@ -15,6 +15,7 @@ import type {
 } from '../shared/types';
 import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, WaveformIcon, XIcon } from './icons';
+import { RecordingWave } from './RecordingWave';
 
 const INHERIT = '';
 
@@ -61,6 +62,10 @@ export type VoiceControls = {
   dictating: boolean;
   // A short status while either is on ("Listening", "Starting voice…").
   status?: string;
+  // The microphone is recording: the chat box shows the live waveform.
+  recording?: boolean;
+  // How loud the microphone is right now (RMS, 0 to 1).
+  level?: () => number;
   onToggleVoice: () => void;
   onToggleDictation: () => void;
 };
@@ -479,7 +484,7 @@ export function Transcript(props: {
               targetStopped
                 ? `${props.target} has stopped. Clear the target to talk to the orchestrator.`
                 : props.voice?.dictating
-                  ? 'Listening… your words land here'
+                  ? 'Listening…'
                   : props.target
                     ? `Message ${props.target}…`
                     : 'Talk to the orchestrator…'
@@ -493,6 +498,9 @@ export function Transcript(props: {
             }
             autoFocus
           />
+          {props.voice?.recording && props.voice.level && (
+            <RecordingWave level={props.voice.level} />
+          )}
           {props.voice && (
             <>
               <button

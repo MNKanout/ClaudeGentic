@@ -2394,3 +2394,53 @@ button.danger:hover:not(:disabled) {
   font-size: 13px;
   color: var(--text-muted);
 }
+
+/* ---------- Recording waveform (chat box, while the mic is live) ---------- */
+
+.recording-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 0 4px;
+}
+
+.recording-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bad);
+  animation: recording-pulse 1.4s ease-in-out infinite;
+}
+
+.recording-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+}
+
+.recording-bars > span {
+  width: 2px;
+  height: 20px;
+  border-radius: 1px;
+  background: var(--accent);
+  transform: scaleY(0.12);
+  transition: transform 80ms linear;
+}
+
+@keyframes recording-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recording-dot {
+    animation: none;
+  }
+}

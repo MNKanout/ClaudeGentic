@@ -7,9 +7,13 @@
 // are used and the error is shown on the dashboard.
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -244,6 +248,29 @@ export function configPath(home = os.homedir()): string {
 
 export function claudeDataDir(appDir = configDir()): string {
   return path.join(appDir, 'claude');
+}
+
+// Claude Code reads the user's own instructions (CLAUDE.md) from its folder.
+// With the app's own Claude login that folder is the app's, so a link to
+// ~/.claude/CLAUDE.md there makes app agents follow the same instructions,
+// kept up to date. A CLAUDE.md the user put there themselves is left alone.
+export function linkUserClaudeMd(claudeDir: string, home = os.homedir()): void {
+  const source = path.join(home, '.claude', 'CLAUDE.md');
+  const link = path.join(claudeDir, 'CLAUDE.md');
+  let current: string | undefined;
+  try {
+    if (!lstatSync(link).isSymbolicLink()) return; // the user's own file
+    current = readlinkSync(link);
+  } catch {
+    // No file there yet.
+  }
+  if (current !== undefined && current !== source) return; // not ours
+  const wanted = existsSync(source);
+  if (current === source && !wanted) unlinkSync(link);
+  if (current === undefined && wanted) {
+    mkdirSync(claudeDir, { recursive: true, mode: 0o700 });
+    symlinkSync(source, link);
+  }
 }
 
 export function antigravityDataDir(appDir = configDir()): string {

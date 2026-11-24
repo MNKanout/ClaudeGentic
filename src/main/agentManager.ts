@@ -40,6 +40,7 @@ import {
   sdkLabel,
   sdkRank,
   boundaryOptions,
+  isOwnToolOutput,
   leavesDir,
   settingsRules,
   touchesDir,
@@ -95,6 +96,9 @@ type Agent = {
   cwd: string;
   // The first task in full (the card shows a short title), for Start again.
   task: string;
+  // Claude Code's session id (from its init message): the agent may read
+  // its own saved tool outputs, which are stored under it.
+  sessionId?: string;
   deniedTools: Set<string>;
   pending: Map<string, Pending>;
   // The loosest SDK mode the app has set for this session and not yet
@@ -640,8 +644,7 @@ export class AgentManager extends EventEmitter {
   restart(id: string, cwd: string): void {
     const agent = this.byId(id);
     if (!agent) throw new Error(`No agent for ${id}.`);
-    if (this.isAgentRunning(agent))
-      throw new Error(`${id} is still running.`);
+    if (this.isAgentRunning(agent)) throw new Error(`${id} is still running.`);
     this.start(agent.view.project, cwd, agent.task, {
       reuseId: id,
       title: agent.view.task,
@@ -733,6 +736,9 @@ export class AgentManager extends EventEmitter {
     signal: AbortSignal,
     blockedPath?: string,
   ): Promise<PermissionResult> {
+    // Its own saved output: a read Claude Code asks for itself.
+    if (this.ownToolOutput(agent, toolName, input))
+      return Promise.resolve({ behavior: 'allow', updatedInput: input });
     if (this.touchesProtected(input, agent.cwd)) {
       agent.deniedTools.add(toolName);
       this.log(
@@ -810,6 +816,19 @@ export class AgentManager extends EventEmitter {
       this.settle(agent, id, { behavior: 'deny', message: CANCELLED_MESSAGE });
   }
 
+  // A Read of this agent's own saved tool output (see isOwnToolOutput).
+  private ownToolOutput(
+    agent: Agent,
+    toolName: string,
+    input: Record<string, unknown>,
+  ): boolean {
+    return (
+      toolName === 'Read' &&
+      Boolean(this.claudeConfigDir && agent.sessionId) &&
+      isOwnToolOutput(input, this.claudeConfigDir!, agent.sessionId!, agent.cwd)
+    );
+  }
+
   // File or shell access to the app's own folder (the config file) is
   // refused in every mode, Bypass included.
   private touchesProtected(
@@ -839,6 +858,7 @@ export class AgentManager extends EventEmitter {
       if (mode && this.tooLoose(agent, mode))
         return deny('The agent is in a mode the app did not set.');
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+      if (this.ownToolOutput(agent, input.tool_name, toolInput)) return {};
       if (this.touchesProtected(toolInput, input.cwd || agent.cwd))
         return deny(PROTECTED_MESSAGE);
       if (
@@ -963,6 +983,8 @@ export class AgentManager extends EventEmitter {
   private handle(agent: Agent, message: SDKMessage): void {
     const view = agent.view;
     if (message.type === 'system' && message.subtype === 'init') {
+      if (typeof message.session_id === 'string')
+        agent.sessionId = message.session_id;
       // A project's own Claude settings can supply an API key; that would bill
       // the paid API instead of the Max plan. Stop on the first turn, as soon
       // as the session reports it (its first request may already be in flight).

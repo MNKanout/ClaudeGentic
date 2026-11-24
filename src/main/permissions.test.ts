@@ -413,7 +413,7 @@ describe('settingsRules, round 2', () => {
     expect(settingsRules(cwd, home)).toEqual({ deny: [], ask: [] });
   });
 
-  it('uses standalone claudeDir settings.json and ignores home ~/.claude when claudeDir is given', async () => {
+  it('reads the user\'s ~/.claude rules as well as the app\'s own Claude folder', async () => {
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const { home, cwd, path } = await tree();
     const standalone = path.join(home, '.voice-orchestrator', 'claude');
@@ -430,8 +430,10 @@ describe('settingsRules, round 2', () => {
       path.join(cwd, '.claude', 'settings.json'),
       JSON.stringify({ permissions: { ask: ['Bash(git push:*)'] } }),
     );
+    // With the app's own login Claude Code skips ~/.claude, so the app
+    // hands the user's rules there back to it.
     expect(settingsRules(cwd, home, standalone)).toEqual({
-      deny: ['Bash(curl:*)'],
+      deny: ['Read(/legacy)', 'Bash(curl:*)'],
       ask: ['Bash(git push:*)'],
     });
   });

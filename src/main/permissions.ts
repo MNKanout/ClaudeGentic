@@ -326,6 +326,35 @@ export function leavesDir(
   return false;
 }
 
+// True if a Read is of the agent's own saved tool output: Claude Code saves
+// a long output in <claude folder>/projects/<folder>/<session id>/tool-results/
+// and has the agent read it back. Only that session's folder counts, so an
+// agent can't read another agent's transcripts or outputs.
+export function isOwnToolOutput(
+  input: Record<string, unknown>,
+  claudeDir: string,
+  sessionId: string,
+  cwd: string,
+  home = os.homedir(),
+): boolean {
+  const value = input.file_path;
+  if (typeof value !== 'string' || value.length > 4096) return false;
+  if (!/^[A-Za-z0-9-]+$/.test(sessionId)) return false;
+  const projects = realPath(path.join(claudeDir, 'projects'), '/', home);
+  return [realPath(value, cwd, home), osRealPath(value, cwd, home)].every(
+    (resolved) => {
+      if (!isInside(resolved, projects)) return false;
+      const parts = path.relative(projects, resolved).split(path.sep);
+      return (
+        parts.length >= 4 &&
+        parts[1] === sessionId &&
+        parts[2] === 'tool-results' &&
+        parts.every((part) => part !== '' && part !== '..')
+      );
+    },
+  );
+}
+
 // Why a folder can't be the workspace (undefined: it can). Agents could reach
 // everything in it, so it may not be the home folder or hold it, and it may
 // not hold, or be inside, the app's own folder or Claude Code's.
@@ -395,7 +424,9 @@ export type Rules = { deny: string[]; ask: string[] };
 // The deny and ask rules in the user's and the project's Claude settings.
 // Agents run with managed settings that make Claude Code ignore those files'
 // rules (so their allow rules can't answer for the user); the deny and ask
-// rules are handed back to it this way, so they still apply.
+// rules are handed back to it this way, so they still apply. With the app's
+// own Claude login (claudeDir), Claude Code no longer reads ~/.claude, so
+// the user's own rules there are read too: they apply to app agents as well.
 export function settingsRules(
   cwd: string,
   home = os.homedir(),
@@ -403,9 +434,8 @@ export function settingsRules(
 ): Rules {
   const rules: Rules = { deny: [], ask: [] };
   const files = [
-    claudeDir
-      ? path.join(claudeDir, 'settings.json')
-      : path.join(home, '.claude', 'settings.json'),
+    path.join(home, '.claude', 'settings.json'),
+    ...(claudeDir ? [path.join(claudeDir, 'settings.json')] : []),
     path.join(cwd, '.claude', 'settings.json'),
     path.join(cwd, '.claude', 'settings.local.json'),
   ];

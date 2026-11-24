@@ -47,6 +47,7 @@ import {
   antigravityDataDir,
   applyProviderModelUpdate,
   claudeDataDir,
+  linkUserClaudeMd,
   configPath,
   expandHome,
   loadConfig,
@@ -284,6 +285,12 @@ async function startCore(provider: Provider): Promise<void> {
   };
 
   if (provider === 'claude') {
+    // App agents follow the user's global CLAUDE.md, as Claude Code does.
+    try {
+      linkUserClaudeMd(CLAUDE_DIR);
+    } catch {
+      // Not fatal: agents still run, just without those instructions.
+    }
     const sdk = await loadSdk();
     const queryFn = sdk.query as unknown as QueryFn;
     manager = new AgentManager(queryFn, {

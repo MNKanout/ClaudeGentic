@@ -190,7 +190,15 @@ export function AgentCard({
     >
       <header className="card-header">
         <div className="card-identity">
-          <Avatar id={agent.id} state={avatarState(agent)} size={40} />
+          <Avatar
+            id={agent.id}
+            state={avatarState(agent)}
+            size={40}
+            title={agent.name}
+          />
+          <span className="card-name" data-testid="card-name">
+            {agent.name}
+          </span>
           <span className="project-chip">{agent.project}</span>
           {suffix && <span className="instance-badge">{suffix}</span>}
         </div>

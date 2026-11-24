@@ -6,6 +6,7 @@ import { ProjectTiles } from './ProjectsView';
 
 const agent = (overrides: Partial<AgentView> = {}): AgentView => ({
   id: 'billing',
+  name: 'Whirly',
   project: 'billing',
   task: 'Fix the test',
   status: 'working',

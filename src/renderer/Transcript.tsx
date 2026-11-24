@@ -221,7 +221,12 @@ export function Transcript(props: {
         <div className="transcript-title-row">
           <span className="pane-title-row">
             {thread ? (
-              <Avatar id={thread.id} state={avatarState(thread)} size={26} />
+              <Avatar
+                id={thread.id}
+                state={avatarState(thread)}
+                size={26}
+                title={thread.name}
+              />
             ) : (
               !props.target && (
                 <Avatar
@@ -232,14 +237,16 @@ export function Transcript(props: {
                 />
               )
             )}
-            <h2 className="pane-title">{props.target ?? 'Home'}</h2>
+            <h2 className="pane-title">
+              {thread ? thread.name : (props.target ?? 'Home')}
+            </h2>
           </span>
           {props.target && (
             <span className="target-pill" data-testid="target-bar">
               <span className="target-pill-label">
                 {thread ? (
                   <>
-                    Talking to <strong>{thread.id}</strong>
+                    Talking to <strong>{thread.name}</strong> in {thread.id}
                   </>
                 ) : (
                   'New conversation'
@@ -300,7 +307,7 @@ export function Transcript(props: {
                 >
                   {line.role !== 'error' && (
                     <div className="meta">
-                      <strong>{line.label ?? thread?.id}</strong>
+                      <strong>{line.label ?? thread?.name}</strong>
                       <time>{time(entry.time)}</time>
                     </div>
                   )}
@@ -350,7 +357,7 @@ export function Transcript(props: {
                   <span />
                   <span />
                 </span>
-                <span>{thread.id} is working…</span>
+                <span>{thread.name} is working…</span>
               </div>
             )}
             {props.notice && (
@@ -417,7 +424,7 @@ export function Transcript(props: {
         <div className="chat-controls" data-testid="chat-model-bar">
           <span className="chat-target">
             {agent
-              ? `Agent: ${agent.id}`
+              ? `Agent: ${agent.name}`
               : props.target
                 ? props.target
                 : 'Orchestrator'}
@@ -481,7 +488,7 @@ export function Transcript(props: {
                 : props.voice?.dictating
                   ? 'Listening… your words land here'
                   : props.target
-                    ? `Message ${props.target}…`
+                    ? `Message ${thread?.name ?? props.target}…`
                     : 'Talk to the orchestrator…'
             }
             disabled={targetStopped}

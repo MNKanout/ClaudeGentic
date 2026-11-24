@@ -156,7 +156,7 @@ function buildContextSnapshot(): string {
               ? `, waiting ${a.approvals.length} approval`
               : '';
             const taskPart = a.task ? `, "${a.task}"` : '';
-            return `${a.id} (${a.status}${waiting}${taskPart})`;
+            return `${a.name} = ${a.id} (${a.status}${waiting}${taskPart})`;
           })
           .join('; ');
   return `[Context: projects: ${names.join(', ') || 'none (the user adds them in the sidebar)'}; active subagents: ${agentSummary}]`;

@@ -1,5 +1,8 @@
 import type { CSSProperties } from 'react';
 import type { AgentView } from '../shared/types';
+import { type Item, hash, itemFor } from '../shared/agentLook';
+
+export { ITEMS, type Item } from '../shared/agentLook';
 
 // A little voxel bot for each agent: flat blocks like Job Agento's figures,
 // but a robot, never a person. A hash of the agent's id picks its colors and
@@ -76,35 +79,13 @@ export const PALETTES: Palette[] = [
   },
 ];
 
-export const ITEMS = [
-  'antenna',
-  'cap',
-  'headphones',
-  'visor',
-  'propeller',
-  'leaf',
-  'flag',
-  'bow',
-] as const;
-export type Item = (typeof ITEMS)[number] | 'crown';
-
-// FNV-1a: small, stable across runs and machines.
-function hash(text: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return h >>> 0;
-}
-
 // The look an id always gets. The phase staggers the animations so a group
 // of bots never moves in step.
 export function avatarLook(id: string, boss = false) {
   const h = hash(id);
   return {
     palette: boss ? PALETTES[4] : PALETTES[h % PALETTES.length],
-    item: (boss ? 'crown' : ITEMS[(h >>> 8) % ITEMS.length]) as Item,
+    item: (boss ? 'crown' : itemFor(id)) as Item,
     phaseMs: (h >>> 16) % 1600,
   };
 }

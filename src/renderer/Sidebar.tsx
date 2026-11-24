@@ -247,9 +247,17 @@ export function Sidebar({
                                 id={agent.id}
                                 state={avatarState(agent)}
                                 size={18}
+                                title={agent.name}
                               />
                               <span className="nav-label">
-                                {agent.task || agent.id}
+                                <span className="nav-agent-name">
+                                  {agent.name}
+                                </span>
+                                {agent.task && (
+                                  <span className="nav-agent-task">
+                                    {agent.task}
+                                  </span>
+                                )}
                               </span>
                               {agent.approvals.length > 0 && (
                                 <span

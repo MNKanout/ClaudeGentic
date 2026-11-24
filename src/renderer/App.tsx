@@ -8,7 +8,7 @@ import {
 } from 'react';
 import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
-import { FlowView } from './FlowView';
+import { FlowView, agentForTarget } from './FlowView';
 import { Login } from './Login';
 import { Segmented } from './Segmented';
 import PluginsPage from './PluginsView';
@@ -167,20 +167,12 @@ export function App() {
       : state.agents.find((a) => a.id === targetAgentId)?.project;
   // The conversation the chat pane shows: the picked agent's, or the picked
   // project's latest agent (running first). A stopped agent picked on its
-  // own is read-only; a project can always start a new one.
-  const latest = (list: AgentView[]) =>
-    list.reduce<AgentView | undefined>(
-      (best, a) => (!best || a.startedAt >= best.startedAt ? a : best),
-      undefined,
-    );
+  // own is read-only; a project can always start a new one. The Flow shows
+  // the card of this same agent.
   const projectAgents = state.agents.filter((a) => a.project === targetProject);
   const isLive = (a: AgentView) =>
     a.status !== 'stopped' && a.status !== 'error';
-  const targetedAgent = targetAgentId
-    ? state.agents.find((a) => a.id === targetAgentId)
-    : targetProject
-      ? (latest(projectAgents.filter(isLive)) ?? latest(projectAgents))
-      : undefined;
+  const targetedAgent = agentForTarget(state.agents, target);
   const threadReadOnly =
     !!targetAgentId && !!targetedAgent && !isLive(targetedAgent);
   const targetLabel = targetAgentId ?? targetProject;
@@ -370,6 +362,9 @@ export function App() {
                 orchestratorTurn={state.orchestratorTurn}
                 target={state.target}
                 onTarget={(next) => window.api.setTarget(next)}
+                availableModels={state.availableModels}
+                defaultModel={state.settings.agentModel}
+                defaultEffort={state.settings.agentEffort}
               />
             )
           ) : visibleAgents.length === 0 ? (

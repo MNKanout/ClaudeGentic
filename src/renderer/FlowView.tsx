@@ -2,16 +2,20 @@ import { useEffect, useState } from 'react';
 import type {
   AgentView,
   ChatTarget,
+  EffortLevel,
   HelperView,
+  ModelOption,
   ProjectInfo,
 } from '../shared/types';
+import { AgentCard, MODE_NAME } from './AgentCard';
 import { Avatar, avatarState } from './Avatar';
 
 // The chain of command as a tree: you, the main boss (the orchestrator),
 // one lead (mini boss) per project or chat, and each lead's helpers. A link
 // lights up with dots moving down when work is handed down, and up when a
 // result comes back; an agent at work glows. A click on an agent talks to
-// it; on the main boss, goes Home.
+// it and shows its card (mode, model, approvals, stop) beside the Flow; on
+// the main boss, goes Home.
 
 // How long a hand-off or a report keeps its link moving.
 const PULSE_MS = 6000;
@@ -20,6 +24,8 @@ const MAX_SHOWN = 4;
 
 const NODE_W = 172;
 const NODE_H = 58;
+// Leads are taller: a third line shows their permission mode.
+const LEAD_H = 72;
 // Helpers sit a little to the right of their lead, on a rail down its left.
 const HELPER_W = 148;
 const HELPER_SHIFT = 12;
@@ -34,6 +40,29 @@ const recent = (time: number | undefined, now: number) =>
 
 const working = (agent: AgentView) =>
   agent.status === 'working' || agent.status === 'starting';
+
+const isLive = (agent: AgentView) =>
+  agent.status !== 'stopped' && agent.status !== 'error';
+
+const latest = (list: AgentView[]) =>
+  list.reduce<AgentView | undefined>(
+    (best, a) => (!best || a.startedAt >= best.startedAt ? a : best),
+    undefined,
+  );
+
+// The agent the chat talks to: the one picked, or a picked project's latest
+// running agent (else its latest). The chat pane and the Flow's ring and
+// card all use this, so the controls shown are for the agent you talk to,
+// never another agent of the same project.
+export function agentForTarget(
+  agents: AgentView[],
+  target: ChatTarget | undefined,
+): AgentView | undefined {
+  if (!target) return undefined;
+  if ('agent' in target) return agents.find((a) => a.id === target.agent);
+  const mine = agents.filter((a) => a.project === target.project);
+  return latest(mine.filter(isLive)) ?? latest(mine);
+}
 
 // Its helpers still work (in the background, after its own turn ended).
 const helpersWork = (agent: AgentView) =>
@@ -96,6 +125,9 @@ export function FlowView({
   orchestratorTurn,
   target,
   onTarget,
+  availableModels,
+  defaultModel,
+  defaultEffort,
   now: fixedNow,
 }: {
   agents: AgentView[];
@@ -104,6 +136,10 @@ export function FlowView({
   orchestratorTurn?: 'user' | 'report';
   target?: ChatTarget;
   onTarget: (target: ChatTarget | undefined) => void;
+  // For the picked lead's card, as in the cards grid.
+  availableModels: ModelOption[];
+  defaultModel?: string;
+  defaultEffort?: EffortLevel;
   // For tests: a fixed clock.
   now?: number;
 }) {
@@ -140,7 +176,7 @@ export function FlowView({
     leads.length === 0
       ? ROW.lead + 40
       : deepest === 0
-        ? ROW.lead + NODE_H + 16
+        ? ROW.lead + LEAD_H + 16
         : ROW.helper + deepest * HELPER_STEP;
 
   const youFlow: Flow = !orchestratorBusy
@@ -150,193 +186,232 @@ export function FlowView({
       : 'down';
   const leadX = (i: number) => COL * (i + 0.5);
   const atHome = !target;
-  const targetAgent =
-    target && 'agent' in target
-      ? target.agent
-      : target && 'project' in target
-        ? leads.find((a) => a.project === target.project)?.id
-        : undefined;
+  // The lead picked (a click on it or on one of its helpers): ringed, with
+  // its card shown.
+  const picked = agentForTarget(agents, target);
+  const targetAgentId = target && 'agent' in target ? target.agent : undefined;
 
   return (
-    <div className="flow" data-testid="flow-view">
-      <svg
-        className="flow-svg"
-        viewBox={`0 0 ${width} ${height}`}
-        width={width}
-        height={height}
-        role="img"
-        aria-label="Who works for whom: you, the main boss, the leads and their helpers"
-      >
-        <path
-          className={`flow-link flow-link--${youFlow}`}
-          d={link(center, ROW.you + 40, center, ROW.boss)}
-          data-testid="flow-link-you"
-          data-flow={youFlow}
-        />
-        {leads.map((lead, i) => {
-          const flow = leadFlow(lead, now);
-          return (
-            <path
-              key={`link-${lead.id}`}
-              className={`flow-link flow-link--${flow}`}
-              d={link(center, ROW.boss + NODE_H, leadX(i), ROW.lead)}
-              data-testid={`flow-link-${lead.id}`}
-              data-flow={flow}
-            />
-          );
-        })}
-        {leads.flatMap((lead, i) => {
-          const rail = leadX(i) + HELPER_SHIFT - HELPER_W / 2 - 12;
-          const links = helpersPer[i].shown.map((helper, j) => {
-            const mid = ROW.helper + j * HELPER_STEP + (NODE_H - 6) / 2;
-            return {
-              helper,
-              flow: helperFlow(helper, now),
-              d: `M ${rail} ${ROW.lead + NODE_H} L ${rail} ${mid} L ${rail + 12} ${mid}`,
-            };
-          });
-          // Moving links drawn last, over the shared rail.
-          links.sort(
-            (a, b) => Number(a.flow !== 'idle') - Number(b.flow !== 'idle'),
-          );
-          return links.map(({ helper, flow, d }) => (
-            <path
-              key={`link-${lead.id}-${helper.id}`}
-              className={`flow-link flow-link--helper flow-link--${flow}`}
-              d={d}
-              data-testid={`flow-link-${lead.id}-${helper.id}`}
-              data-flow={flow}
-            />
-          ));
-        })}
-
-        <Node x={center} y={ROW.you} height={40} kind="you">
-          <span className="flow-you">You</span>
-        </Node>
-
-        <Node
-          x={center}
-          y={ROW.boss}
-          kind="boss"
-          active={orchestratorBusy}
-          selected={atHome}
-          onClick={() => onTarget(undefined)}
-          testId="flow-node-boss"
-          label="Main boss: go Home"
+    <div className="flow-layout">
+      <div className="flow" data-testid="flow-view">
+        <svg
+          className="flow-svg"
+          viewBox={`0 0 ${width} ${height}`}
+          width={width}
+          height={height}
+          role="group"
+          aria-label="Who works for whom: you, the main boss, the leads and their helpers"
         >
-          <Avatar
-            id="orchestrator"
-            boss
-            size={30}
-            state={orchestratorBusy ? 'working' : 'idle'}
-            title="Main boss"
+          <path
+            className={`flow-link flow-link--${youFlow}`}
+            d={link(center, ROW.you + 40, center, ROW.boss)}
+            data-testid="flow-link-you"
+            data-flow={youFlow}
           />
-          <span className="flow-text">
-            <span className="flow-name">Main boss</span>
-            <span className="flow-sub">
-              {!orchestratorBusy
-                ? 'Orchestrator · idle'
-                : orchestratorTurn === 'report'
-                  ? 'Telling you a report'
-                  : 'Working on what you said'}
-            </span>
-          </span>
-        </Node>
+          {leads.map((lead, i) => {
+            const flow = leadFlow(lead, now);
+            return (
+              <path
+                key={`link-${lead.id}`}
+                className={`flow-link flow-link--${flow}`}
+                d={link(center, ROW.boss + NODE_H, leadX(i), ROW.lead)}
+                data-testid={`flow-link-${lead.id}`}
+                data-flow={flow}
+              />
+            );
+          })}
+          {leads.flatMap((lead, i) => {
+            const rail = leadX(i) + HELPER_SHIFT - HELPER_W / 2 - 12;
+            const links = helpersPer[i].shown.map((helper, j) => {
+              const mid = ROW.helper + j * HELPER_STEP + (NODE_H - 6) / 2;
+              return {
+                helper,
+                flow: helperFlow(helper, now),
+                d: `M ${rail} ${ROW.lead + LEAD_H} L ${rail} ${mid} L ${rail + 12} ${mid}`,
+              };
+            });
+            // Moving links drawn last, over the shared rail.
+            links.sort(
+              (a, b) => Number(a.flow !== 'idle') - Number(b.flow !== 'idle'),
+            );
+            return links.map(({ helper, flow, d }) => (
+              <path
+                key={`link-${lead.id}-${helper.id}`}
+                className={`flow-link flow-link--helper flow-link--${flow}`}
+                d={d}
+                data-testid={`flow-link-${lead.id}-${helper.id}`}
+                data-flow={flow}
+              />
+            ));
+          })}
 
-        {leads.map((lead, i) => (
+          <Node x={center} y={ROW.you} height={40} kind="you">
+            <span className="flow-you">You</span>
+          </Node>
+
           <Node
-            key={lead.id}
-            x={leadX(i)}
-            y={ROW.lead}
-            kind="lead"
-            active={working(lead) || helpersWork(lead)}
-            waiting={lead.approvals.length > 0}
-            stopped={lead.status === 'stopped' || lead.status === 'error'}
-            selected={targetAgent === lead.id}
-            onClick={() => onTarget({ agent: lead.id })}
-            testId={`flow-node-${lead.id}`}
-            label={`Talk to ${lead.name}, the lead of ${lead.project}`}
+            x={center}
+            y={ROW.boss}
+            kind="boss"
+            active={orchestratorBusy}
+            selected={atHome}
+            onClick={() => onTarget(undefined)}
+            testId="flow-node-boss"
+            label="Main boss: go Home"
           >
             <Avatar
-              id={lead.id}
+              id="orchestrator"
+              boss
               size={30}
-              state={avatarState(lead)}
-              title={lead.name}
+              state={orchestratorBusy ? 'working' : 'idle'}
+              title="Main boss"
             />
             <span className="flow-text">
-              <span className="flow-name">
-                {lead.name}{' '}
-                <span className="flow-project">
-                  {isChat(lead.project)
-                    ? `${lead.project} · chat`
-                    : lead.project}
-                </span>
-              </span>
+              <span className="flow-name">Main boss</span>
               <span className="flow-sub">
-                {lead.approvals.length > 0
-                  ? 'Needs your OK'
-                  : lead.status === 'idle' && helpersWork(lead)
-                    ? 'Waiting for helpers'
-                    : STATUS[lead.status]}
+                {!orchestratorBusy
+                  ? 'Orchestrator · idle'
+                  : orchestratorTurn === 'report'
+                    ? 'Telling you a report'
+                    : 'Working on what you said'}
               </span>
             </span>
           </Node>
-        ))}
 
-        {leads.map((lead, i) => (
-          <g key={`helpers-${lead.id}`}>
-            {helpersPer[i].shown.map((helper, j) => (
-              <Node
-                key={helper.id}
-                x={leadX(i) + HELPER_SHIFT}
-                y={ROW.helper + j * HELPER_STEP}
-                height={NODE_H - 6}
-                kind="helper"
-                active={helper.status === 'working'}
-                stopped={
-                  helper.status !== 'working' && helper.status !== 'done'
-                }
-                onClick={() => onTarget({ agent: lead.id })}
-                testId={`flow-node-${lead.id}-${helper.id}`}
-                label={`${lead.name}'s helper: ${helper.description}`}
-              >
-                <span className="flow-dot" aria-hidden="true" />
-                <span className="flow-text">
-                  <span className="flow-name flow-name--helper">
-                    {helper.description}
-                  </span>
-                  <span className="flow-sub">
-                    {helper.status === 'working' && helper.lastTool
-                      ? `Working · ${helper.lastTool}`
-                      : HELPER_STATUS[helper.status]}
+          {leads.map((lead, i) => (
+            <Node
+              key={lead.id}
+              x={leadX(i)}
+              y={ROW.lead}
+              height={LEAD_H}
+              kind="lead"
+              active={working(lead) || helpersWork(lead)}
+              waiting={lead.approvals.length > 0}
+              stopped={lead.status === 'stopped' || lead.status === 'error'}
+              selected={picked?.id === lead.id}
+              onClick={() => onTarget({ agent: lead.id })}
+              testId={`flow-node-${lead.id}`}
+              label={`Talk to ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}`}
+            >
+              <Avatar
+                id={lead.id}
+                size={30}
+                state={avatarState(lead)}
+                title={lead.name}
+              />
+              <span className="flow-text">
+                <span className="flow-name">
+                  {lead.name}{' '}
+                  <span className="flow-project">
+                    {isChat(lead.project)
+                      ? `${lead.project} · chat`
+                      : lead.project}
                   </span>
                 </span>
-              </Node>
-            ))}
-            {helpersPer[i].more > 0 && (
-              <text
-                className="flow-more"
-                x={leadX(i) + HELPER_SHIFT}
-                y={ROW.helper + helpersPer[i].shown.length * HELPER_STEP + 16}
-                textAnchor="middle"
-              >
-                +{helpersPer[i].more} more
-              </text>
-            )}
-          </g>
-        ))}
+                <span className="flow-sub">
+                  {lead.approvals.length > 0
+                    ? 'Needs your OK'
+                    : lead.status === 'idle' && helpersWork(lead)
+                      ? 'Waiting for helpers'
+                      : STATUS[lead.status]}
+                </span>
+                <span
+                  className={`flow-mode${lead.mode === 'bypass' ? ' flow-mode--bypass' : ''}`}
+                  data-testid={`flow-mode-${lead.id}`}
+                >
+                  {MODE_NAME[lead.mode]}
+                </span>
+              </span>
+            </Node>
+          ))}
 
-        {leads.length === 0 && (
-          <text
-            className="flow-more"
-            x={center}
-            y={ROW.lead + 20}
-            textAnchor="middle"
-          >
-            No leads yet: ask the main boss, or pick a project or chat.
-          </text>
-        )}
-      </svg>
+          {leads.map((lead, i) => (
+            <g key={`helpers-${lead.id}`}>
+              {helpersPer[i].shown.map((helper, j) => (
+                <Node
+                  key={helper.id}
+                  x={leadX(i) + HELPER_SHIFT}
+                  y={ROW.helper + j * HELPER_STEP}
+                  height={NODE_H - 6}
+                  kind="helper"
+                  active={helper.status === 'working'}
+                  stopped={
+                    helper.status !== 'working' && helper.status !== 'done'
+                  }
+                  onClick={() => onTarget({ agent: lead.id })}
+                  testId={`flow-node-${lead.id}-${helper.id}`}
+                  label={`${lead.name}'s helper: ${helper.description}`}
+                >
+                  <span className="flow-dot" aria-hidden="true" />
+                  <span className="flow-text">
+                    <span className="flow-name flow-name--helper">
+                      {helper.description}
+                    </span>
+                    <span className="flow-sub">
+                      {helper.status === 'working' && helper.lastTool
+                        ? `Working · ${helper.lastTool}`
+                        : HELPER_STATUS[helper.status]}
+                    </span>
+                  </span>
+                </Node>
+              ))}
+              {helpersPer[i].more > 0 && (
+                <text
+                  className="flow-more"
+                  x={leadX(i) + HELPER_SHIFT}
+                  y={ROW.helper + helpersPer[i].shown.length * HELPER_STEP + 16}
+                  textAnchor="middle"
+                >
+                  +{helpersPer[i].more} more
+                </text>
+              )}
+            </g>
+          ))}
+
+          {leads.length === 0 && (
+            <text
+              className="flow-more"
+              x={center}
+              y={ROW.lead + 20}
+              textAnchor="middle"
+            >
+              No leads yet: ask the main boss, or pick a project or chat.
+            </text>
+          )}
+        </svg>
+      </div>
+
+      {leads.length > 0 && (
+        <section
+          className="flow-panel"
+          aria-label="The picked lead"
+          data-testid="flow-panel"
+        >
+          {picked ? (
+            <>
+              {(picked.helpers?.length ?? 0) > 0 && (
+                <p className="flow-note">
+                  Its helpers run in {picked.name}’s mode too.
+                </p>
+              )}
+              {/* Keyed by the agent, so a Bypass confirm opened for one lead
+                  can never be clicked through for another. */}
+              <AgentCard
+                key={picked.id}
+                agent={picked}
+                targeted={targetAgentId === picked.id}
+                availableModels={availableModels}
+                defaultModel={defaultModel}
+                defaultEffort={defaultEffort}
+              />
+            </>
+          ) : (
+            <p className="flow-note">
+              Pick a lead to see and change its mode, model and approvals.
+            </p>
+          )}
+        </section>
+      )}
     </div>
   );
 }

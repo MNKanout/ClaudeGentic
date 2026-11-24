@@ -1,7 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { AgentView, HelperView, ProjectInfo } from '../shared/types';
-import { FlowView, helperFlow, leadFlow, shownHelpers } from './FlowView';
+import {
+  FlowView,
+  agentForTarget,
+  helperFlow,
+  leadFlow,
+  shownHelpers,
+} from './FlowView';
 
 const NOW = 1_000_000;
 
@@ -101,6 +107,7 @@ describe('the Flow view', () => {
         orchestratorBusy
         orchestratorTurn="report"
         onTarget={() => {}}
+        availableModels={[]}
         now={NOW}
         {...props}
       />,
@@ -174,5 +181,142 @@ describe('the Flow view', () => {
     const html = render({ agents: [], target: undefined });
     expect(html).toContain('No leads yet');
     expect(html).toMatch(/flow-node--boss[^"]*flow-node--selected/);
+    expect(html).not.toContain('data-testid="flow-panel"');
+  });
+
+  it('shows each lead’s mode on its node, and says it to screen readers', () => {
+    const html = render({
+      agents: [
+        agent('billing', { mode: 'auto', modeSource: 'agent' }),
+        agent('jobs', { mode: 'bypass', modeSource: 'agent' }),
+      ],
+    });
+    expect(html).toMatch(
+      /<span class="flow-mode" data-testid="flow-mode-billing">Auto<\/span>/,
+    );
+    // Bypass stands out, as on the cards.
+    expect(html).toMatch(
+      /<span class="flow-mode flow-mode--bypass" data-testid="flow-mode-jobs">Bypass<\/span>/,
+    );
+    expect(html).toMatch(
+      /aria-label="Talk to Billingy, the lead of billing. Mode: Auto"[^>]*data-testid="flow-node-billing"/,
+    );
+    // The buttons are reachable: the tree is a group, not a picture.
+    expect(html).toMatch(/<svg class="flow-svg"[^>]*role="group"/);
+  });
+});
+
+describe('the picked lead’s card in the Flow', () => {
+  const render = (props: Partial<Parameters<typeof FlowView>[0]> = {}) =>
+    renderToStaticMarkup(
+      <FlowView
+        agents={[
+          agent('billing', {
+            status: 'working',
+            helpers: [helper('h1', { description: 'Read the invoices' })],
+          }),
+          agent('jobs'),
+        ]}
+        projects={projects}
+        orchestratorBusy={false}
+        onTarget={() => {}}
+        availableModels={[]}
+        now={NOW}
+        {...props}
+      />,
+    );
+  const panel = (html: string) =>
+    html.slice(html.indexOf('data-testid="flow-panel"'));
+
+  it('shows the full card of the lead you picked, after the Flow', () => {
+    const html = render({ target: { agent: 'jobs' } });
+    expect(html).toMatch(
+      /data-testid="flow-view".*data-testid="flow-panel".*class="card targeted" data-testid="card-jobs"/s,
+    );
+    // Only that one card, with its controls (mode, model, stop) a click away.
+    expect(html.match(/<article /g)).toHaveLength(1);
+    expect(panel(html)).toContain('data-testid="toggle-controls"');
+    expect(panel(html)).not.toContain('Pick a lead');
+  });
+
+  it('shows a lead’s card and says its helpers share its mode, when one of them is picked', () => {
+    // A click on a helper picks its lead.
+    const html = render({ target: { agent: 'billing' } });
+    expect(panel(html)).toContain('Its helpers run in Billingy’s mode too.');
+    expect(panel(html)).toContain('data-testid="card-billing"');
+    expect(html).toMatch(
+      /flow-node--selected"[^>]*aria-current="true"[^>]*data-testid="flow-node-billing"/,
+    );
+  });
+
+  it('shows a lead’s approvals on its card, with Allow and Deny', () => {
+    const html = render({
+      target: { agent: 'jobs' },
+      agents: [
+        agent('jobs', {
+          approvals: [
+            {
+              id: 'x',
+              action: 'run npm test',
+              detail: 'Bash: npm test',
+              full: 'npm test',
+              time: 1,
+            },
+          ],
+        }),
+      ],
+    });
+    expect(panel(html)).toContain('data-testid="approval-allow"');
+    expect(panel(html)).toContain('data-testid="approval-deny"');
+  });
+
+  it('shows no card at Home, only a line saying to pick a lead', () => {
+    const html = render({ target: undefined });
+    expect(html).not.toContain('<article ');
+    expect(panel(html)).toContain(
+      'Pick a lead to see and change its mode, model and approvals.',
+    );
+  });
+
+  it('shows the card of the agent the chat talks to when a project is picked', () => {
+    const html = render({
+      target: { project: 'billing' },
+      agents: [
+        agent('billing', { status: 'stopped', startedAt: 1 }),
+        agent('billing#2', { project: 'billing', startedAt: 2 }),
+      ],
+    });
+    expect(html).toContain('data-testid="card-billing#2"');
+    expect(html).not.toContain('data-testid="card-billing"');
+    expect(html).toMatch(
+      /flow-node--selected"[^>]*data-testid="flow-node-billing#2"/,
+    );
+  });
+});
+
+describe('the agent a chat target points at', () => {
+  const agents = [
+    agent('billing', { status: 'stopped', startedAt: 1 }),
+    agent('billing#2', { project: 'billing', startedAt: 2 }),
+    agent('billing#3', { project: 'billing', status: 'error', startedAt: 3 }),
+    agent('jobs', { status: 'stopped', startedAt: 1 }),
+    agent('jobs#2', { project: 'jobs', status: 'stopped', startedAt: 2 }),
+  ];
+
+  it('is the agent picked', () => {
+    expect(agentForTarget(agents, { agent: 'billing' })?.id).toBe('billing');
+    expect(agentForTarget(agents, { agent: 'gone' })).toBeUndefined();
+  });
+
+  it('is a project’s latest running agent, else its latest', () => {
+    expect(agentForTarget(agents, { project: 'billing' })?.id).toBe(
+      'billing#2',
+    );
+    expect(agentForTarget(agents, { project: 'jobs' })?.id).toBe('jobs#2');
+    expect(agentForTarget(agents, { project: 'none' })).toBeUndefined();
+  });
+
+  it('is none at Home', () => {
+    expect(agentForTarget(agents, undefined)).toBeUndefined();
   });
 });

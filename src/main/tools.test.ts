@@ -130,8 +130,9 @@ describe('orchestrator tools', () => {
       task: 'list files',
     });
 
-    expect(reply).toMatch(/Started an agent, \w+, in billing/);
+    expect(reply).toMatch(/Started billing's lead, \w+, in billing/);
     expect(reply).toContain('can only reach files in that folder');
+    expect(reply).toContain('Its report comes to you when it finishes.');
     expect(sessions[0].options.cwd).toBe(
       await realpath(path.join(root, 'billing')),
     );
@@ -187,7 +188,7 @@ describe('orchestrator tools', () => {
     expect(reply).toContain('on Haiku.');
   });
 
-  it('keeps a running agent on its model, and says how to get another', async () => {
+  it('keeps a running lead on its model, and says so', async () => {
     await tools.startAgent({ project: 'billing', task: 'first' });
     const reply = await tools.startAgent({
       project: 'billing',
@@ -196,27 +197,21 @@ describe('orchestrator tools', () => {
     });
     expect(sessions).toHaveLength(1);
     expect(reply).toContain('sent it the task as a follow-up');
-    expect(reply).toContain('start a new agent (new_agent: true)');
+    expect(reply).toContain('a lead keeps its model while it runs');
   });
 
-  it('finds an agent by its made-up name for follow-ups and status', async () => {
+  it('finds a lead by its made-up name for follow-ups and status', async () => {
     await tools.startAgent({ project: 'billing', task: 'one' });
-    await tools.startAgent({
-      project: 'billing',
-      task: 'two',
-      new_agent: true,
-    });
-    const second = manager.get('billing#2')!;
+    const lead = manager.get('billing')!;
     const reply = await tools.sendToAgent({
-      project: second.name.toUpperCase(),
+      project: lead.name.toUpperCase(),
       message: 'and the docs',
     });
-    expect(reply).toBe(`Sent to ${second.name} (billing#2).`);
+    expect(reply).toBe(`Sent to ${lead.name} (billing).`);
     await tick();
-    expect(sessions[1].prompt.at(-1)?.message.content).toBe('and the docs');
-    const status = await tools.getStatus({ project: second.name });
-    expect(status).toContain(`${second.name}: billing#2 (billing)`);
-    expect(status).not.toContain(manager.get('billing')!.name);
+    expect(sessions[0].prompt.at(-1)?.message.content).toBe('and the docs');
+    const status = await tools.getStatus({ project: lead.name });
+    expect(status).toContain(`${lead.name}: billing`);
   });
 
   it('rejects unknown projects and names the real ones', async () => {
@@ -267,95 +262,28 @@ describe('orchestrator tools', () => {
     );
   });
 
-  it('supports title and new_agent for parallel subagents, and addresses subagent IDs in send_to_agent and get_status', async () => {
+  it('gives every task in a project to its one lead, started again under the same name', async () => {
     const first = await tools.startAgent({
       project: 'billing',
       task: 'Fix failing checkout test',
       title: 'Fix checkout test',
     });
-    expect(first).toMatch(/Started an agent, \w+, in billing/);
-
-    const second = await tools.startAgent({
-      project: 'billing',
-      task: 'Audit invoice PDF generator',
-      title: 'Audit invoice PDF',
-      new_agent: true,
-    });
-    expect(second).toMatch(
-      /Started a new subagent, \w+ \(billing#2\), in billing/,
+    expect(first).toMatch(/Started billing's lead, \w+, in billing/);
+    const lead = manager.get('billing')!;
+    expect(lead.task).toBe('Fix checkout test');
+    // A second task goes to the same lead: no agent next to it.
+    expect(
+      await tools.startAgent({ project: 'billing', task: 'Audit the PDFs' }),
+    ).toBe(
+      `billing's lead, ${lead.name}, was already running; sent it the task as a follow-up.`,
     );
+    expect(sessions).toHaveLength(1);
+    // Stopped, it's started again as the same lead.
+    manager.stopAgent('billing');
+    await tools.startAgent({ project: 'billing', task: 'Again' });
+    expect(manager.list().map((a) => a.id)).toEqual(['billing']);
+    expect(manager.get('billing')!.name).toBe(lead.name);
     expect(sessions).toHaveLength(2);
-
-    // Project name matching first subagent ID routes to 'billing', and 'billing#2' routes to subagent #2.
-    expect(
-      await tools.sendToAgent({ project: 'billing', message: 'update?' }),
-    ).toMatch(/^Sent to \w+ \(billing\)\.$/);
-
-    // Specific subagent ID delivers directly.
-    expect(
-      await tools.sendToAgent({ project: 'billing#2', message: 'focus PDF' }),
-    ).toMatch(/^Sent to \w+ \(billing#2\)\.$/);
-
-    // When 'billing' is stopped while multiple newer subagents run, project name disambiguates.
-    await tools.startAgent({
-      project: 'billing',
-      task: 'Third parallel task',
-      new_agent: true,
-    });
-    manager.stopAgent('billing');
-    expect(
-      await tools.sendToAgent({ project: 'billing', message: 'status?' }),
-    ).toContain(
-      'Multiple agents are running in billing (Sparky: billing#2, Atlas: billing#3)',
-    );
-
-    const subStatus = await tools.getStatus({ project: 'billing#2' });
-    expect(subStatus).toContain('billing#2 (billing):');
-    expect(subStatus).toContain('Task: Audit invoice PDF');
-
-    const projStatus = await tools.getStatus({ project: 'billing' });
-    expect(projStatus).toContain('billing:');
-    expect(projStatus).toContain('billing#2 (billing):');
-
-    // When only billing#2 is running (billing and billing#3 stopped), send_to_agent('billing') routes unambiguously to billing#2.
-    manager.stopAgent('billing#3');
-    expect(
-      await tools.sendToAgent({ project: 'billing', message: 'finish up' }),
-    ).toMatch(/^Sent to \w+ \(billing#2\)\.$/);
-  });
-
-  it('start_agent reports the agent that took the task, and refuses to guess between several', async () => {
-    await tools.startAgent({
-      project: 'billing',
-      task: 'one',
-      new_agent: true,
-    });
-    expect(
-      await tools.startAgent({
-        project: 'billing',
-        task: 'two',
-        new_agent: true,
-      }),
-    ).toMatch(/Started a new subagent, \w+ \(billing#2\), in billing/);
-    manager.stopAgent('billing');
-    // One running: the follow-up goes to it, and says which.
-    expect(await tools.startAgent({ project: 'billing', task: 'more' })).toBe(
-      'An agent was already running in billing (billing#2); sent it the task as a follow-up.',
-    );
-    await tools.startAgent({
-      project: 'billing',
-      task: 'three',
-      new_agent: true,
-    });
-    // Two running: no new agent and no guess.
-    await expect(
-      tools.startAgent({ project: 'billing', task: 'which?' }),
-    ).rejects.toThrow('billing has 2 agents running');
-    expect(manager.list().map((a) => a.id)).toEqual([
-      'billing',
-      'billing#2',
-      'billing#3',
-    ]);
   });
 
   it('starts a stopped agent again only while its project is still added', async () => {
@@ -544,7 +472,7 @@ describe('orchestrator tool server', () => {
       task: 'list files',
     });
     expect(started.content[0].text).toMatch(
-      /Started an agent, \w+, in billing/,
+      /Started billing's lead, \w+, in billing/,
     );
     expect(sessions).toHaveLength(1);
 

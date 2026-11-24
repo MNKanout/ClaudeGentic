@@ -6,7 +6,7 @@ import { AgentCard } from './AgentCard';
 import { Login } from './Login';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
-import { Transcript } from './Transcript';
+import { Transcript, threadLine } from './Transcript';
 
 // The Claude models plus one with a fixed thinking budget (no effort).
 const WITH_FIXED: ModelOption[] = [
@@ -287,6 +287,31 @@ describe('renderer UI components', () => {
     expect(targetedHtml).toContain('Default (Low)');
     expect(targetedHtml).toContain('data-testid="chat-effort"');
     expect(targetedHtml).toContain('<option value="xhigh">Extra high</option>');
+  });
+
+  it("shows the agent's answer in its conversation, not just that it's done", () => {
+    expect(
+      threadLine({ time: 1, kind: 'result', text: 'Finished: pong' }),
+    ).toEqual({ role: 'agent', text: 'pong' });
+    const html = renderToStaticMarkup(
+      <Transcript
+        entries={[]}
+        busy={false}
+        target="billing"
+        targetedAgent={baseAgent({
+          id: 'billing',
+          activity: [
+            { time: 1, kind: 'you', text: 'Task: Say pong.' },
+            { time: 2, kind: 'result', text: 'Finished: pong' },
+          ],
+        })}
+        availableModels={CLAUDE_FALLBACK_MODELS}
+        onSend={() => {}}
+      />,
+    );
+    expect(html).toContain('data-testid="thread-agent"');
+    expect(html).toContain('<p>pong</p>');
+    expect(html).not.toContain('Done.');
   });
 
   it("shows why a message wasn't delivered in the picked project's conversation, not Home's", () => {

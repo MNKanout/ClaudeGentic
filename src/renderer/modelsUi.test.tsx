@@ -410,6 +410,7 @@ describe('renderer UI components', () => {
         busy={false}
         target="billing#2"
         targetedAgent={baseAgent({ id: 'billing#2', status: 'stopped' })}
+        readOnly
         availableModels={CLAUDE_FALLBACK_MODELS}
         onSend={() => {}}
       />,
@@ -418,5 +419,73 @@ describe('renderer UI components', () => {
       /<input[^>]*disabled=""[^>]*data-testid="composer-input"/,
     );
     expect(html).toContain('billing#2 has stopped.');
+  });
+
+  it("Transcript shows a picked agent's conversation, with approvals inline", () => {
+    const html = renderToStaticMarkup(
+      <Transcript
+        entries={[{ time: 1, speaker: 'orchestrator', text: 'Home line' }]}
+        busy={false}
+        target="billing"
+        targetedAgent={baseAgent({
+          id: 'billing',
+          status: 'working',
+          activity: [
+            { time: 1, text: 'Task: Fix the failing test', kind: 'you' },
+            { time: 2, text: 'Looking at the tests.', kind: 'agent' },
+            { time: 3, text: 'Bash: npm test', kind: 'tool' },
+            { time: 4, text: 'Follow-up: also lint', kind: 'orchestrator' },
+          ],
+          approvals: [
+            {
+              id: 'a1',
+              action: 'run npm',
+              detail: 'Bash: npm install',
+              full: 'npm install',
+              time: 5,
+            },
+          ],
+        })}
+        availableModels={CLAUDE_FALLBACK_MODELS}
+        onSend={() => {}}
+      />,
+    );
+    expect(html).not.toContain('Home line');
+    expect(html).toContain('Fix the failing test');
+    expect(html).not.toContain('Task: ');
+    expect(html).toContain('data-testid="thread-you"');
+    expect(html).toContain('data-testid="thread-agent"');
+    expect(html).toContain('data-testid="thread-tool"');
+    expect(html).toContain('also lint');
+    expect(html).toContain('data-testid="thread-approval"');
+    expect(html).toContain('Wants to run npm');
+    expect(html).toContain('billing is working');
+  });
+
+  it('Transcript has dictation and voice-mode icons next to Send, with a status line', () => {
+    const voice = {
+      voiceOn: false,
+      dictating: true,
+      status: 'Dictating: your words land in the box',
+      onToggleVoice: () => {},
+      onToggleDictation: () => {},
+    };
+    const html = renderToStaticMarkup(
+      <Transcript
+        entries={[]}
+        busy={false}
+        availableModels={CLAUDE_FALLBACK_MODELS}
+        voice={voice}
+        onSend={() => {}}
+      />,
+    );
+    expect(html).toMatch(
+      /aria-pressed="true"[^>]*data-testid="dictation-toggle"/,
+    );
+    expect(html).toMatch(/aria-pressed="false"[^>]*data-testid="voice-toggle"/);
+    expect(html).toContain('Dictating: your words land in the box');
+    expect(html).toContain('Listening… your words land here');
+    // Home, with nothing picked.
+    expect(html).toContain('Talk to the orchestrator here');
   });
 });

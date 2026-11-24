@@ -111,6 +111,10 @@ let coreBridgeCleanup: (() => void) | undefined;
 // opened and the voice process (about 2 GB of speech models) is not running
 // until they do. Automated tests start with it on, for their fake mic.
 let voiceOn = false;
+// Dictation (the mic in the chat box): the voice process listens and what the
+// user says lands in the chat box; nothing is spoken. Never at the same time
+// as voice mode (voiceOn).
+let dictating = false;
 // Set once the app is quitting: voice is never started again after that.
 let quitting = false;
 let conversation: Conversation | undefined;
@@ -161,6 +165,7 @@ function state(): AppState {
     orchestratorBusy: orchestrator?.isBusy() ?? false,
     voice: voice?.state ?? { status: 'stopped' },
     voiceOn,
+    dictating,
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
     availableModels:
       availableModels.length > 0 ? availableModels : fallbackModels(),
@@ -351,6 +356,10 @@ async function startCore(): Promise<void> {
         current: () =>
           target && ('agent' in target ? target.agent : target.project),
         send: (_name, text) => sendToTarget(agents, projects(), target, text),
+      },
+      {
+        active: () => dictating,
+        text: (text) => mainWindow?.webContents.send('dictation', text),
       },
     );
     orchestrator.start();
@@ -794,25 +803,43 @@ function voiceProcess(): VoiceProcess {
 // nothing is spoken, and its memory is freed. Typing still works. On starts
 // it again (and retries after an error).
 let askedForMic = false;
-function setVoice(on: boolean): void {
+// Voice mode (a spoken conversation) or dictation (speech into the chat box),
+// or neither. The voice process runs for either, and stops for neither,
+// which frees the microphone and its memory.
+function setVoiceMode(mode: 'off' | 'dictation' | 'conversation'): void {
   if (quitting) return;
-  voiceOn = on;
-  if (on) {
-    // The macOS microphone prompt, the first time voice is turned on.
+  const wasSpeaking = voiceOn;
+  voiceOn = mode === 'conversation';
+  dictating = mode === 'dictation';
+  bridge.setSpeaking(voiceOn);
+  if (mode !== 'off') {
+    // The macOS microphone prompt, the first time voice is used.
     if (!TEST_MODE && !askedForMic && process.platform === 'darwin') {
       askedForMic = true;
       void systemPreferences.askForMediaAccess('microphone');
     }
     voiceProcess().start();
+    // Back from dictation to voice mode: ask again about requests the user
+    // never heard while the app was quiet.
+    if (voiceOn && !wasSpeaking && bridge.canSpeak) commands?.voiceBack();
   } else {
     void voice?.stop();
   }
   broadcast();
 }
 
+function setVoice(on: boolean): void {
+  setVoiceMode(on ? 'conversation' : dictating ? 'dictation' : 'off');
+}
+
 ipcMain.on('set-voice', (event, on: unknown) => {
   if (!fromApp(event) || typeof on !== 'boolean') return;
   setVoice(on);
+});
+
+ipcMain.on('set-dictation', (event, on: unknown) => {
+  if (!fromApp(event) || typeof on !== 'boolean') return;
+  setVoiceMode(on ? 'dictation' : voiceOn ? 'conversation' : 'off');
 });
 
 const createWindow = () => {

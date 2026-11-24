@@ -7,12 +7,13 @@ import {
   withCurrentModel,
 } from '../shared/models';
 import type {
+  ActivityEntry,
   AgentView,
   EffortLevel,
   ModelOption,
   TranscriptEntry,
 } from '../shared/types';
-import { ArrowUpIcon, MicIcon, XIcon } from './icons';
+import { ArrowUpIcon, MicIcon, WaveformIcon, XIcon } from './icons';
 
 const INHERIT = '';
 
@@ -23,12 +24,54 @@ const NEAR_BOTTOM = 48;
 const time = (t: number) =>
   new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
+// One line of an agent's activity as part of its conversation: who it is
+// from, and the words without the log's own prefix.
+export function threadLine(entry: ActivityEntry): {
+  role: 'you' | 'orchestrator' | 'agent' | 'tool' | 'note' | 'error';
+  label?: string;
+  text: string;
+} {
+  const text = entry.text.replace(/^(Task|Follow-up): /, '');
+  switch (entry.kind) {
+    case 'you':
+      return { role: 'you', label: 'You', text };
+    case 'task':
+    case 'orchestrator':
+      return { role: 'orchestrator', label: 'Orchestrator', text };
+    case 'agent':
+      return { role: 'agent', text };
+    case 'tool':
+      return { role: 'tool', text };
+    case 'error':
+      return { role: 'error', text };
+    case 'result':
+      return { role: 'note', text: 'Done.' };
+    default:
+      return { role: 'note', text: entry.text };
+  }
+}
+
+export type VoiceControls = {
+  // Voice mode: the spoken conversation.
+  voiceOn: boolean;
+  // Dictation: what the user says lands in the chat box.
+  dictating: boolean;
+  // A short status while either is on ("Listening", "Starting voice…").
+  status?: string;
+  onToggleVoice: () => void;
+  onToggleDictation: () => void;
+};
+
 export function Transcript(props: {
   entries: TranscriptEntry[];
   busy: boolean;
-  // The agent the user is talking to, if any.
+  // The project or agent the user is talking to (its name), if any: the pane
+  // then shows that agent's conversation instead of the orchestrator's.
   target?: string;
   targetedAgent?: AgentView;
+  // The picked agent has stopped: its conversation is read-only.
+  readOnly?: boolean;
+  voice?: VoiceControls;
   availableModels: ModelOption[];
   orchestratorModel?: string;
   orchestratorEffort?: EffortLevel;
@@ -42,12 +85,24 @@ export function Transcript(props: {
   // Follow new lines only while the user is at the bottom: scrolling up to
   // read stays put.
   const following = useRef(true);
-  const last = props.entries.at(-1);
+  const thread = props.target ? props.targetedAgent : undefined;
+  const lines = thread?.activity ?? [];
+  const last = props.target ? lines.at(-1) : props.entries.at(-1);
+  const count = props.target ? lines.length : props.entries.length;
 
   useLayoutEffect(() => {
     const el = list.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [last?.time, props.entries.length, props.busy]);
+  }, [last?.time, count, props.busy, props.target]);
+
+  // Dictation: the words the user said land in the box, to edit and send.
+  useEffect(
+    () =>
+      window.api.onDictation((text) =>
+        setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text)),
+      ),
+    [],
+  );
 
   useEffect(() => {
     const el = list.current;
@@ -79,8 +134,7 @@ export function Transcript(props: {
   const agent = props.target ? props.targetedAgent : undefined;
   // Talking to an agent that has stopped: read-only, like an archived
   // session. Clear the target to talk to the orchestrator again.
-  const targetStopped =
-    agent?.status === 'stopped' || agent?.status === 'error';
+  const targetStopped = props.readOnly === true;
   const activeModels = withCurrentModel(
     props.availableModels,
     agent ? agent.model : props.orchestratorModel,
@@ -130,7 +184,7 @@ export function Transcript(props: {
       const nextEfforts = supportedEffortsFor(activeModels, effectiveModel);
       const keepEffort = agent.effort && nextEfforts.includes(agent.effort);
       window.api.setAgentModel(
-        props.target,
+        agent.id,
         nextModel,
         agent.effort && !keepEffort ? null : undefined,
       );
@@ -150,7 +204,7 @@ export function Transcript(props: {
   const changeEffort = (value: string) => {
     const nextEffort = value === INHERIT ? null : (value as EffortLevel);
     if (agent && props.target) {
-      window.api.setAgentModel(props.target, agent.model, nextEffort);
+      window.api.setAgentModel(agent.id, agent.model, nextEffort);
       return;
     }
     window.api.setOrchestratorModel(props.orchestratorModel, nextEffort);
@@ -160,17 +214,24 @@ export function Transcript(props: {
     <section className="transcript" aria-label="Conversation">
       <header className="transcript-header">
         <div className="transcript-title-row">
-          <h2 className="pane-title">Conversation</h2>
+          <h2 className="pane-title">{props.target ?? 'Home'}</h2>
           {props.target && (
             <span className="target-pill" data-testid="target-bar">
               <span className="target-pill-label">
-                Talking to <strong>{props.target}</strong>
+                {thread ? (
+                  <>
+                    Talking to <strong>{thread.id}</strong>
+                  </>
+                ) : (
+                  'New conversation'
+                )}
               </span>
               <button
                 type="button"
                 className="target-pill-clear"
                 onClick={clearTarget}
-                aria-label="Stop talking to this agent"
+                aria-label="Back to Home"
+                title="Back to Home"
                 data-testid="clear-target"
               >
                 <XIcon size={12} />
@@ -181,53 +242,153 @@ export function Transcript(props: {
       </header>
 
       <div className="messages" ref={list} data-testid="messages">
-        {props.entries.length === 0 && (
-          <div className="messages-empty">
-            <p className="messages-empty-title">Ready to coordinate</p>
-            <p className="messages-empty-hint">
-              Say or type what you want, for example “start an agent in billing
-              to fix the failing test”.
-            </p>
-          </div>
-        )}
-        {props.entries.map((entry, i) => (
-          <div
-            key={`${entry.time}-${i}`}
-            className={`message ${entry.speaker}${entry.tone ? ` ${entry.tone}` : ''}`}
-          >
-            {entry.speaker !== 'system' && (
-              <div className="meta">
-                <strong>{LABEL[entry.speaker]}</strong>
-                {entry.via === 'voice' && (
-                  <span className="via" title="Spoken via microphone">
-                    <MicIcon size={10} />
-                    <span>spoken</span>
-                  </span>
-                )}
-                <time>{time(entry.time)}</time>
+        {props.target ? (
+          <>
+            {lines.length === 0 && (
+              <div className="messages-empty">
+                <p className="messages-empty-title">{props.target}</p>
+                <p className="messages-empty-hint">
+                  Say or type what to do, and an agent starts in {props.target}.
+                  It can only reach that project&apos;s folder.
+                </p>
               </div>
             )}
-            <div className="message-bubble">
-              <p>{entry.text}</p>
-            </div>
-          </div>
-        ))}
-        {props.busy && (
-          <div className="thinking-indicator" aria-live="polite">
-            <span className="thinking-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-            <span>Orchestrator is thinking…</span>
-          </div>
+            {lines.map((entry, i) => {
+              const line = threadLine(entry);
+              if (line.role === 'tool' || line.role === 'note')
+                return (
+                  <div
+                    key={`${entry.time}-${i}`}
+                    className={`thread-${line.role}`}
+                    data-testid={`thread-${line.role}`}
+                  >
+                    {line.text}
+                  </div>
+                );
+              const speaker =
+                line.role === 'you'
+                  ? 'you'
+                  : line.role === 'error'
+                    ? 'system'
+                    : 'orchestrator';
+              return (
+                <div
+                  key={`${entry.time}-${i}`}
+                  className={`message ${speaker}${line.role === 'error' ? ' error' : ''}${line.role === 'agent' ? ' agent' : ''}`}
+                  data-testid={`thread-${line.role}`}
+                >
+                  {line.role !== 'error' && (
+                    <div className="meta">
+                      <strong>{line.label ?? thread?.id}</strong>
+                      <time>{time(entry.time)}</time>
+                    </div>
+                  )}
+                  <div className="message-bubble">
+                    <p>{line.text}</p>
+                  </div>
+                </div>
+              );
+            })}
+            {thread?.approvals.map((approval) => (
+              <div
+                key={approval.id}
+                className="thread-approval"
+                data-testid="thread-approval"
+              >
+                <p className="thread-approval-title">
+                  Wants to {approval.action}
+                </p>
+                <pre>{approval.full}</pre>
+                <div className="approval-actions">
+                  <button
+                    type="button"
+                    className="btn-allow"
+                    onClick={() =>
+                      window.api.answerApproval(thread.id, approval.id, true)
+                    }
+                  >
+                    Allow
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-deny"
+                    onClick={() =>
+                      window.api.answerApproval(thread.id, approval.id, false)
+                    }
+                  >
+                    Deny
+                  </button>
+                </div>
+              </div>
+            ))}
+            {(thread?.status === 'working' ||
+              thread?.status === 'starting') && (
+              <div className="thinking-indicator" aria-live="polite">
+                <span className="thinking-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+                <span>{thread.id} is working…</span>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {props.entries.length === 0 && (
+              <div className="messages-empty">
+                <p className="messages-empty-title">Home</p>
+                <p className="messages-empty-hint">
+                  Talk to the orchestrator here, for example “start an agent in
+                  billing to fix the failing test”, or pick a project on the
+                  left to talk to it.
+                </p>
+              </div>
+            )}
+            {props.entries.map((entry, i) => (
+              <div
+                key={`${entry.time}-${i}`}
+                className={`message ${entry.speaker}${entry.tone ? ` ${entry.tone}` : ''}`}
+              >
+                {entry.speaker !== 'system' && (
+                  <div className="meta">
+                    <strong>{LABEL[entry.speaker]}</strong>
+                    {entry.via === 'voice' && (
+                      <span className="via" title="Spoken via microphone">
+                        <MicIcon size={10} />
+                        <span>spoken</span>
+                      </span>
+                    )}
+                    <time>{time(entry.time)}</time>
+                  </div>
+                )}
+                <div className="message-bubble">
+                  <p>{entry.text}</p>
+                </div>
+              </div>
+            ))}
+            {props.busy && (
+              <div className="thinking-indicator" aria-live="polite">
+                <span className="thinking-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+                <span>Orchestrator is thinking…</span>
+              </div>
+            )}
+          </>
         )}
       </div>
 
       <div className="composer-dock">
         <div className="chat-controls" data-testid="chat-model-bar">
           <span className="chat-target">
-            {agent && props.target ? `Agent: ${props.target}` : 'Orchestrator'}
+            {agent
+              ? `Agent: ${agent.id}`
+              : props.target
+                ? props.target
+                : 'Orchestrator'}
           </span>
           <div className="chat-selects">
             <select
@@ -285,9 +446,11 @@ export function Transcript(props: {
             placeholder={
               targetStopped
                 ? `${props.target} has stopped. Clear the target to talk to the orchestrator.`
-                : props.target
-                  ? `Message ${props.target}…`
-                  : 'Talk to the orchestrator…'
+                : props.voice?.dictating
+                  ? 'Listening… your words land here'
+                  : props.target
+                    ? `Message ${props.target}…`
+                    : 'Talk to the orchestrator…'
             }
             disabled={targetStopped}
             data-testid="composer-input"
@@ -298,6 +461,44 @@ export function Transcript(props: {
             }
             autoFocus
           />
+          {props.voice && (
+            <>
+              <button
+                type="button"
+                className={`composer-icon${props.voice.dictating ? ' active' : ''}`}
+                onClick={props.voice.onToggleDictation}
+                aria-pressed={props.voice.dictating}
+                aria-label={
+                  props.voice.dictating ? 'Stop dictation' : 'Dictate'
+                }
+                title={
+                  props.voice.dictating
+                    ? 'Stop dictation'
+                    : 'Dictate: speak, and your words land here'
+                }
+                data-testid="dictation-toggle"
+              >
+                <MicIcon size={15} />
+              </button>
+              <button
+                type="button"
+                className={`composer-icon${props.voice.voiceOn ? ' active' : ''}`}
+                onClick={props.voice.onToggleVoice}
+                aria-pressed={props.voice.voiceOn}
+                aria-label={
+                  props.voice.voiceOn ? 'End voice mode' : 'Voice mode'
+                }
+                title={
+                  props.voice.voiceOn
+                    ? 'End voice mode'
+                    : 'Voice mode: talk with the app out loud'
+                }
+                data-testid="voice-toggle"
+              >
+                <WaveformIcon size={15} />
+              </button>
+            </>
+          )}
           <button
             type="submit"
             className="composer-send"
@@ -308,6 +509,11 @@ export function Transcript(props: {
             <ArrowUpIcon size={15} />
           </button>
         </form>
+        {props.voice?.status && (
+          <p className="composer-status" data-testid="voice-state">
+            {props.voice.status}
+          </p>
+        )}
       </div>
     </section>
   );

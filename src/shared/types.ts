@@ -56,7 +56,19 @@ export type ApprovalView = {
   time: number;
 };
 
-export type ActivityEntry = { time: number; text: string };
+// One line of an agent's activity. kind says who it is from, so the chat pane
+// can show the agent's conversation: the task and your messages, the
+// orchestrator's, the agent's replies, its tool calls, and the rest.
+export type ActivityKind =
+  | 'task'
+  | 'you'
+  | 'orchestrator'
+  | 'agent'
+  | 'tool'
+  | 'result'
+  | 'error'
+  | 'note';
+export type ActivityEntry = { time: number; text: string; kind?: ActivityKind };
 
 export type AgentView = {
   // Unique agent/subagent identifier (for the first agent in a project this
@@ -116,6 +128,9 @@ export type AppState = {
   // Whether the user turned voice on (it starts off). Off: no microphone, no
   // speech, no voice process.
   voiceOn: boolean;
+  // Whether the user is dictating: the mic in the chat box is on, and what
+  // they say lands in the chat box instead of being sent. Never with voiceOn.
+  dictating: boolean;
   // The mode new agents get when neither they nor their project set one.
   globalMode: Mode;
   // Models the Claude SDK offers (supportedModels()).
@@ -168,6 +183,10 @@ export type RendererApi = {
   // The voice switch: on starts the voice process (and the microphone),
   // off stops it and releases the microphone.
   setVoice(on: boolean): void;
+  // Dictation: on starts the voice process if needed; what the user says
+  // then arrives through onDictation instead of being sent.
+  setDictation(on: boolean): void;
+  onDictation(callback: (text: string) => void): () => void;
   // The Settings panel saves maxAgents and the model/effort
   // defaults. Projects are added with addProject.
   saveSettings(change: SettingsChange): void;

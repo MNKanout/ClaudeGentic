@@ -118,6 +118,7 @@ export function sendToTarget(
   try {
     agents.start(project.name, projectFolder(project), text, {
       newAgent: true,
+      fromHuman: true,
     });
     return true;
   } catch (err) {

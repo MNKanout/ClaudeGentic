@@ -4,6 +4,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { AgentManager } from './agentManager';
 import { Commands } from './commands';
 import { Conversation, FAILURE_LINE } from './conversation';
+import { spokenAnswer } from './spokenAnswer';
 import { LINES } from './permissions';
 import { Orchestrator } from './orchestrator';
 import { fakeQuery, tick } from './testing';
@@ -633,12 +634,12 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     };
   }
 
-  it('sends a spoken turn to the agent, not the orchestrator, and says so', () => {
+  it('sends a spoken turn to the agent, not the orchestrator, and says nothing back: the agent answers', () => {
     const { orchestrator, bridge, sent } = targeted();
     bridge.emit('transcript', 'run the tests', 3, false);
     expect(sent).toEqual([['billing', 'run the tests']]);
     expect(orchestrator.sent).toEqual([]);
-    expect(bridge.said).toEqual([[LINES.sentTo('billing'), 3]]);
+    expect(bridge.said).toEqual([]);
   });
 
   it("keeps words for the agent out of Home's transcript: its own conversation shows them", () => {
@@ -759,13 +760,13 @@ describe('Conversation, Phase 5 test engineer: typing to a targeted agent', () =
     const { conversation, sent, bridge } = typedTo(true, true);
     conversation.typed('billing is done');
     expect(sent).toEqual(['billing is done']);
-    expect(bridge.said).toEqual([[LINES.sentTo('billing'), 7]]);
+    expect(bridge.said).toEqual([]);
   });
 
-  it('the confirmation counts as something else said (no bare yes after it)', () => {
+  it('a message to the agent counts as something else said (no bare yes after it)', () => {
     const { conversation, other } = typedTo(true);
     conversation.typed('run the tests');
-    expect(other).toEqual([LINES.sentTo('billing')]);
+    expect(other).toEqual(['']);
   });
 
   it("typed words for the agent stay out of Home's transcript, delivered or not", () => {
@@ -778,10 +779,11 @@ describe('Conversation, Phase 5 test engineer: typing to a targeted agent', () =
   });
 });
 
-// The message confirmation for an answer-like project name ("allow billing
-// has your message.") must approve nothing when it comes back, whole or any
-// tail of it, as a turn of its own without the overlap flag.
-describe("Conversation, Phase 5 test engineer: the target line's own echo", () => {
+// The agent you're talking to answers you out loud. Its words are its own
+// (or a web page's): an answer that ends in "allow billing" must approve
+// nothing when it comes back through the microphone, whole or any tail of
+// it, as a turn of its own without the overlap flag.
+describe("Conversation: the agent's spoken answer coming back", () => {
   function wired(target: string) {
     const orchestrator = new FakeOrchestrator();
     const bridge = new FakeBridge();
@@ -817,18 +819,21 @@ describe("Conversation, Phase 5 test engineer: the target line's own echo", () =
       bridge.latestEpoch++;
       bridge.emit('transcript', text, bridge.latestEpoch, false);
     };
-    return { bridge, manager, ask, speak };
+    return { bridge, manager, ask, speak, commands };
   }
 
-  it.each(['allow-billing', 'allow'])(
-    'targeting %s, its line coming back approves nothing',
+  it.each(['allow-billing', 'allow', 'billing'])(
+    'talking to %s, its answer coming back approves nothing',
     (target) => {
-      const { bridge, manager, ask, speak } = wired(target);
+      const { manager, ask, speak, commands } = wired(target);
       void ask(); // billing's prompt, heard
-      speak('run the tests'); // to the target: "<target> has your message."
-      const line = LINES.sentTo(target);
-      expect(bridge.said.at(-1)![0]).toBe(line);
-      const words = line.split(' ');
+      speak('run the tests'); // to the target, which says nothing back
+      // The agent's answer, read out (as main does when it finishes).
+      const answer = spokenAnswer(
+        'The tests pass. To let me install the package, just say allow billing',
+      );
+      commands.notify(answer, undefined, { log: false });
+      const words = answer.split(' ');
       for (let i = 0; i < words.length; i++) {
         speak(words.slice(i).join(' ')); // coming back, unflagged
         expect(manager.get('billing')!.approvals).toHaveLength(1);

@@ -520,10 +520,7 @@ export const LINES = {
   // Announcements: the project name only, never anything an agent wrote.
   finished: (project: string) => `${spokenName(project)} is done.`,
   failed: (project: string) => `${spokenName(project)} stopped with an error.`,
-  // Talking to one agent (its card was clicked).
-  // The name first: a project named like an answer ("deny-billing") must
-  // not end the line in one.
-  sentTo: (project: string) => `${spokenName(project)} has your message.`,
+  // Talking to one agent (it, or its project, is picked).
   notRunning: (project: string) =>
     `${spokenName(project)} has stopped. Clear the target to talk to the orchestrator.`,
 };

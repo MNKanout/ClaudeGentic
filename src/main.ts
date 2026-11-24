@@ -51,6 +51,7 @@ import {
   userClaudeMd,
 } from './main/projects';
 import { LINES } from './main/permissions';
+import { finishSpeech } from './main/spokenAnswer';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, createToolHandlers } from './main/tools';
@@ -338,11 +339,19 @@ async function startCore(): Promise<void> {
     bridge.off('session-up', onVoiceBack);
   };
 
-  // A short announcement when an agent finishes, never its own words.
-  manager.on('finished', (project: string, outcome: Outcome) =>
-    outcome === 'done'
-      ? commands?.notify(LINES.finished(project))
-      : commands?.notify(LINES.failed(project), 'error'),
+  // When an agent finishes: the one you're talking to (it, or its project,
+  // is picked) answers you itself, read out; any other gets a short
+  // announcement. Both go through the echo checks in commands.
+  manager.on(
+    'finished',
+    (id: string, outcome: Outcome, answer: string | undefined) => {
+      const project = manager?.get(id)?.project;
+      const focused =
+        !!target &&
+        ('agent' in target ? target.agent === id : target.project === project);
+      const { text, tone, log } = finishSpeech(id, outcome, answer, focused);
+      commands?.notify(text, tone, { log });
+    },
   );
   orchestrator.on('reply', (text: string) =>
     addTranscript('orchestrator', text),

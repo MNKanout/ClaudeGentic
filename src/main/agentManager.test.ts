@@ -83,6 +83,36 @@ describe('AgentManager', () => {
     ]);
   });
 
+  it("keeps the agent's whole answer, line breaks and all, and passes it on when it finishes", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    const finished: unknown[][] = [];
+    manager.on('finished', (...args: unknown[]) => finished.push(args));
+    manager.start('billing', '/dev/billing', 'explain');
+    const session = sessions[0];
+    session.emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    const answer = `Here is what I found.\n\n- one\n- two\n\n${'More detail. '.repeat(60)}`;
+    session.emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: answer }] },
+    });
+    session.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: answer,
+    });
+    await tick();
+
+    const view = manager.get('billing')!;
+    // Shown once, in full, with its line breaks (the card keeps a short one).
+    expect(view.activity.map((e) => e.kind)).toEqual(['task', 'result']);
+    expect(view.activity[1].text).toBe(`Finished: ${answer.trim()}`);
+    expect(view.lastResult!.length).toBeLessThanOrEqual(300);
+    expect(finished).toEqual([['billing', 'done', answer]]);
+  });
+
   it('turns a second start on a running agent into a follow-up', async () => {
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn);

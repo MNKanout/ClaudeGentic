@@ -452,7 +452,11 @@ export function AgentCard({
               {logs.map((entry, i) => (
                 <li key={`${entry.time}-${i}`}>
                   <time>{time(entry.time)}</time>
-                  <span>{entry.text}</span>
+                  <span>
+                    {entry.text.length > 300
+                      ? `${entry.text.slice(0, 299)}…`
+                      : entry.text}
+                  </span>
                 </li>
               ))}
             </ul>

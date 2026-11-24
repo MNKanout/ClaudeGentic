@@ -1027,7 +1027,6 @@ describe('Phase 5 lines, test engineer', () => {
   const phase5 = (project: string) => [
     LINES.finished(project),
     LINES.failed(project),
-    LINES.sentTo(project),
     LINES.notRunning(project),
   ];
 
@@ -1046,18 +1045,6 @@ describe('Phase 5 lines, test engineer', () => {
     expect(LINES.failed('vo-sandbox')).toBe(
       'vo sandbox stopped with an error.',
     );
-    expect(LINES.sentTo('vo-sandbox')).toBe('vo sandbox has your message.');
-  });
-
-  // Fixed in round 1: the name comes first, so a project named like an
-  // answer ("allow-billing") no longer ends the line in a named allow.
-  it('the message confirmation ends in no answer, whatever the project is called', () => {
-    const agents = ['billing', 'allow', 'allow-billing', 'deny-billing'];
-    for (const project of agents)
-      for (const tail of tails(LINES.sentTo(project))) {
-        expect(parseAnswer(tail, agents), tail).toBeUndefined();
-        expect(parseModeCommand(tail, agents), tail).toBeUndefined();
-      }
   });
 
   it('the other Phase 5 lines end in no answer for answer-like names', () => {

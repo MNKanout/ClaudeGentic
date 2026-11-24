@@ -1,99 +1,135 @@
 import { describe, expect, it } from 'vitest';
 import { LINES } from './permissions';
 import {
-  ANSWER_ON_SCREEN,
   MAX_SPOKEN_CHARS,
-  REST_ON_SCREEN,
+  ONLY_CODE,
+  detailParts,
+  MORE_OFFER,
   finishSpeech,
-  spokenAnswer,
+  speakableSentences,
+  summaryLine,
 } from './spokenAnswer';
 
-describe('spokenAnswer', () => {
-  it('reads a short plain answer as it is', () => {
-    expect(spokenAnswer('pong')).toBe('pong');
-    expect(spokenAnswer('All 12 tests pass. Nothing else to do.')).toBe(
-      'All 12 tests pass. Nothing else to do.',
-    );
-  });
+const LONG = [
+  '## What I did',
+  'I fixed the failing test in **math_utils.py**. The bug was an off-by-one.',
+  '',
+  '```python',
+  'def add(a, b):',
+  '    return a + b',
+  '```',
+  '',
+  '- changed `add`',
+  '- added a test',
+  '',
+  'Everything passes now. I did not touch the README. Next, you could add CI. See [the docs](https://example.com).',
+].join('\n');
 
-  it('leaves code, lists and tables for the screen, and says so', () => {
-    const answer = [
-      '## Summary',
-      'I fixed the failing test in **math_utils.py**.',
-      '',
-      '```python',
-      'def add(a, b):',
-      '    return a + b',
-      '```',
-      '',
-      '- changed `add`',
-      '- added a test',
-      '',
-      '| file | change |',
-      '| --- | --- |',
-    ].join('\n');
-    expect(spokenAnswer(answer)).toBe(
-      `I fixed the failing test in math_utils.py. ${REST_ON_SCREEN}`,
-    );
-  });
-
-  it('keeps the first few sentences of a long answer', () => {
-    const answer =
-      'One is done. Two is done. Three is done. Four is done. Five is done.';
-    expect(spokenAnswer(answer)).toBe(
-      `One is done. Two is done. Three is done. ${REST_ON_SCREEN}`,
-    );
+describe('speaking an answer', () => {
+  it('reads plain sentences, list items and headings included, without code or markdown', () => {
+    const { sentences, hadCode } = speakableSentences(LONG);
+    expect(hadCode).toBe(true);
+    expect(sentences).toEqual([
+      'What I did.',
+      'I fixed the failing test in math_utils.py.',
+      'The bug was an off-by-one.',
+      'changed add.',
+      'added a test.',
+      'Everything passes now.',
+      'I did not touch the README.',
+      'Next, you could add CI.',
+      'See the docs.',
+    ]);
   });
 
   it("doesn't end a sentence at a file name or an abbreviation", () => {
-    expect(spokenAnswer('I read README.md and e.g. the notes. All good.')).toBe(
-      'I read README.md and e.g. the notes. All good.',
-    );
-  });
-
-  it('cuts one very long sentence at a word', () => {
-    const said = spokenAnswer(`This ${'word '.repeat(200)}ends here.`);
-    expect(said.endsWith(`… ${REST_ON_SCREEN}`)).toBe(true);
-    expect(said.length).toBeLessThan(
-      MAX_SPOKEN_CHARS + REST_ON_SCREEN.length + 3,
-    );
-  });
-
-  it('says links as "a link" and drops markdown marks', () => {
     expect(
-      spokenAnswer(
-        'See [the docs](https://example.com) or https://x.dev/a. *Done*.',
-      ),
-    ).toBe('See the docs or a link Done.');
+      speakableSentences('I read README.md and e.g. the notes. All good.')
+        .sentences,
+    ).toEqual(['I read README.md and e.g. the notes.', 'All good.']);
   });
 
-  it('says the answer is on screen when nothing in it is speakable', () => {
-    expect(spokenAnswer('```\ncode only\n```')).toBe(ANSWER_ON_SCREEN);
-    expect(spokenAnswer('')).toBe(ANSWER_ON_SCREEN);
+  it('splits the answer into parts of a few sentences, to read on "more"', () => {
+    const parts = detailParts(speakableSentences(LONG).sentences);
+    expect(parts).toEqual([
+      'What I did. I fixed the failing test in math_utils.py. The bug was an off-by-one.',
+      'changed add. added a test. Everything passes now.',
+      'I did not touch the README. Next, you could add CI. See the docs.',
+    ]);
+    for (const part of parts)
+      expect(part.length).toBeLessThanOrEqual(MAX_SPOKEN_CHARS);
   });
 });
 
-describe('finishSpeech', () => {
-  it('reads the answer of the agent you are talking to, not at Home', () => {
-    expect(finishSpeech('billing', 'done', 'All set.', true)).toEqual({
-      text: 'All set.',
+describe('what the app says when an agent finishes', () => {
+  it('reads a short answer from the agent you are talking to as it is', () => {
+    expect(
+      finishSpeech(
+        'billing',
+        'done',
+        'All 12 tests pass. Nothing else to do.',
+        true,
+      ),
+    ).toEqual({
+      kind: 'say',
+      text: 'All 12 tests pass. Nothing else to do.',
       log: false,
     });
   });
 
-  it('announces any other agent briefly, at Home', () => {
-    expect(finishSpeech('billing', 'done', 'All set.', false)).toEqual({
+  it('summarizes a long one, keeping the whole answer in parts for "more details"', () => {
+    const speech = finishSpeech('billing', 'done', LONG, true);
+    expect(speech.kind).toBe('summarize');
+    if (speech.kind === 'summarize') {
+      expect(speech.answer).toBe(LONG);
+      expect(speech.parts).toHaveLength(3);
+    }
+  });
+
+  it('never points at the screen', () => {
+    for (const answer of [LONG, '```\ncode only\n```', '', 'Short.'])
+      expect(
+        JSON.stringify(finishSpeech('billing', 'done', answer, true)),
+      ).not.toMatch(/screen/i);
+    expect(
+      finishSpeech('billing', 'done', '```\ncode only\n```', true),
+    ).toMatchObject({ text: ONLY_CODE });
+  });
+
+  it('announces any other agent briefly at Home, and an error the same way', () => {
+    expect(finishSpeech('billing', 'done', LONG, false)).toEqual({
+      kind: 'say',
       text: LINES.finished('billing'),
       log: true,
     });
-  });
-
-  it('says an error the same way, focused or not', () => {
     for (const focused of [true, false])
       expect(finishSpeech('billing', 'error', undefined, focused)).toEqual({
+        kind: 'say',
         text: LINES.failed('billing'),
         tone: 'error',
         log: true,
       });
+  });
+});
+
+describe('after the summary', () => {
+  it('offers the details when there is more to read', () => {
+    expect(summaryLine('I fixed the test. All six pass.', true)).toEqual({
+      text: `I fixed the test. All six pass. ${MORE_OFFER}`,
+      offer: true,
+    });
+    expect(summaryLine('All six pass.', false)).toEqual({
+      text: 'All six pass.',
+      offer: false,
+    });
+  });
+
+  it("doesn't offer them after the agent's own question, so the answer goes to the agent", () => {
+    for (const said of [
+      'All six pass. Do you want me to add type hints?',
+      'Shall I go on? ',
+      'Which one: "A or B?"',
+    ])
+      expect(summaryLine(said, true)).toEqual({ text: said, offer: false });
   });
 });

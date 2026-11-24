@@ -73,7 +73,9 @@ import {
   sendToTarget,
   userClaudeMd,
 } from './main/projects';
-import { finishSpeech } from './main/spokenAnswer';
+import { finishSpeech, summaryLine } from './main/spokenAnswer';
+import { SpokenDetails } from './main/spokenDetails';
+import { Summarizer } from './main/summarizer';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, createToolHandlers } from './main/tools';
@@ -426,6 +428,9 @@ async function startCore(): Promise<void> {
     bridge.off('session-up', onVoiceBack);
   };
 
+  const summarizer = new Summarizer(queryFn, RUN_CLAUDE_DIR);
+  const spokenDetails = new SpokenDetails();
+
   // When an agent finishes: the one you're talking to (it, or its project,
   // is picked) answers you itself, read out; any other gets a short
   // announcement. Both go through the echo checks in commands.
@@ -436,8 +441,23 @@ async function startCore(): Promise<void> {
       const focused =
         !!target &&
         ('agent' in target ? target.agent === id : target.project === project);
-      const { text, tone, log } = finishSpeech(id, outcome, answer, focused);
-      commands?.notify(text, tone, { log });
+      const speech = finishSpeech(id, outcome, answer, focused);
+      if (speech.kind === 'say') {
+        commands?.notify(speech.text, speech.tone, { log: speech.log });
+        return;
+      }
+      // A long answer: a spoken summary, then "Do you want more details?".
+      // Without a summary (too slow, or no login), its first part instead.
+      const who = targetName();
+      void summarizer.summarize(speech.answer).then((summary) => {
+        const next = summary ? 0 : 1;
+        const { text, offer } = summaryLine(
+          summary ?? speech.parts[0],
+          next < speech.parts.length,
+        );
+        commands?.notify(text, undefined, { log: false });
+        if (offer && who) spokenDetails.offer(who, speech.parts, next);
+      });
     },
   );
   orchestrator.on('reply', (text: string) =>
@@ -471,6 +491,7 @@ async function startCore(): Promise<void> {
         active: () => dictating,
         text: (text) => mainWindow?.webContents.send('dictation', text),
       },
+      spokenDetails,
     );
     orchestrator.start();
   }

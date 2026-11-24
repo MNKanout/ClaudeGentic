@@ -108,7 +108,10 @@ describe('renderer UI components', () => {
     expect(opusHtml).toContain('data-testid="agent-effort"');
     expect(opusHtml).toContain('Default (Sonnet)');
     expect(opusHtml).toContain('Default (Medium)');
-    expect(opusHtml).toContain('<option value="xhigh" selected="">Extra high');
+    expect(opusHtml).toMatch(
+      /aria-selected="true" class="dropdown-option[^"]*" data-testid="agent-effort-option-xhigh"><span class="dropdown-option-label">Extra high/,
+    );
+    expect(opusHtml).toMatch(/data-testid="agent-effort" data-value="xhigh"/);
     // Idle agents do not show Stop button.
     expect(opusHtml).not.toContain('data-testid="stop-agent"');
 
@@ -287,7 +290,9 @@ describe('renderer UI components', () => {
     expect(targetedHtml).toContain('Default (Sonnet)');
     expect(targetedHtml).toContain('Default (Low)');
     expect(targetedHtml).toContain('data-testid="chat-effort"');
-    expect(targetedHtml).toContain('<option value="xhigh">Extra high</option>');
+    expect(targetedHtml).toMatch(
+      /data-testid="chat-effort-option-xhigh"><span class="dropdown-option-label">Extra high<\/span>/,
+    );
   });
 
   it("shows the agent's answer in its conversation, not just that it's done", () => {

@@ -15,6 +15,7 @@ import type {
 } from '../shared/types';
 import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, MicOffIcon, WaveformIcon, XIcon } from './icons';
+import { Dropdown } from './Dropdown';
 import { RecordingWave } from './RecordingWave';
 
 const INHERIT = '';
@@ -438,51 +439,53 @@ export function Transcript(props: {
                 : 'Orchestrator'}
           </span>
           <div className="chat-selects">
-            <select
-              value={modelSelectValue}
-              onChange={(event) => changeModel(event.target.value)}
-              aria-label={
+            <Dropdown
+              size="sm"
+              label={
                 agent && props.target
                   ? `${props.target} model`
                   : 'Orchestrator model'
               }
-              data-testid="chat-model"
-            >
-              {agent && (
-                <option value={INHERIT}>
-                  Default (
-                  {modelDisplayName(activeModels, props.defaultAgentModel)})
-                </option>
-              )}
-              {activeModels.map((model) => (
-                <option key={model.id} value={model.id}>
-                  {model.name}
-                </option>
-              ))}
-            </select>
+              value={modelSelectValue}
+              onChange={changeModel}
+              options={[
+                ...(agent
+                  ? [
+                      {
+                        value: INHERIT,
+                        label: `Default (${modelDisplayName(activeModels, props.defaultAgentModel)})`,
+                      },
+                    ]
+                  : []),
+                ...activeModels.map((model) => ({
+                  value: model.id,
+                  label: model.name,
+                })),
+              ]}
+              testId="chat-model"
+            />
             {efforts.length > 0 && (
-              <select
-                value={effortSelectValue}
-                onChange={(event) => changeEffort(event.target.value)}
-                aria-label={
+              <Dropdown
+                size="sm"
+                label={
                   agent && props.target
                     ? `${props.target} thinking effort`
                     : 'Orchestrator thinking effort'
                 }
-                data-testid="chat-effort"
-              >
-                <option value={INHERIT}>
-                  Default
-                  {agent && usableDefaultEffort
-                    ? ` (${EFFORT_LABEL[usableDefaultEffort]})`
-                    : ''}
-                </option>
-                {efforts.map((level) => (
-                  <option key={level} value={level}>
-                    {EFFORT_LABEL[level]}
-                  </option>
-                ))}
-              </select>
+                value={effortSelectValue}
+                onChange={changeEffort}
+                options={[
+                  {
+                    value: INHERIT,
+                    label: `Default${agent && usableDefaultEffort ? ` (${EFFORT_LABEL[usableDefaultEffort]})` : ''}`,
+                  },
+                  ...efforts.map((level) => ({
+                    value: level,
+                    label: EFFORT_LABEL[level],
+                  })),
+                ]}
+                testId="chat-effort"
+              />
             )}
           </div>
         </div>

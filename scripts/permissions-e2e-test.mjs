@@ -66,9 +66,14 @@ const chooseMode = (value) =>
       if (!el) await new Promise((r) => setTimeout(r, 50));
     }
     if (!el) return false;
-    const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-    set.call(el, ${JSON.stringify(value)});
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    // The mode dropdown: open it, then click the choice, as a person would.
+    el.click();
+    await new Promise((r) => setTimeout(r, 50));
+    const option = card.querySelector(
+      '[data-testid="agent-mode-option-' + ${JSON.stringify(value)} + '"]',
+    );
+    if (!option) return false;
+    option.click();
     return true;
   })()`);
 const click = (selector) =>

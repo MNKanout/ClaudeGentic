@@ -220,3 +220,19 @@ export function RefreshIcon(props: IconProps & { size?: number }) {
     </Icon>
   );
 }
+
+export function CheckIcon(props: IconProps & { size?: number }) {
+  return (
+    <Icon {...props}>
+      <path d="M20 6 9 17l-5-5" />
+    </Icon>
+  );
+}
+
+export function MinusIcon(props: IconProps & { size?: number }) {
+  return (
+    <Icon {...props}>
+      <path d="M5 12h14" />
+    </Icon>
+  );
+}

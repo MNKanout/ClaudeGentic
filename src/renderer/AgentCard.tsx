@@ -1,4 +1,5 @@
 import { Avatar, avatarState } from './Avatar';
+import { Dropdown } from './Dropdown';
 import { useState } from 'react';
 import {
   EFFORT_LABEL,
@@ -342,62 +343,67 @@ export function AgentCard({
       {showControls && !stopped && (
         <div className="card-drawer card-controls-drawer">
           <div className="drawer-grid">
-            <label className="mode-control">
+            <div className="mode-control">
               <span>Mode</span>
-              <select
+              <Dropdown
+                size="sm"
+                label={`${agent.name} mode`}
                 value={agent.modeSource === 'agent' ? agent.mode : INHERIT}
-                onChange={(event) => choose(event.target.value)}
-                data-testid="agent-mode"
-              >
-                <option value={INHERIT}>
-                  Default ({MODE_NAME[agent.defaultMode]})
-                </option>
-                {MODES.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {MODE_NAME[mode]}
-                    {mode === 'bypass' ? '…' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="mode-control">
+                onChange={choose}
+                options={[
+                  {
+                    value: INHERIT,
+                    label: `Default (${MODE_NAME[agent.defaultMode]})`,
+                  },
+                  ...MODES.map((mode) => ({
+                    value: mode,
+                    label: `${MODE_NAME[mode]}${mode === 'bypass' ? '…' : ''}`,
+                  })),
+                ]}
+                testId="agent-mode"
+              />
+            </div>
+            <div className="mode-control">
               <span>Model</span>
-              <select
+              <Dropdown
+                size="sm"
+                label={`${agent.name} model`}
                 value={modelValue}
-                onChange={(event) => changeModel(event.target.value)}
-                data-testid="agent-model"
-              >
-                <option value={INHERIT}>
-                  Default ({modelDisplayName(models, defaultModel)})
-                </option>
-                {models.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={changeModel}
+                options={[
+                  {
+                    value: INHERIT,
+                    label: `Default (${modelDisplayName(models, defaultModel)})`,
+                  },
+                  ...models.map((model) => ({
+                    value: model.id,
+                    label: model.name,
+                  })),
+                ]}
+                testId="agent-model"
+              />
+            </div>
             {efforts.length > 0 && (
-              <label className="mode-control">
+              <div className="mode-control">
                 <span>Thinking</span>
-                <select
+                <Dropdown
+                  size="sm"
+                  label={`${agent.name} thinking effort`}
                   value={effortValue}
-                  onChange={(event) => changeEffort(event.target.value)}
-                  data-testid="agent-effort"
-                >
-                  <option value={INHERIT}>
-                    Default
-                    {usableDefaultEffort
-                      ? ` (${EFFORT_LABEL[usableDefaultEffort]})`
-                      : ''}
-                  </option>
-                  {efforts.map((level) => (
-                    <option key={level} value={level}>
-                      {EFFORT_LABEL[level]}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onChange={changeEffort}
+                  options={[
+                    {
+                      value: INHERIT,
+                      label: `Default${usableDefaultEffort ? ` (${EFFORT_LABEL[usableDefaultEffort]})` : ''}`,
+                    },
+                    ...efforts.map((level) => ({
+                      value: level,
+                      label: EFFORT_LABEL[level],
+                    })),
+                  ]}
+                  testId="agent-effort"
+                />
+              </div>
             )}
           </div>
 

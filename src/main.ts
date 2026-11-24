@@ -84,6 +84,10 @@ app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 const CONFIG_FILE = (TEST_MODE && process.env.VO_TEST_CONFIG) || configPath();
 const APP_DIR = path.dirname(CONFIG_FILE);
 const CLAUDE_DIR = claudeDataDir(APP_DIR);
+// The Claude folder agents and the orchestrator run with. Automated tests
+// have no login in their own folder, so they use the user's normal Claude
+// login instead (as before the app had its own).
+const RUN_CLAUDE_DIR = TEST_MODE ? undefined : CLAUDE_DIR;
 const loaded = loadConfig(CONFIG_FILE);
 let config: Config = loaded.config;
 let configError = loaded.error;
@@ -263,7 +267,7 @@ async function startCore(): Promise<void> {
 
   // App agents follow the user's global CLAUDE.md, as Claude Code does.
   try {
-    linkUserClaudeMd(CLAUDE_DIR);
+    if (RUN_CLAUDE_DIR) linkUserClaudeMd(RUN_CLAUDE_DIR);
   } catch {
     // Not fatal: agents still run, just without those instructions.
   }
@@ -274,7 +278,7 @@ async function startCore(): Promise<void> {
     projectModes,
     // Agents may not touch the app folder (config and the Claude login).
     protectedDir: APP_DIR,
-    claudeConfigDir: CLAUDE_DIR,
+    claudeConfigDir: RUN_CLAUDE_DIR,
     maxAgents: () => config.maxAgents,
     agentModel,
     agentEffort,
@@ -290,7 +294,7 @@ async function startCore(): Promise<void> {
     buildToolServer(sdk, handlers),
     modelCfg.orchestratorModel,
     undefined,
-    CLAUDE_DIR,
+    RUN_CLAUDE_DIR,
     modelCfg.orchestratorEffort,
     buildContextSnapshot,
   );

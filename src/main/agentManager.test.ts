@@ -939,6 +939,101 @@ describe('AgentManager, review: the protected folder', () => {
     ).toBe(true);
   });
 
+  // With the app's own Claude folder (as in the real app), an allowed
+  // plugin's data folder sits inside the app folder: it may be read and
+  // run from, and nothing else there.
+  it('loads allowed plugins, and lets their folders be read but nothing else outside', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'vo-plugin-guard-'));
+    const dir = path.join(home, '.voice-orchestrator');
+    const cwd = path.join(home, 'dev', 'billing');
+    const plugin = path.join(home, '.claude/plugins/cache/shop/job/1.0.0');
+    const data = `${dir}/claude/plugins/data/job-inline`;
+    const run = {
+      plugins: [
+        { type: 'local' as const, path: plugin, skipMcpDiscovery: true },
+      ],
+      mcpServers: {
+        plugin_job_finder1: {
+          type: 'stdio' as const,
+          command: 'python3',
+          args: ['x.py'],
+        },
+      },
+      readDirs: [plugin, data],
+    };
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: dir,
+      claudeConfigDir: `${dir}/claude`,
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      plugins: () => run,
+    }).start('billing', cwd, 'task');
+    const options = sessions[0].options;
+    expect(options.plugins).toEqual(run.plugins);
+    expect(options.mcpServers).toEqual(run.mcpServers);
+    expect(options.strictMcpConfig).toBe(true);
+    expect(options.sandbox?.filesystem?.allowRead).toEqual(
+      expect.arrayContaining([plugin, data]),
+    );
+    expect(options.sandbox?.filesystem?.allowWrite).toEqual([cwd]);
+    const hook = options.hooks!.PreToolUse![0].hooks[0];
+    const denies = async (tool_name: string, tool_input: unknown) =>
+      JSON.stringify(
+        await hook(
+          { hook_event_name: 'PreToolUse', tool_name, tool_input } as never,
+          't',
+          { signal: new AbortController().signal },
+        ),
+      ).includes('"deny"');
+    expect(
+      await denies('Read', { file_path: `${plugin}/ORCHESTRATOR.md` }),
+    ).toBe(false);
+    expect(await denies('Read', { file_path: `${data}/setup.log` })).toBe(
+      false,
+    );
+    expect(
+      await denies('Bash', {
+        command: `"${data}/venv/bin/python" "${plugin}/scripts/build.py"`,
+      }),
+    ).toBe(false);
+    // Writing there, the rest of the app folder, climbing out, and other
+    // folders stay refused.
+    expect(await denies('Write', { file_path: `${data}/x` })).toBe(true);
+    expect(
+      await denies('Edit', { file_path: `${plugin}/scripts/build.py` }),
+    ).toBe(true);
+    expect(await denies('Read', { file_path: `${dir}/config.json` })).toBe(
+      true,
+    );
+    expect(
+      await denies('Read', { file_path: `${data}/../../../config.json` }),
+    ).toBe(true);
+    expect(
+      await denies('Bash', { command: `cat ${data}/../../../config.json` }),
+    ).toBe(true);
+    expect(
+      await denies('Read', {
+        file_path: `${home}/.claude/plugins/cache/shop/other/x`,
+      }),
+    ).toBe(true);
+    expect(await denies('Read', { file_path: '/etc/hosts' })).toBe(true);
+  });
+
+  it('loads no plugins or tool servers unless the user allowed some', () => {
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: dir,
+    }).start('billing', '/Users/me/dev/billing', 'task');
+    expect(sessions[0].options.plugins).toBeUndefined();
+    expect(sessions[0].options.mcpServers).toBeUndefined();
+    expect(sessions[0].options.strictMcpConfig).toBe(true);
+  });
+
   // A symlink inside the project that points at the folder is followed.
   it('refuses a write through a symlink to the folder', async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'vo-guard-'));

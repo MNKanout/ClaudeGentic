@@ -27,6 +27,8 @@ import {
   settingsRules,
   visible,
   touchesDir,
+  readsInside,
+  withoutReadDirs,
 } from './permissions';
 
 const AGENTS = ['billing', 'vo-sandbox'];
@@ -1095,6 +1097,29 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
     });
   });
 
+  it("lets an allowed plugin's folders be read, never written", () => {
+    const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
+    const data = '/Users/me/.voice-orchestrator/claude/plugins/data/job-inline';
+    const options = boundaryOptions(
+      '/Users/me/dev/billing',
+      '/Users/me/.voice-orchestrator',
+      '/Users/me',
+      () => false,
+      [plugin, data],
+    );
+    expect(options.sandbox?.filesystem).toEqual({
+      denyRead: ['/Users/me', '/Volumes', '/Users/me/.voice-orchestrator'],
+      allowRead: ['/Users/me/dev/billing', plugin, data],
+      allowWrite: ['/Users/me/dev/billing'],
+      denyWrite: ['/Users/me/.voice-orchestrator'],
+    });
+    expect(options.settings).toMatchObject({
+      permissions: {
+        blockReadsExemptPaths: [...SYSTEM_READ_PATHS, plugin, data],
+      },
+    });
+  });
+
   it('lets no part of the home folder through as a system path', () => {
     for (const p of SYSTEM_READ_PATHS)
       expect(p.startsWith('/Users')).toBe(false);
@@ -1199,5 +1224,118 @@ describe('checkWorkspace (what may be picked as the workspace)', () => {
     ['a file', () => path.join(home, 'notes.txt'), 'not a folder'],
   ])('refuses %s', (_name, dir, reason) => {
     expect(checkWorkspace(dir(), home, appDir)).toContain(reason);
+  });
+});
+
+describe("an allowed plugin's read-only folders", () => {
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vo-read-')));
+  const plugin = path.join(home, '.claude/plugins/cache/shop/job/1.0.0');
+  const data = path.join(
+    home,
+    '.voice-orchestrator/claude/plugins/data/job-inline',
+  );
+  const cwd = path.join(home, 'dev/billing');
+  mkdirSync(plugin, { recursive: true });
+  mkdirSync(data, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  symlinkSync(path.join(home, '.voice-orchestrator'), path.join(cwd, 'app'));
+  const dirs = [plugin, data];
+
+  it('lets reading tools in, and nothing that writes', () => {
+    expect(
+      readsInside(
+        'Read',
+        { file_path: `${plugin}/README.md` },
+        dirs,
+        cwd,
+        home,
+      ),
+    ).toBe(true);
+    expect(
+      readsInside('Grep', { pattern: 'x', path: data }, dirs, cwd, home),
+    ).toBe(true);
+    expect(
+      readsInside(
+        'Glob',
+        { pattern: '*.py', path: `${plugin}/scripts` },
+        dirs,
+        cwd,
+        home,
+      ),
+    ).toBe(true);
+    for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash'])
+      expect(
+        readsInside(tool, { file_path: `${plugin}/x` }, dirs, cwd, home),
+      ).toBe(false);
+  });
+
+  it('keeps out paths that only seem to be inside', () => {
+    // Climbing out, a sibling folder, the app's config, a link through the
+    // project to the app folder, no path at all, no folders.
+    expect(
+      readsInside(
+        'Read',
+        { file_path: `${data}/../../../../config.json` },
+        dirs,
+        cwd,
+        home,
+      ),
+    ).toBe(false);
+    expect(
+      readsInside('Read', { file_path: `${data}-other/x` }, dirs, cwd, home),
+    ).toBe(false);
+    expect(
+      readsInside(
+        'Read',
+        { file_path: path.join(home, '.voice-orchestrator/config.json') },
+        dirs,
+        cwd,
+        home,
+      ),
+    ).toBe(false);
+    expect(
+      readsInside('Read', { file_path: 'app/config.json' }, dirs, cwd, home),
+    ).toBe(false);
+    expect(readsInside('Glob', { pattern: '**' }, dirs, cwd, home)).toBe(false);
+    expect(
+      readsInside('Read', { file_path: `${plugin}/x` }, [], cwd, home),
+    ).toBe(false);
+  });
+
+  it("takes the folders' own paths out of a command for the app folder's text check, unless it climbs", () => {
+    const appDir = path.join(home, '.voice-orchestrator');
+    const python = `"${data}/venv/bin/python" "${plugin}/scripts/build.py" 1 2`;
+    expect(touchesDir({ command: python }, appDir, cwd, home)).toBe(true);
+    expect(
+      touchesDir({ command: withoutReadDirs(python, dirs) }, appDir, cwd, home),
+    ).toBe(false);
+    for (const climbing of [
+      `cat ${data}/../../../config.json`,
+      `cd ${data} && cat ../../../config.json`,
+      `cat "${data}"/..`,
+    ])
+      expect(
+        touchesDir(
+          { command: withoutReadDirs(climbing, dirs) },
+          appDir,
+          cwd,
+          home,
+        ),
+      ).toBe(true);
+    // Another mention of the app folder stays.
+    expect(
+      touchesDir(
+        {
+          command: withoutReadDirs(
+            `ls ${data}; cat ${appDir}/config.json`,
+            dirs,
+          ),
+        },
+        appDir,
+        cwd,
+        home,
+      ),
+    ).toBe(true);
+    expect(withoutReadDirs('ls', [])).toBe('ls');
   });
 });

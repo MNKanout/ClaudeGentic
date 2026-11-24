@@ -171,6 +171,12 @@ export const ConfigSchema = z.preprocess(
             .strict(),
         )
         .default([]),
+      // Claude Code plugins the user allowed for agents (by a click in the
+      // Plugins view): plugin id → a fingerprint of what it runs, so an
+      // update asks again (pluginAccess.ts).
+      allowedPlugins: z
+        .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
+        .default({}),
       kokoroVoice: z
         .enum(KOKORO_VOICES, {
           error: 'must be an English Kokoro voice such as "af_heart"',

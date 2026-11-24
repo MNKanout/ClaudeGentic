@@ -227,6 +227,10 @@ export type ToolServerView = {
 
 export type PluginPart = { name: string; description?: string };
 
+// Whether agents in this app may use a plugin: allowed by the user, or
+// allowed before it changed (an update), which asks again.
+export type PluginAccess = 'allowed' | 'changed';
+
 export type PluginView = {
   // As Claude Code knows it: "jobagento@jobagento".
   id: string;
@@ -239,6 +243,8 @@ export type PluginView = {
   marketplace: string;
   // Whether it's turned on in the user's Claude Code (not in this app).
   enabledInClaudeCode: boolean;
+  // Whether this app's agents may use it. None: not allowed.
+  access?: PluginAccess;
   // A data: URL of its own icon, if it ships one.
   icon?: string;
   // Where it's installed, with ~ for the home folder.
@@ -291,6 +297,9 @@ export type RendererApi = {
   saveSettings(change: SettingsChange): void;
   // What's installed in the user's Claude Code (read-only).
   listPlugins(): Promise<PluginInventory>;
+  // Let agents use a plugin (after the Mac's own confirmation) or stop.
+  // Resolves to whether it changed.
+  allowPlugin(id: string, allowed: boolean): Promise<boolean>;
   // Live-switch the orchestrator's model and/or effort from the chat bar.
   setOrchestratorModel(
     model: string | undefined,

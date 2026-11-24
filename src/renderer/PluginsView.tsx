@@ -18,7 +18,8 @@ import { usePersistentFlag } from './usePersistentFlag';
 // The Plugins view, like VS Code's Extensions: on the left, what's installed
 // in your Claude Code (its plugins, the tool servers added outside plugins,
 // and Claude Code's built-in tools); on the right, the details of the one
-// picked. It only shows what's there: nothing here runs any of it.
+// picked, with a switch that lets this app's agents use a plugin. Turning it
+// on asks again in the Mac's own dialog (main.ts) before anything runs.
 
 type Pick =
   | { kind: 'plugin'; id: string }
@@ -42,18 +43,32 @@ export default function PluginsPage() {
       );
   }, []);
   useEffect(load, [load]);
+  const allow = useCallback(
+    (id: string, allowed: boolean) => {
+      window.api
+        .allowPlugin(id, allowed)
+        .catch(() => false)
+        .finally(load);
+    },
+    [load],
+  );
   if (problem) return <p className="plugins-empty">{problem}</p>;
   if (!inventory) return <p className="plugins-empty">Reading your plugins…</p>;
-  return <PluginsPanel inventory={inventory} onRefresh={load} />;
+  return (
+    <PluginsPanel inventory={inventory} onRefresh={load} onAllow={allow} />
+  );
 }
 
 export function PluginsPanel({
   inventory,
   onRefresh,
+  onAllow,
   initialPick,
 }: {
   inventory: PluginInventory;
   onRefresh?: () => void;
+  // The plugin switch: let agents use plugin `id`, or stop.
+  onAllow?: (id: string, allowed: boolean) => void;
   initialPick?: Pick;
 }) {
   const [filter, setFilter] = useState('');
@@ -198,7 +213,7 @@ export function PluginsPanel({
 
       <div className="plugins-details" data-testid="plugin-details">
         {picked ? (
-          <PluginDetails plugin={picked} />
+          <PluginDetails plugin={picked} onAllow={onAllow} />
         ) : pickedServer ? (
           <ServerDetails server={pickedServer} />
         ) : pickedTool ? (
@@ -217,6 +232,11 @@ type Badge = { text: string; tone: 'on' | 'off' | 'browser' | 'key' };
 
 function pluginBadges(p: PluginView): Badge[] {
   return [
+    ...(p.access === 'allowed'
+      ? [{ text: 'On for agents', tone: 'on' } as const]
+      : p.access === 'changed'
+        ? [{ text: 'Changed: allow again', tone: 'key' } as const]
+        : []),
     p.enabledInClaudeCode
       ? { text: 'On in Claude Code', tone: 'on' }
       : { text: 'Off in Claude Code', tone: 'off' },
@@ -339,17 +359,71 @@ function ServerIcon({ server }: { server: ToolServerView }) {
   );
 }
 
-// Not running here yet: turning plugins on for agents comes next.
+// A tool server added outside plugins: agents here don't start those.
 function NotRunningNote() {
   return (
     <p className="plugins-note" data-testid="not-running-note">
-      Agents in this app don't use it yet. Turning plugins on for agents, with a
-      check that they connect, comes next.
+      Agents in this app don't use tool servers added outside plugins.
     </p>
   );
 }
 
-function PluginDetails({ plugin: p }: { plugin: PluginView }) {
+// Whether this app's agents may use the plugin, and the switch for it.
+function AgentAccess({
+  plugin: p,
+  onAllow,
+}: {
+  plugin: PluginView;
+  onAllow?: (id: string, allowed: boolean) => void;
+}) {
+  const on = p.access === 'allowed';
+  const online = p.servers.filter((s) => s.kind === 'online');
+  return (
+    <section className="plugin-access" data-testid="plugin-access">
+      <div className="plugin-access-row">
+        <div>
+          <h3 className="plugin-access-title">Agents in this app</h3>
+          <p className="plugin-hint" data-testid="plugin-access-state">
+            {on
+              ? 'On for agents you start from now on. Agents already running keep what they started with.'
+              : p.access === 'changed'
+                ? 'It changed since you allowed it (an update), so agents don’t load it. Allow it again to use the new version.'
+                : 'Off. Agents don’t load it.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label={`Let agents use ${p.displayName}`}
+          className={`switch${on ? ' switch--on' : ''}`}
+          disabled={!onAllow}
+          onClick={() => onAllow?.(p.id, !on)}
+          data-testid="plugin-allow"
+        >
+          <span className="switch-knob" />
+        </button>
+      </div>
+      {on && online.length > 0 && (
+        <p className="plugin-hint" data-testid="plugin-signin-note">
+          {online.map((s) => s.name).join(', ')}{' '}
+          {online.length === 1 ? 'is an online service' : 'are online services'}
+          : if {online.length === 1 ? 'it needs' : 'they need'} you to sign in,
+          agents can’t use {online.length === 1 ? 'it' : 'them'} yet. Signing in
+          from this app comes next.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function PluginDetails({
+  plugin: p,
+  onAllow,
+}: {
+  plugin: PluginView;
+  onAllow?: (id: string, allowed: boolean) => void;
+}) {
   return (
     <article className="plugin-details">
       <header className="plugin-details-head">
@@ -377,7 +451,7 @@ function PluginDetails({ plugin: p }: { plugin: PluginView }) {
         </div>
       </header>
       {p.description && <p className="plugin-details-desc">{p.description}</p>}
-      <NotRunningNote />
+      <AgentAccess plugin={p} onAllow={onAllow} />
       {p.problem && <p className="plugins-note">{p.problem}</p>}
 
       {p.servers.length > 0 && (

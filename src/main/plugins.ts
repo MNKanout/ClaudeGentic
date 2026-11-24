@@ -78,9 +78,9 @@ export const BUILT_IN_TOOLS: BuiltInToolView[] = [
   },
 ];
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-function readJson(file: string): Json | undefined {
+export function readJson(file: string): Json | undefined {
   try {
     const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
     return value && typeof value === 'object' && !Array.isArray(value)
@@ -105,7 +105,7 @@ const scopeOf = (folder: string, home: string) =>
 
 // A path from a plugin's manifest, only if it stays inside the plugin's
 // folder (links included).
-function inside(root: string, rel: unknown): string | undefined {
+export function inside(root: string, rel: unknown): string | undefined {
   if (typeof rel !== 'string' || !rel || rel.includes('\0')) return undefined;
   const full = path.resolve(root, rel);
   try {
@@ -204,20 +204,28 @@ function skills(root: string, given: unknown): PluginPart[] {
   return parts;
 }
 
-function hookEvents(root: string, given: unknown): string[] {
-  const events = new Set<string>();
+// A plugin's hooks, by event, as its manifest or hooks/hooks.json has them.
+export function rawHooks(root: string, given: unknown): Json {
+  const out: Json = {};
   const add = (config: Json | undefined) => {
     const hooks = config?.hooks;
-    if (hooks && typeof hooks === 'object')
-      for (const event of Object.keys(hooks)) events.add(event);
+    if (hooks && typeof hooks === 'object' && !Array.isArray(hooks))
+      for (const [event, entries] of Object.entries(hooks as Json))
+        out[event] = [
+          ...(Array.isArray(out[event]) ? (out[event] as unknown[]) : []),
+          ...(Array.isArray(entries) ? entries : [entries]),
+        ];
   };
   if (given && typeof given === 'object' && !Array.isArray(given))
     add(given as Json);
   else
     for (const file of locations(root, given, 'hooks/hooks.json'))
       add(readJson(file));
-  return [...events];
+  return out;
 }
+
+const hookEvents = (root: string, given: unknown): string[] =>
+  Object.keys(rawHooks(root, given));
 
 const BROWSER = /playwright|puppeteer|chrom|browser|selenium/i;
 
@@ -298,16 +306,23 @@ function serversOf(entries: unknown, root?: string, scope?: string) {
   return out;
 }
 
-function pluginServers(root: string, given: unknown): ToolServerView[] {
-  if (given && typeof given === 'object' && !Array.isArray(given))
-    return serversOf((given as Json).mcpServers ?? given, root);
-  const out: ToolServerView[] = [];
-  for (const file of locations(root, given, '.mcp.json')) {
-    const config = readJson(file);
-    out.push(...serversOf(config?.mcpServers ?? config, root));
-  }
+// A plugin's tool servers, by name, as its manifest or .mcp.json has them.
+export function rawServers(root: string, given: unknown): Json {
+  const out: Json = {};
+  const add = (config: unknown) => {
+    const c = config as Json | undefined;
+    const servers = c?.mcpServers ?? c;
+    if (servers && typeof servers === 'object' && !Array.isArray(servers))
+      Object.assign(out, servers);
+  };
+  if (given && typeof given === 'object' && !Array.isArray(given)) add(given);
+  else
+    for (const file of locations(root, given, '.mcp.json')) add(readJson(file));
   return out;
 }
+
+const pluginServers = (root: string, given: unknown): ToolServerView[] =>
+  serversOf(rawServers(root, given), root);
 
 function icon(root: string, given: unknown): string | undefined {
   const file = inside(root, given);

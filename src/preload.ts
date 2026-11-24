@@ -22,6 +22,8 @@ const api: RendererApi = {
   },
   saveSettings: (change) => ipcRenderer.send('save-settings', change),
   listPlugins: () => ipcRenderer.invoke('list-plugins'),
+  allowPlugin: (id: string, allowed: boolean) =>
+    ipcRenderer.invoke('allow-plugin', id, allowed),
   setOrchestratorModel: (model, effort) =>
     ipcRenderer.send('set-orchestrator-model', model ?? null, effort),
   setAgentModel: (project, model, effort) =>

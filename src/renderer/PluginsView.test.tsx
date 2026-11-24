@@ -88,13 +88,44 @@ describe('the Plugins view', () => {
   it('shows the first plugin in detail: its tool servers, commands, agents and hooks', () => {
     const details = html.slice(html.indexOf('data-testid="plugin-details"'));
     expect(details).toContain('JobAgento');
-    expect(details).toContain('data-testid="not-running-note"');
+    expect(details).toContain('Off. Agents don’t load it.');
+    expect(details).toMatch(/role="switch" aria-checked="false"/);
     expect(details).toContain('data-testid="server-line-playwright"');
     expect(details).toContain('python3 scripts/playwright_mcp.py');
     expect(details).toContain('Uses a key');
     expect(details).toContain('<code>/find-and-apply</code>');
     expect(details).toContain('cvWriter');
     expect(details).toContain('SessionStart');
+  });
+
+  it('shows whether agents may use a plugin, with its switch', () => {
+    const [jobagento, ...rest] = INVENTORY.plugins;
+    const render = (access?: 'allowed' | 'changed') =>
+      renderToStaticMarkup(
+        <PluginsPanel
+          inventory={{
+            ...INVENTORY,
+            plugins: [{ ...jobagento, ...(access ? { access } : {}) }, ...rest],
+          }}
+          onAllow={() => {}}
+        />,
+      );
+    const on = render('allowed');
+    expect(on).toMatch(/role="switch" aria-checked="true"/);
+    expect(on).toContain('switch switch--on');
+    expect(on).toContain('On for agents you start from now on');
+    expect(on).toContain('plugin-badge--on">On for agents');
+    // Its online service may need a sign-in the app can't do yet.
+    expect(on).toContain('data-testid="plugin-signin-note"');
+    expect(on).toContain('jobagento is an online service');
+    const changed = render('changed');
+    expect(changed).toMatch(/role="switch" aria-checked="false"/);
+    expect(changed).toContain('It changed since you allowed it');
+    expect(changed).toContain('Changed: allow again');
+    expect(changed).not.toContain('plugin-signin-note');
+    const off = render();
+    expect(off).not.toContain('disabled=""');
+    expect(off).not.toContain('On for agents');
   });
 
   it('shows a standalone tool server or a built-in tool when picked', () => {
@@ -107,6 +138,7 @@ describe('the Plugins view', () => {
     expect(server).toMatch(
       /Tool server added in Claude Code.*?~\/dev\/job-app/,
     );
+    expect(server).toContain('data-testid="not-running-note"');
     const tool = renderToStaticMarkup(
       <PluginsPanel
         inventory={INVENTORY}

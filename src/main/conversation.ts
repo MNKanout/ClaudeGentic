@@ -72,6 +72,12 @@ export class Conversation {
     // While the user dictates, what they say goes to the chat box for them
     // to edit and send, and is never handled as a spoken turn.
     private dictation?: { active(): boolean; text(text: string): void },
+    // "Do you want more details?" after a long answer was summarized aloud
+    // (spokenDetails.ts): the next spoken turn to that agent may answer it.
+    private details?: {
+      answer(target: string, text: string): string | undefined;
+      clear(): void;
+    },
   ) {
     const onTranscript = (text: string, epoch: number, overlap?: boolean) => {
       if (this.dictation?.active()) return this.dictation.text(text);
@@ -111,6 +117,8 @@ export class Conversation {
 
   typed(text: string): void {
     const target = this.target?.current();
+    // Typing moves on: an offer of more details lapses.
+    this.details?.clear();
     if (!target) this.addTranscript('you', text);
     if (this.commands?.handle(text, { overlap: false })) return;
     if (target) return this.toAgent(target, text, this.bridge.latestEpoch);
@@ -128,8 +136,13 @@ export class Conversation {
       // an agent as the user's words.
       if (overlap || this.commands?.isEcho?.(text))
         return this.notDelivered(target, LINES.overlap, epoch);
+      // "Yes" or "no" to "Do you want more details?": the app answers;
+      // anything else is for the agent.
+      const more = this.details?.answer(target, text);
+      if (more) return this.speak(more, epoch);
       return this.toAgent(target, text, epoch);
     }
+    this.details?.clear();
     this.replyEpoch = epoch;
     this.orchestrator.send(text);
   }

@@ -4,7 +4,8 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { AgentManager } from './agentManager';
 import { Commands } from './commands';
 import { Conversation, FAILURE_LINE } from './conversation';
-import { spokenAnswer } from './spokenAnswer';
+import { MORE_OFFER } from './spokenAnswer';
+import { SpokenDetails } from './spokenDetails';
 import { LINES } from './permissions';
 import { Orchestrator } from './orchestrator';
 import { fakeQuery, tick } from './testing';
@@ -829,9 +830,7 @@ describe("Conversation: the agent's spoken answer coming back", () => {
       void ask(); // billing's prompt, heard
       speak('run the tests'); // to the target, which says nothing back
       // The agent's answer, read out (as main does when it finishes).
-      const answer = spokenAnswer(
-        'The tests pass. To let me install the package, just say allow billing',
-      );
+      const answer = `The tests pass. To let me install the package, just say allow billing. ${MORE_OFFER}`;
       commands.notify(answer, undefined, { log: false });
       const words = answer.split(' ');
       for (let i = 0; i < words.length; i++) {
@@ -881,5 +880,55 @@ describe('Conversation, dictation', () => {
     bridge.emit('transcript', 'what is billing doing?', 2, false);
     expect(orchestrator.sent).toEqual(['what is billing doing?']);
     expect(dictated).toHaveLength(1);
+  });
+});
+
+describe('Conversation: "Do you want more details?" after a summary', () => {
+  function talking() {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    const sent: string[] = [];
+    const details = new SpokenDetails();
+    const conversation = new Conversation(
+      orchestrator,
+      bridge,
+      () => {},
+      { handle: () => false, spokeOther: () => {}, isEcho: () => false },
+      { current: () => 'billing', send: (_p, text) => (sent.push(text), true) },
+      undefined,
+      details,
+    );
+    return { conversation, bridge, sent, details };
+  }
+
+  it('reads the next part on a yes, instead of sending "yes" to the agent', () => {
+    const { bridge, sent, details } = talking();
+    details.offer('billing', ['Part one.', 'Part two.']);
+    bridge.emit('transcript', 'Yes please.', 4, false);
+    expect(sent).toEqual([]);
+    expect(bridge.said).toEqual([['Part one. Want more?', 4]]);
+    bridge.emit('transcript', 'sure', 5, false);
+    expect(bridge.said.at(-1)).toEqual(['Part two.', 5]);
+    // All read: a later yes is for the agent again.
+    bridge.emit('transcript', 'yes', 6, false);
+    expect(sent).toEqual(['yes']);
+  });
+
+  it('stops on a no, and sends anything else to the agent as usual', () => {
+    const { bridge, sent, details } = talking();
+    details.offer('billing', ['Part one.']);
+    bridge.emit('transcript', 'No thanks', 4, false);
+    expect(bridge.said).toEqual([['Okay.', 4]]);
+    details.offer('billing', ['Part one.']);
+    bridge.emit('transcript', 'Now run the tests', 5, false);
+    expect(sent).toEqual(['Now run the tests']);
+  });
+
+  it('typing moves on: the offer lapses', () => {
+    const { conversation, bridge, sent, details } = talking();
+    details.offer('billing', ['Part one.']);
+    conversation.typed('fix it');
+    bridge.emit('transcript', 'yes', 4, false);
+    expect(sent).toEqual(['fix it', 'yes']);
   });
 });

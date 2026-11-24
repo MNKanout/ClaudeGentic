@@ -1013,6 +1013,217 @@ describe('AgentManager, review: approvals', () => {
   });
 });
 
+describe('AgentManager: a request that stops waiting', () => {
+  type Decision = { behavior: string; message?: string };
+  const plain = (globalMode: 'manual' | 'acceptEdits' | 'auto' = 'manual') => ({
+    globalMode,
+    projectModes: {},
+    rules: () => ({ deny: [], ask: [] }),
+  });
+  const askWith = (
+    session: { options: { canUseTool?: unknown } },
+    command = 'npm install',
+    signal: AbortSignal = new AbortController().signal,
+  ) =>
+    (session.options.canUseTool as (...args: unknown[]) => Promise<Decision>)(
+      'Bash',
+      { command },
+      { signal, toolUseID: 't' },
+    );
+  function watched(globalMode?: 'manual' | 'acceptEdits' | 'auto') {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, plain(globalMode));
+    const settled: [string, string][] = [];
+    const retried: [string, string][] = [];
+    manager.on('settled', (agent: string, id: string) =>
+      settled.push([agent, id]),
+    );
+    manager.on('retry', (agent: string, mode: string) =>
+      retried.push([agent, mode]),
+    );
+    const ids = (agent: string) =>
+      manager.get(agent)!.approvals.map((a) => a.id);
+    return { manager, sessions, settled, retried, ids };
+  }
+  const gate = (session: FakeSession) => {
+    let release = () => {};
+    session.modeGate = new Promise((resolve) => (release = resolve));
+    return () => release();
+  };
+
+  it('is reported every way it can stop: an answer, a cancel, a stop, a restart, the end', async () => {
+    const { manager, sessions, settled, ids } = watched();
+    manager.start('a', '/dev/a', 'task');
+    manager.start('b', '/dev/b', 'task');
+    void askWith(sessions[0], 'touch 1');
+    void askWith(sessions[0], 'touch 2');
+    const abort = new AbortController();
+    void askWith(sessions[0], 'touch 3', abort.signal);
+    const [one, two, three] = ids('a');
+    manager.answer('a', one, true);
+    manager.answer('a', two, false);
+    abort.abort();
+    expect(settled).toEqual([
+      ['a', one],
+      ['a', two],
+      ['a', three],
+    ]);
+
+    void askWith(sessions[0], 'touch 4');
+    const [four] = ids('a');
+    manager.stopAgent('a');
+    void askWith(sessions[1], 'touch 5');
+    const [five] = ids('b');
+    sessions[1].close(); // its session ended
+    await tick();
+    expect(settled.slice(3)).toEqual([
+      ['a', four],
+      ['b', five],
+    ]);
+
+    manager.start('b', '/dev/b', 'again');
+    void askWith(sessions[2], 'touch 6');
+    const [six] = ids('b');
+    manager.start('b', '/dev/b', 'replaced', { reuseId: 'b' });
+    void askWith(sessions[3], 'touch 7');
+    const [seven] = ids('b');
+    manager.closeAll();
+    expect(settled.slice(5)).toEqual([
+      ['b', six],
+      ['b', seven],
+    ]);
+  });
+
+  it('a looser mode refuses it as not run yet, only once the switch is done', async () => {
+    const { manager, sessions, settled, retried, ids } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    const decision = askWith(sessions[0]);
+    let refused = false;
+    void decision.then(() => (refused = true));
+    const [id] = ids('billing');
+    const release = gate(sessions[0]);
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    // Not at the click: a retry now would meet the old mode.
+    expect(sessions[0].modes).toEqual(['auto']);
+    expect(refused).toBe(false);
+    expect(ids('billing')).toEqual([id]);
+    // A request asked while the switch is under way is retried too.
+    const during = askWith(sessions[0], 'git push');
+    release();
+    await tick();
+    expect(refused).toBe(true);
+    // Only ever a refusal: the app never allows the call itself, nor
+    // hands back a changed one.
+    for (const result of [await decision, await during]) {
+      expect(result).toEqual({
+        behavior: 'deny',
+        message:
+          'Not run yet: the user just switched you to Auto mode. Do the same step again now.',
+      });
+      expect(result).not.toHaveProperty('updatedInput');
+    }
+    expect(ids('billing')).toEqual([]);
+    expect(settled.map(([, s]) => s)).toContain(id);
+    expect(retried).toEqual([['billing', 'auto']]);
+    // The card says what happened, not as a waiting line.
+    expect(texts(manager, 'billing')).toContain(
+      'Not run yet (now in Auto mode): Bash: npm install',
+    );
+  });
+
+  it('by voice, and from a looser global mode, the same', async () => {
+    const { manager, sessions, retried } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    const billing = askWith(sessions[0]);
+    const web = askWith(sessions[1]);
+    manager.setAgentMode('billing', 'acceptEdits', 'voice');
+    manager.setGlobalMode('auto');
+    await tick();
+    expect((await billing).message).toContain('Accept edits mode');
+    expect((await web).message).toContain('Auto mode');
+    expect(retried).toEqual([
+      ['billing', 'acceptEdits'],
+      ['web', 'auto'],
+    ]);
+  });
+
+  it('a stricter mode, or the same one, leaves it waiting', async () => {
+    const { manager, sessions, retried, ids } = watched('auto');
+    manager.start('billing', '/dev/billing', 'task');
+    void askWith(sessions[0]);
+    manager.setAgentMode('billing', 'manual', 'click');
+    await tick();
+    manager.setGlobalMode('manual');
+    await tick();
+    expect(ids('billing')).toHaveLength(1);
+    expect(retried).toEqual([]);
+  });
+
+  it('not when the agent left that mode, or stopped, before the switch was done', async () => {
+    const { manager, sessions, retried, ids } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    void askWith(sessions[0]);
+    const web = askWith(sessions[1]);
+    const releaseBilling = gate(sessions[0]);
+    const releaseWeb = gate(sessions[1]);
+    manager.setAgentMode('billing', 'auto', 'click');
+    manager.setAgentMode('billing', 'manual', 'click'); // back at once
+    manager.setAgentMode('web', 'auto', 'click');
+    manager.stopAgent('web');
+    releaseBilling();
+    releaseWeb();
+    await tick();
+    expect(ids('billing')).toHaveLength(1);
+    expect((await web).message).not.toContain('Not run yet');
+    expect(retried).toEqual([]);
+  });
+
+  it('a switch that fails refuses nothing', async () => {
+    const { manager, sessions, ids } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    void askWith(sessions[0]);
+    sessions[0].modeFailure = new Error('refused');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    expect(manager.get('billing')!.mode).toBe('manual');
+    expect(ids('billing')).toHaveLength(1);
+  });
+
+  it('switches in a row count from the mode the session was in', async () => {
+    const { manager, sessions, retried, ids } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    void askWith(sessions[0]);
+    const release = gate(sessions[0]);
+    // Manual, then Bypass, then Accept edits before either is done: Accept
+    // edits is still looser than the Manual it was asked in.
+    manager.setAgentMode('billing', 'bypass', 'click');
+    manager.setAgentMode('billing', 'acceptEdits', 'click');
+    release();
+    await tick();
+    expect(ids('billing')).toEqual([]);
+    expect(retried).toEqual([['billing', 'acceptEdits']]);
+  });
+
+  it('a switch a newer one overtook still counts: a request asked in it is retried', async () => {
+    const { manager, sessions, retried, ids } = watched('auto');
+    manager.start('billing', '/dev/billing', 'task');
+    const release = gate(sessions[0]);
+    // Auto, then Manual, then Auto again before Manual is done. The session
+    // went into Manual meanwhile, and the agent asked in it.
+    manager.setAgentMode('billing', 'manual', 'click');
+    const decision = askWith(sessions[0]);
+    manager.setAgentMode('billing', 'auto', 'click');
+    release();
+    await tick();
+    expect(ids('billing')).toEqual([]);
+    expect(retried).toEqual([['billing', 'auto']]);
+    expect((await decision).message).toContain('Auto mode');
+  });
+});
+
 describe('AgentManager, review: the protected folder', () => {
   const dir = '/Users/me/.voice-orchestrator';
   function guarded(cwd = '/Users/me/dev/billing') {

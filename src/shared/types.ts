@@ -384,6 +384,9 @@ export type RendererApi = {
     confirmed?: boolean,
   ): void;
   answerApproval(project: string, id: string, allow: boolean): void;
+  // A new approval request is waiting: the window plays a short chime
+  // (main sends at most one every few seconds). Returns the unsubscribe.
+  onRequestChime(callback: () => void): () => void;
   // Talk to this project or agent instead of the orchestrator; undefined:
   // back to Home.
   setTarget(target: ChatTarget | undefined): void;

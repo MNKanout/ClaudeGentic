@@ -49,6 +49,11 @@ const api: RendererApi = {
     ),
   answerApproval: (project, id, allow) =>
     ipcRenderer.send('answer-approval', project, id, allow),
+  onRequestChime: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('request-chime', listener);
+    return () => ipcRenderer.removeListener('request-chime', listener);
+  },
   setTarget: (target) => ipcRenderer.send('set-target', target ?? null),
   stopAgent: (agentId) => ipcRenderer.send('stop-agent', agentId),
   restartAgent: (agentId) => ipcRenderer.send('restart-agent', agentId),

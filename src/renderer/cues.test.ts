@@ -73,3 +73,31 @@ describe('the microphone sounds', () => {
     expect(() => playCue('start')).not.toThrow();
   });
 });
+
+describe('the request chime', () => {
+  it('is a soft bell: a high note, then a lower one while the first rings', () => {
+    const bell = fakeAudio();
+    playCue('request', bell.audio);
+    const [a, b] = bell.tones;
+    expect(bell.tones).toHaveLength(2);
+    expect(b.frequency).toBeLessThan(a.frequency);
+    // Each note rings out, unlike the mic's quick chirps...
+    expect(a.stop - a.start).toBeGreaterThan(0.3);
+    expect(b.start).toBeLessThan(a.stop);
+    // ...and it is over within a second.
+    expect(b.stop - 5).toBeLessThan(1);
+  });
+
+  it('sounds unlike either microphone sound', () => {
+    const mic = fakeAudio();
+    playCue('start', mic.audio);
+    playCue('stop', mic.audio);
+    const bell = fakeAudio();
+    playCue('request', bell.audio);
+    const micNotes = mic.tones.map((t) => t.frequency);
+    for (const tone of bell.tones) {
+      expect(micNotes).not.toContain(tone.frequency);
+      expect(tone.frequency).toBeGreaterThan(Math.max(...micNotes));
+    }
+  });
+});

@@ -13,6 +13,7 @@ import {
   TOOL_NAMES,
   TOOL_SERVER,
   buildToolServer,
+  contextLine,
   createToolHandlers,
 } from './tools';
 
@@ -259,6 +260,22 @@ describe('orchestrator tools', () => {
     expect(status).toContain('mode Manual');
     expect(status).toContain(
       'Waiting for the user to approve: run a shell command.',
+    );
+  });
+
+  it('leaves waiting requests out of the context sent with every turn', async () => {
+    await tools.startAgent({ project: 'billing', task: 'install' });
+    for (const command of ['npm install', 'git push'])
+      void sessions[0].options.canUseTool!('Bash', { command }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    const [view] = manager.list();
+    expect(view.approvals).toHaveLength(2);
+    // Only get_status says what waits, when the user asks: in every turn,
+    // the model would keep bringing it up.
+    expect(contextLine(view)).toBe(
+      `${view.name} = billing (${view.status}, "install")`,
     );
   });
 

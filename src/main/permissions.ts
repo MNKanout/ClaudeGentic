@@ -539,6 +539,14 @@ export function approvalPrompt(project: string, action: string): string {
 // Everything else the app says about approvals and modes. None of these may
 // end in something that parses as an answer or a mode command (tested).
 export const LINES = {
+  // A new request, in the transcript only: the window chimes instead of
+  // reading it out ("allow <project>" reads it out as approvalPrompt).
+  request: (project: string, action: string) =>
+    `${spokenName(project)} wants to ${action}.`,
+  // Switched to a looser mode while requests waited: they were refused as
+  // "not run yet", and the agent tries them again under the new mode.
+  retried: (project: string, mode: Mode) =>
+    `${spokenName(project)} is in ${MODE_LABEL[mode]} mode now: its waiting requests were dropped, and it will try them again.`,
   allowed: (project: string, action: string) =>
     `Done, ${spokenName(project)} may ${action}.`,
   denied: (project: string, action: string) =>
@@ -630,7 +638,7 @@ function matchProject(spoken: string, projects: string[]): string | undefined {
 
 export type Answer = { allow: boolean; project?: string };
 
-// A bare "yes" / "no" (for the approval just announced), or a named
+// A bare "yes" / "no" (for the approval just read out), or a named
 // "allow <project>" / "deny <project>". Anything else: undefined.
 export function parseAnswer(
   text: string,

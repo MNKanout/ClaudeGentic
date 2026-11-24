@@ -356,9 +356,13 @@ describe('Conversation, review: approvals end to end', () => {
       },
       () => {},
     );
-    manager.on('approval', (project: string, approval) =>
-      commands.announce(project, approval),
-    );
+    // Each request read out as it comes, as if the user had asked about it
+    // ("allow billing" reads out one not heard yet): these tests are about
+    // what may answer a prompt that was read out.
+    manager.on('approval', (project: string, approval) => {
+      commands.announce(project, approval);
+      commands.readOut(project, approval);
+    });
     const conversation = new Conversation(
       orchestrator,
       bridge,
@@ -443,9 +447,13 @@ describe('Conversation, round 3: the words the orchestrator spoke reach the echo
       },
       () => {},
     );
-    manager.on('approval', (project: string, approval) =>
-      commands.announce(project, approval),
-    );
+    // Each request read out as it comes, as if the user had asked about it
+    // ("allow billing" reads out one not heard yet): these tests are about
+    // what may answer a prompt that was read out.
+    manager.on('approval', (project: string, approval) => {
+      commands.announce(project, approval);
+      commands.readOut(project, approval);
+    });
     new Conversation(orchestrator, bridge, () => {}, commands);
     manager.start('billing', '/dev/billing', 'task');
     const ask = () =>
@@ -524,9 +532,13 @@ describe('Conversation, round 3: a prompt cut off by barge-in', () => {
       () => {},
       () => now,
     );
-    manager.on('approval', (project: string, approval) =>
-      commands.announce(project, approval),
-    );
+    // Each request read out as it comes, as if the user had asked about it
+    // ("allow billing" reads out one not heard yet): these tests are about
+    // what may answer a prompt that was read out.
+    manager.on('approval', (project: string, approval) => {
+      commands.announce(project, approval);
+      commands.readOut(project, approval);
+    });
     new Conversation(orchestrator, bridge, () => {}, commands);
     manager.start('billing', '/dev/billing', 'task');
     const ask = (command: string) =>
@@ -823,9 +835,13 @@ describe("Conversation: the agent's spoken answer coming back", () => {
       },
       () => {},
     );
-    manager.on('approval', (project: string, approval) =>
-      commands.announce(project, approval),
-    );
+    // Each request read out as it comes, as if the user had asked about it
+    // ("allow billing" reads out one not heard yet): these tests are about
+    // what may answer a prompt that was read out.
+    manager.on('approval', (project: string, approval) => {
+      commands.announce(project, approval);
+      commands.readOut(project, approval);
+    });
     new Conversation(orchestrator, bridge, () => {}, commands, {
       current: () => target,
       send: () => true,

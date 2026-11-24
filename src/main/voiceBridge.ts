@@ -17,6 +17,12 @@
 //                  an announcement. Neither answers a turn, so the voice
 //                  process holds them while the user is talking instead of
 //                  dropping them for their epoch.
+//                {type: 'unsay', ids} drop the held lines with exactly these
+//                  ids (their requests no longer wait); a line already
+//                  handed to speech still plays.
+// When the channel goes, the voice process drops the prompts it still holds
+// (main forgets them too: see Commands.voiceLost), so an unsay that could
+// not be sent then is not needed.
 // The epoch counts the user's turns. A reply is tagged with the epoch of the
 // turn it answers, and Python only speaks text tagged with the current one,
 // so once the user starts talking again, the rest of an older reply is
@@ -28,6 +34,8 @@ const RETRY_MS = 500;
 // a spoken turn is never this long.
 export const MAX_TEXT = 2000;
 const MAX_ID = 64;
+// The most ids one unsay names (the voice process takes no more).
+export const MAX_UNSAY = 100;
 
 // How to speak a line: as an approval prompt or an announcement (held while
 // the user talks), and with an id to have its hand-off to speech reported.
@@ -179,6 +187,22 @@ export class VoiceBridge extends EventEmitter {
       }),
     );
     return spoken;
+  }
+
+  // Take back lines sent with these ids that the voice process still holds
+  // (the user was talking, or it was saying something else): their requests
+  // no longer wait, so they must not be said late. Ids are cut as say() cut
+  // them. Sent while dictating too: lines held from before still wait. Not
+  // sent while the channel is down: the voice process dropped its held
+  // prompts when it went.
+  unsay(ids: string[]): void {
+    if (!this.connected) return;
+    const valid = ids
+      .filter((id) => typeof id === 'string' && id.length > 0)
+      .map((id) => id.slice(0, MAX_ID))
+      .slice(0, MAX_UNSAY);
+    if (!valid.length) return;
+    this.ws!.send(JSON.stringify({ type: 'unsay', ids: valid }));
   }
 
   private open(): void {

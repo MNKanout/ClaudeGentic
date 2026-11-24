@@ -18,7 +18,7 @@ from pipecat.turns.user_start import VADUserTurnStartStrategy
 from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-from electron_bridge import MAX_SAY_CHARS, Control, ElectronBridge
+from electron_bridge import MAX_SAY_CHARS, MAX_UNSAY_IDS, Control, ElectronBridge
 from server import create_app
 
 SECRET = "s" * 64
@@ -1402,7 +1402,7 @@ def test_the_user_starting_again_mid_flush_keeps_the_rest_held():
         processor._in_turn = False
         await processor._speak_held()  # the turn ended
         assert spoken == ["line 0"]
-        assert [line_id for _, line_id in processor._held] == ["id-1", "id-2"]
+        assert [line[1] for line in processor._held] == ["id-1", "id-2"]
         processor._user_speaking = False
         for _ in range(2):  # that speech ended; each line plays in turn
             processor._speech_queued = False
@@ -1542,7 +1542,7 @@ def test_a_prompt_waits_behind_a_reply_still_being_made():
         await processor.say("Here is the status.", 0)
         await processor.say(PROMPT, 0, True, line_id="a")
         assert control.sent == []
-        assert [t for t, _ in processor._held] == [PROMPT]
+        assert [line[0] for line in processor._held] == [PROMPT]
 
     asyncio.run(main())
 
@@ -1620,5 +1620,139 @@ def test_hello_carries_the_session_id_only_while_one_is_up():
         hello = json.loads((await ws.receive()).data)
         assert hello == {"type": "hello", "epoch": 0, "session": True, "sessionId": 7}
         await ws.close()
+
+    run_ws(test, control)
+
+
+# --- Unsay: a held line whose request no longer waits is never said ---------
+
+
+def test_control_passes_only_valid_unsay_ids():
+    control = Control()
+    got = []
+    control.on_unsay = got.append
+
+    async def main():
+        send = control._dispatch
+        await send(json.dumps({"type": "unsay", "ids": ["a", "", 5, None, "x" * 65, "x" * 64]}))
+        await send(json.dumps({"type": "unsay", "ids": "a"}))
+        await send(json.dumps({"type": "unsay"}))
+        await send(json.dumps({"type": "unsay", "ids": [1, 2]}))
+        await send(json.dumps({"type": "unsay", "ids": [f"id-{i}" for i in range(MAX_UNSAY_IDS + 5)]}))
+
+    asyncio.run(main())
+    assert got == [{"a", "x" * 64}, {f"id-{i}" for i in range(MAX_UNSAY_IDS)}]
+
+
+def test_unsay_with_no_session_attached_is_ignored():
+    control = RecordingControl()
+    processor = bridge(control)
+
+    async def main():
+        processor._in_turn = True
+        await processor.say("line a", 0, True, line_id="a")
+        control.on_unsay = None  # the session ended, as cleanup leaves it
+        await control._dispatch(json.dumps({"type": "unsay", "ids": ["a"]}))
+
+    asyncio.run(main())
+    assert processor._held == [("line a", "a", True)]
+    assert control.sent == []
+
+
+def test_unsay_drops_exactly_the_held_lines_named():
+    control = RecordingControl()
+    processor = bridge(control)
+
+    async def main():
+        processor._in_turn = True  # everything waits for the user
+        await processor.say("line a", 0, True, line_id="a")
+        await processor.say("done.", 0, announce=True)
+        await processor.say("line b", 0, True, line_id="b")
+        await processor.say("line c", 0, True, line_id="c")
+        processor.unsay({"a", "c", "not-held"})
+
+    asyncio.run(main())
+    assert processor._held == [("done.", None, False), ("line b", "b", True)]
+
+
+def test_a_prompt_taken_back_during_a_turn_is_never_spoken_or_acknowledged():
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [
+            (0.05, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "req-1"}),
+            (0.01, {"text": "web wants to run git. Answer yes or no for web.", "epoch": 0, "prompt": True, "id": "req-2"}),
+            # Billing's request was answered on its card meanwhile.
+            (0.05, {"type": "unsay", "ids": ["req-1"]}),
+        ],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("hello"),
+            SleepFrame(sleep=0.2),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert spoken_texts(down) == ["web wants to run git. Answer yes or no for web."]
+    assert [m["id"] for m in control.sent if m["type"] == "spoken"] == ["req-2"]
+
+
+def test_a_finished_session_stops_taking_unsay():
+    control = RecordingControl()
+    processor = bridge(control)
+    assert control.on_unsay == processor.unsay
+    assert control.on_channel_lost == processor.drop_prompts
+    asyncio.run(run_test(processor, frames_to_send=[]))
+    assert control.on_unsay is None
+    assert control.on_channel_lost is None
+
+
+# --- The control channel goes: held prompts go with it ------------------------
+
+
+def say_message(text: str, line_id: str, **flags) -> str:
+    return json.dumps({"type": "say", "text": text, "epoch": 0, "id": line_id, **flags})
+
+
+def test_held_prompts_are_dropped_when_the_control_channel_closes():
+    # Electron forgets the prompts it sent when the channel drops (a bare yes
+    # can't answer them), and an unsay sent meanwhile is lost: a prompt still
+    # held must not play once the user's turn ends.
+    control = Control()
+    processor = bridge(control)
+    processor._in_turn = True  # the user is talking: everything is held
+
+    async def test(client):
+        ws = await client.ws_connect("/ws", headers=AUTH)
+        await ws.receive()  # hello
+        await ws.send_str(say_message(PROMPT, "req-1", prompt=True))
+        await ws.send_str(say_message("web is done.", "note-1", announce=True))
+        await asyncio.sleep(0.05)
+        assert [line[1] for line in processor._held] == ["req-1", "note-1"]
+        await ws.close()
+        await asyncio.sleep(0.05)
+        # The announcement is still true, so it still plays.
+        assert processor._held == [("web is done.", "note-1", False)]
+
+    run_ws(test, control)
+
+
+def test_a_new_control_connection_drops_only_the_prompts_held_before_it():
+    control = Control()
+    processor = bridge(control)
+    processor._in_turn = True
+
+    async def test(client):
+        first = await client.ws_connect("/ws", headers=AUTH)
+        await first.receive()
+        await first.send_str(say_message(PROMPT, "req-1", prompt=True))
+        await asyncio.sleep(0.05)
+        second = await client.ws_connect("/ws", headers=AUTH)
+        await second.receive()
+        await second.send_str(say_message("web wants to run git. Answer yes or no for web.", "req-2", prompt=True))
+        await asyncio.sleep(0.05)
+        assert [line[1] for line in processor._held] == ["req-2"]
+        await second.close()
 
     run_ws(test, control)

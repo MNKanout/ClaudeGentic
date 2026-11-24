@@ -259,6 +259,14 @@ export function createToolHandlers(
   };
 }
 
+// One agent in the context that goes with every orchestrator turn. No count
+// of waiting requests: in every turn, it would keep the model bringing them
+// up again and again. get_status says what waits when the user asks.
+export function contextLine(view: AgentView): string {
+  const taskPart = view.task ? `, "${view.task}"` : '';
+  return `${view.name} = ${view.id} (${view.status}${taskPart})`;
+}
+
 // Short status text for the model: kept small because it costs context and usage.
 export function summarize(view: AgentView): string {
   const label =

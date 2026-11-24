@@ -7,10 +7,10 @@
 //    handles them itself (never the orchestrator), refuses Bypass, and says
 //    so out loud.
 // 3. A typed task starts an agent in vo-sandbox that runs two shell
-//    commands. Each needs approval: it shows on the card and is announced
-//    from fixed phrases. The microphone answers the first with "Allow vo
-//    sandbox." and the second with a bare "Yes." (a spare "Yes." follows in
-//    case the second request comes late).
+//    commands. Each needs approval: it shows on the card and in the
+//    transcript from fixed phrases, and is chimed, not read out. For each,
+//    the microphone says "Allow vo sandbox." (the app reads that request
+//    out) and then a bare "Yes." (which allows it).
 // 4. The card's mode control: Accept edits, then Bypass (only after the
 //    confirm step), then a typed "switch vo sandbox to manual". A typed
 //    request for Bypass is refused.
@@ -142,9 +142,11 @@ const wav = makeWav(work, [
   'Set everything to manual.',
   40,
   'Allow vo sandbox.',
-  12,
+  10,
   'Yes.',
   12,
+  'Allow vo sandbox.',
+  10,
   'Yes.',
   8,
 ]);
@@ -196,9 +198,7 @@ try {
       )
     )?.startsWith('touch phase4-a.txt');
   checks.approvalAnnounced = systemLines(s).some((t) =>
-    /^vo sandbox wants to (run touch|run a shell command)\. Answer yes or no for vo sandbox\.$/.test(
-      t,
-    ),
+    /^vo sandbox wants to (run touch|run a shell command)\.$/.test(t),
   );
   // Let the rest of the microphone file play, and the agent finish.
   await sleep(Math.max(0, started + (wav.secs + 4) * 1000 - Date.now()));
@@ -222,12 +222,19 @@ try {
   report.spokenAnswers = answers;
   const allowedTouch = (reply) =>
     /^Done, vo sandbox may run (touch|a shell command)\.$/.test(reply ?? '');
-  checks.spokenNamedAllowed = answers.some(
-    ([said, reply]) => /^allow/i.test(said) && allowedTouch(reply),
+  // "Allow vo sandbox." for a request not heard yet reads it out...
+  checks.spokenNamedReadsOut = answers.some(
+    ([said, reply]) =>
+      /^allow/i.test(said) &&
+      /^vo sandbox wants to (run touch|run a shell command)\. Answer yes or no for vo sandbox\.$/.test(
+        reply ?? '',
+      ),
   );
-  checks.spokenYesAllowed = answers.some(
-    ([said, reply]) => /^yes\W*$/i.test(said) && allowedTouch(reply),
-  );
+  // ...and the bare "Yes." after it allows it, both times.
+  checks.spokenYesAllowed =
+    answers.filter(
+      ([said, reply]) => /^yes\W*$/i.test(said) && allowedTouch(reply),
+    ).length === 2;
   checks.commandsRan = FILES.every((file) => existsSync(file));
 
   // 4. The card's mode control.

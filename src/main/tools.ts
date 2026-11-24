@@ -217,11 +217,17 @@ export function summarize(view: AgentView): string {
     );
   if (view.error) lines.push(`Error: ${view.error}`);
   if (view.lastResult) lines.push(`Last result: ${view.lastResult}`);
+  // Each kept short: an agent's answer can be long.
   const recent = view.activity
     .slice(-5)
-    .map((entry) => `- ${clock(entry.time)} ${entry.text}`);
+    .map((entry) => `- ${clock(entry.time)} ${short(entry.text)}`);
   if (recent.length) lines.push('Recent activity:', ...recent);
   return lines.join('\n');
+}
+
+function short(text: string, max = 300): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
 function clock(time: number): string {

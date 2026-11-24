@@ -134,13 +134,15 @@ export class Conversation {
     this.orchestrator.send(text);
   }
 
-  // The agent's conversation shows the message, so the confirmation is
-  // only spoken (someone talking may not be looking).
+  // Talking to an agent is a conversation with it: the message just goes,
+  // and its answer is what the user hears next (main reads it out). It
+  // still counts as something else said, so a bare "yes" after it doesn't
+  // answer an older approval prompt.
   private toAgent(name: string, text: string, epoch: number): void {
     const sent = this.target!.send(name, text);
     if (sent !== true) return this.notDelivered(name, sent, epoch);
     this.target!.notice?.(name, undefined);
-    this.speak(LINES.sentTo(name), epoch);
+    this.commands?.spokeOther();
   }
 
   // Why the user's words didn't reach `name`: said, and shown in its

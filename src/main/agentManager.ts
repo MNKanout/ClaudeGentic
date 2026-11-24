@@ -162,6 +162,9 @@ export type Outcome = 'done' | 'error';
 const MAX_ACTIVITY = 200;
 const DEFAULT_MAX_AGENTS = 4;
 const MAX_TEXT = 300;
+// The agent's own words (its messages and its answer) are its conversation
+// in the chat pane: kept with their line breaks, and much longer.
+const MAX_ANSWER = 8000;
 const MAX_TASK_TITLE = 80;
 
 const DENIED_MESSAGE =
@@ -932,9 +935,10 @@ export class AgentManager extends EventEmitter {
 
   // Tell listeners an agent's turn ended (for the spoken announcement):
   // only for the current instance of this agent id, and not while quitting.
-  private finished(agent: Agent, outcome: Outcome): void {
+  // `answer`: the agent's whole answer, for the one the user is talking to.
+  private finished(agent: Agent, outcome: Outcome, answer?: string): void {
     if (this.closing || this.agents.get(agent.view.id) !== agent) return;
-    this.emit('finished', agent.view.id, outcome);
+    this.emit('finished', agent.view.id, outcome, answer);
   }
 
   private async consume(
@@ -1042,9 +1046,10 @@ export class AgentManager extends EventEmitter {
         view.lastResult = truncate(message.result);
         // The result usually repeats the agent's last message; show it once.
         const last = view.activity.at(-1);
-        if (last && last.text === view.lastResult) view.activity.pop();
-        this.log(agent, `Finished: ${view.lastResult}`, 'result');
-        this.finished(agent, 'done');
+        if (last && last.text === visible(keepLines(message.result)))
+          view.activity.pop();
+        this.log(agent, `Finished: ${message.result}`, 'result');
+        this.finished(agent, 'done', message.result);
       } else {
         view.status = 'error';
         view.error = truncate(
@@ -1061,7 +1066,11 @@ export class AgentManager extends EventEmitter {
   private log(agent: Agent, text: string, kind: ActivityKind = 'note'): void {
     agent.view.activity.push({
       time: Date.now(),
-      text: visible(truncate(text)),
+      text: visible(
+        kind === 'agent' || kind === 'result'
+          ? keepLines(text)
+          : truncate(text),
+      ),
       kind,
     });
     if (agent.view.activity.length > MAX_ACTIVITY) agent.view.activity.shift();
@@ -1137,4 +1146,14 @@ export function inputExtras(
 function truncate(text: string, max = MAX_TEXT): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+// Like truncate, but keeps line breaks (at most one blank line in a row).
+function keepLines(text: string, max = MAX_ANSWER): string {
+  const clean = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }

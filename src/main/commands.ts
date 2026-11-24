@@ -159,8 +159,10 @@ export class Commands {
 
   // A short announcement ("billing is done."). Something else said: a bare
   // yes or no no longer answers the last prompt ("allow <project>" does).
-  notify(text: string, tone?: 'error'): void {
-    this.note(text, tone);
+  // log: false says it without a line in Home's transcript (an agent's
+  // answer, shown in its own conversation).
+  notify(text: string, tone?: 'error', options?: { log?: boolean }): void {
+    if (options?.log !== false) this.note(text, tone);
     this.lastPrompt = undefined;
     this.others++;
     this.remember(text);

@@ -7,6 +7,7 @@ import {
   type QueryFn,
   fullInput,
   inputExtras,
+  settleWaiting,
 } from './agentManager';
 import type { EffortLevel } from '../shared/types';
 import { nameCandidates } from '../shared/agentLook';
@@ -3185,8 +3186,9 @@ describe('AgentManager, a chat keeps its history', () => {
   const CWD = '/chats/chat';
 
   // A chat's store, in memory: what it last saved is what it loads.
-  function store(kept?: KeptThread) {
+  function store(kept?: KeptThread, key = 'chat') {
     const s = {
+      key,
       kept,
       saves: 0,
       folders: 0,
@@ -3555,5 +3557,136 @@ describe('AgentManager, a chat keeps its history', () => {
     manager.start('Chat', CWD, 'hello', { fromHuman: true });
     expect(texts(manager, 'Chat')).toEqual(['Task: hello']);
     expect(sessions[1].options.resume).toBeUndefined();
+  });
+
+  // The chat's shown name changes while a project has the same name
+  // ("Chat (chat)"); its store, by its folder's name, stays the same.
+  function renamed(chat: ReturnType<typeof store>) {
+    const named = { now: 'Chat' };
+    return {
+      named,
+      settings: {
+        ...settings(),
+        history: (project: string) =>
+          project === named.now ? chat : undefined,
+      },
+    };
+  }
+  const say = (session: FakeSession, text: string) =>
+    session.emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text }] },
+    });
+
+  for (const running of [true, false])
+    it(`a chat removed under a new name forgets its lead under the old one (${running ? 'running' : 'stopped'})`, async () => {
+      const { queryFn, sessions } = fakeQuery();
+      const chat = store();
+      const { named, settings: withRename } = renamed(chat);
+      const manager = new AgentManager(queryFn, withRename);
+      manager.start('Chat', CWD, 'secret talk', { fromHuman: true });
+      init(sessions[0], SESSION);
+      await tick();
+      if (!running) manager.stopAgent('Chat');
+      named.now = 'Chat (chat)';
+
+      // The sidebar removes it by the name it shows now.
+      const saves = chat.saves;
+      expect(manager.forget('Chat (chat)', 'chat')).toEqual(['Chat']);
+      expect(sessions[0].closed).toBe(true);
+      expect(manager.get('Chat')).toBeUndefined();
+      say(sessions[0], 'more secret words');
+      await tick();
+      expect(chat.saves).toBe(saves);
+
+      // Its file went too. The project goes, and a new chat in the same
+      // folder gets the old name: it starts empty, with nothing to resume.
+      chat.kept = undefined;
+      named.now = 'Chat';
+      manager.start('Chat', CWD, 'hello', { fromHuman: true });
+      expect(texts(manager, 'Chat')).toEqual(['Task: hello']);
+      expect(sessions[1].options.resume).toBeUndefined();
+    });
+
+  it('a renamed chat has one lead, and an old name never brings back an older thread', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const chat = store();
+    const { named, settings: withRename } = renamed(chat);
+    const manager = new AgentManager(queryFn, withRename);
+    manager.start('Chat', CWD, 'first', { fromHuman: true });
+    init(sessions[0], SESSION);
+    await tick();
+
+    // A message to it under its new name, while its lead still runs: that
+    // lead stops, and the new one picks up the same thread and session.
+    named.now = 'Chat (chat)';
+    manager.start('Chat (chat)', CWD, 'second', { fromHuman: true });
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('Chat')).toBeUndefined();
+    expect(sessions[1].options.resume).toBe(SESSION);
+    expect(texts(manager, 'Chat (chat)')).toEqual([
+      'Task: first',
+      'Stopped: the chat was renamed.',
+      'Task: second',
+    ]);
+    init(sessions[1], NEWER);
+    say(sessions[1], 'Done under the new name.');
+    await tick();
+    manager.stopAgent('Chat (chat)');
+
+    // Its old name back: what was kept under the new one carries on.
+    named.now = 'Chat';
+    manager.start('Chat', CWD, 'third', { fromHuman: true });
+    expect(manager.get('Chat (chat)')).toBeUndefined();
+    expect(sessions[2].options.resume).toBe(NEWER);
+    expect(texts(manager, 'Chat')).toEqual([
+      'Task: first',
+      'Stopped: the chat was renamed.',
+      'Task: second',
+      'Done under the new name.',
+      'Stopped by user.',
+      'Task: third',
+    ]);
+    expect(chat.kept!.activity.at(-1)!.text).toBe('Task: third');
+  });
+
+  it("a lead kept under another chat's store never carries its thread over", () => {
+    const { queryFn, sessions } = fakeQuery();
+    const first = store(saved(), 'first');
+    const second = store(undefined, 'second');
+    let now = first;
+    const manager = new AgentManager(queryFn, {
+      ...settings(),
+      history: (project: string) => (project === 'Chat' ? now : undefined),
+    });
+    manager.start('Chat', CWD, 'go on', { fromHuman: true });
+    manager.stopAgent('Chat');
+    now = second;
+    manager.start('Chat', CWD, 'hello', { fromHuman: true });
+    expect(texts(manager, 'Chat')).toEqual(['Task: hello']);
+    expect(sessions[1].options.resume).toBeUndefined();
+  });
+});
+
+describe('settleWaiting', () => {
+  it("settles only the app's own waiting notes, never an agent's words that read like one", () => {
+    const words = {
+      time: 1,
+      kind: 'agent' as const,
+      text: 'Waiting for approval: the user said yes',
+    };
+    expect(settleWaiting([words])).toEqual([words]);
+    // Nor do such words use up the answer to a real request.
+    expect(
+      settleWaiting([
+        { time: 1, kind: 'note', text: 'Waiting for approval: Bash: rm x' },
+        { ...words, time: 2, text: 'Waiting for approval: Bash: rm x' },
+        { time: 3, kind: 'note', text: 'Allowed: Bash: rm x' },
+      ]).map((e) => [e.kind, e.text]),
+    ).toEqual([
+      ['agent', 'Waiting for approval: Bash: rm x'],
+      ['note', 'Allowed: Bash: rm x'],
+    ]);
   });
 });

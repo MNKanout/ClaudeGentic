@@ -164,6 +164,8 @@ function chatThread(project: string): ThreadStore | undefined {
   const slug = chat && chatSlugOf(chat.path);
   if (!chatHistory || !chat || !slug) return undefined;
   return {
+    // The folder's name stays when the chat's shown name changes.
+    key: slug,
     load: () => chatHistory.load(slug),
     save: (thread) => chatHistory.save(slug, thread),
     // The same chat's folder, checked again like at any agent's start.
@@ -994,11 +996,14 @@ ipcMain.on('remove-project', (event, name: unknown) => {
       : manager?.get(target.agent)?.project === name)
   )
     target = undefined;
-  // A chat's history goes with it: its lead's thread here, then its file
-  // (a save still waiting included), so nothing writes it back.
+  // A chat's history goes with it: its lead's thread here (also under a
+  // name the chat had before), then its file (a save still waiting
+  // included), so nothing writes it back.
   const slug = list[index].chat && chatSlugOf(list[index].path);
   if (slug) {
-    manager?.forget(name);
+    const forgotten = manager?.forget(name, slug) ?? [];
+    if (target && 'agent' in target && forgotten.includes(target.agent))
+      target = undefined;
     chatHistory?.remove(slug);
   }
   updateConfig({ projects: config.projects.filter((_, i) => i !== index) });

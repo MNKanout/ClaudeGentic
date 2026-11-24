@@ -91,6 +91,9 @@ type Session = {
 // Where a chat's lead keeps its thread and its Claude conversation
 // (chatHistory.ts), so they outlast its session and the app.
 export type ThreadStore = {
+  // Which chat it is (its folder's name). A chat's shown name can change
+  // (a project with the same name is added, then removed), its key never.
+  key: string;
   load(): KeptThread | undefined;
   save(thread: KeptThread): void;
   // The chat's folder, checked again like at any start (for a new session
@@ -553,8 +556,20 @@ export class AgentManager extends EventEmitter {
     // A chat's lead (a chat has one) picks up its thread and its Claude
     // conversation: from its last session in this run, or from the file.
     const history = id === project ? this.history(project) : undefined;
+    // Its lead under a name the chat had before is gone now (stopped first
+    // if it still runs, which its thread keeps): two leads would resume the
+    // same conversation, and an old one's thread, picked up when that name
+    // came back, would overwrite what was kept since. Its saves are in the
+    // store, read below.
+    if (history)
+      for (const [otherId, other] of this.agents)
+        if (otherId !== id && other.history?.key === history.key) {
+          if (this.isAgentRunning(other))
+            this.retire(other, 'Stopped: the chat was renamed.');
+          this.agents.delete(otherId);
+        }
     const kept = history
-      ? before?.history
+      ? before?.history?.key === history.key
         ? keptOf(before)
         : history.load()
       : undefined;
@@ -831,15 +846,23 @@ export class AgentManager extends EventEmitter {
 
   // A chat removed from the sidebar: its agents and their threads go too
   // (any still running is stopped, and saves nothing more), so a new chat
-  // that gets its name starts with nothing of the old one.
-  forget(project: string): void {
+  // that gets its name starts with nothing of the old one. `key`: its
+  // store's key, so its lead goes too under a name the chat had before.
+  // Returns the ids it forgot.
+  forget(project: string, key?: string): string[] {
+    const forgotten: string[] = [];
     for (const [id, agent] of this.agents)
-      if (agent.view.project === project) {
+      if (
+        agent.view.project === project ||
+        (key !== undefined && agent.history?.key === key)
+      ) {
         this.agents.delete(id);
+        forgotten.push(id);
         if (this.isAgentRunning(agent))
           this.retire(agent, 'Stopped: the chat was removed.');
       }
     this.changed();
+    return forgotten;
   }
 
   // The made-up name a chat's lead had, if it is one of its own (its look's
@@ -1495,7 +1518,9 @@ export function settleWaiting(activity: ActivityEntry[]): ActivityEntry[] {
     const answer = /^(?:Allowed|Denied): (.*)$/s.exec(entry.text);
     if (answer && entry.kind === 'note')
       answered.set(answer[1], (answered.get(answer[1]) ?? 0) + 1);
-    if (!entry.text.startsWith(WAITING)) {
+    // Only the app's own notes: an agent's words that read like one stay
+    // the agent's.
+    if (entry.kind !== 'note' || !entry.text.startsWith(WAITING)) {
       kept.push(entry);
       continue;
     }

@@ -108,6 +108,10 @@ export function App() {
     return window.api.onState(setState);
   }, []);
 
+  // A request waits for your answer: a soft bell instead of words, with
+  // voice on or off (main sends at most one every few seconds).
+  useEffect(() => window.api.onRequestChime(() => playCue('request')), []);
+
   useEffect(() => {
     voice.current ??= new VoiceClient(
       { onStatus: (status, detail) => setMic({ status, detail }) },

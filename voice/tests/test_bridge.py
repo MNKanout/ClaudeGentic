@@ -18,7 +18,7 @@ from pipecat.turns.user_start import VADUserTurnStartStrategy
 from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-from electron_bridge import MAX_SAY_CHARS, Control, ElectronBridge
+from electron_bridge import MAX_SAY_CHARS, MAX_UNSAY_IDS, Control, ElectronBridge
 from server import create_app
 
 SECRET = "s" * 64
@@ -1622,3 +1622,76 @@ def test_hello_carries_the_session_id_only_while_one_is_up():
         await ws.close()
 
     run_ws(test, control)
+
+
+# --- Unsay: a held line whose request no longer waits is never said ---------
+
+
+def test_control_passes_only_valid_unsay_ids():
+    control = Control()
+    got = []
+    control.on_unsay = got.append
+
+    async def main():
+        send = control._dispatch
+        await send(json.dumps({"type": "unsay", "ids": ["a", "", 5, None, "x" * 65, "x" * 64]}))
+        await send(json.dumps({"type": "unsay", "ids": "a"}))
+        await send(json.dumps({"type": "unsay"}))
+        await send(json.dumps({"type": "unsay", "ids": [1, 2]}))
+        await send(json.dumps({"type": "unsay", "ids": [f"id-{i}" for i in range(MAX_UNSAY_IDS + 5)]}))
+
+    asyncio.run(main())
+    assert got == [{"a", "x" * 64}, {f"id-{i}" for i in range(MAX_UNSAY_IDS)}]
+
+
+def test_unsay_with_no_session_attached_is_ignored():
+    control = Control()
+    asyncio.run(control._dispatch(json.dumps({"type": "unsay", "ids": ["a"]})))
+    assert control.on_unsay is None
+
+
+def test_unsay_drops_exactly_the_held_lines_named():
+    control = RecordingControl()
+    processor = bridge(control)
+
+    async def main():
+        processor._in_turn = True  # everything waits for the user
+        await processor.say("line a", 0, True, line_id="a")
+        await processor.say("done.", 0, announce=True)
+        await processor.say("line b", 0, True, line_id="b")
+        await processor.say("line c", 0, True, line_id="c")
+        processor.unsay({"a", "c", "not-held"})
+
+    asyncio.run(main())
+    assert processor._held == [("done.", None), ("line b", "b")]
+
+
+def test_a_prompt_taken_back_during_a_turn_is_never_spoken_or_acknowledged():
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [
+            (0.05, {"text": PROMPT, "epoch": 0, "prompt": True, "id": "req-1"}),
+            (0.01, {"text": "web wants to run git. Answer yes or no for web.", "epoch": 0, "prompt": True, "id": "req-2"}),
+            # Billing's request was answered on its card meanwhile.
+            (0.05, {"type": "unsay", "ids": ["req-1"]}),
+        ],
+        [
+            VADUserStartedSpeakingFrame(),
+            transcript("hello"),
+            SleepFrame(sleep=0.2),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.4),
+        ],
+    )
+    assert spoken_texts(down) == ["web wants to run git. Answer yes or no for web."]
+    assert [m["id"] for m in control.sent if m["type"] == "spoken"] == ["req-2"]
+
+
+def test_a_finished_session_stops_taking_unsay():
+    control = RecordingControl()
+    processor = bridge(control)
+    assert control.on_unsay == processor.unsay
+    asyncio.run(run_test(processor, frames_to_send=[]))
+    assert control.on_unsay is None

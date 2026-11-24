@@ -178,6 +178,9 @@ describe('fixed lines', () => {
       LINES.allowed(p, 'use a tool'),
       LINES.nothingWaiting(p),
       ...MODES.map((m) => LINES.modeSet(p, m)),
+      // Shown, not spoken, but held to the same rule.
+      LINES.request(p, 'run npm'),
+      ...MODES.map((m) => LINES.retried(p, m)),
     ]),
     ...MODES.map((m) => LINES.globalSet(m)),
     LINES.whichAgent,

@@ -6,8 +6,9 @@
 //   4. a request for a long story, and "Stop." about 2 s later, while the
 //      reply is still being written or has only just started.
 // Expected: the task is transcribed and acknowledged out loud, a vo-sandbox
-// agent card appears, the agent's announcement (done, or an approval prompt)
-// is spoken in the pause after the task, the summary is spoken, and talking
+// agent card appears, the agent's announcement (done) is spoken in the pause
+// after the task (an approval request is shown and chimed instead, never
+// spoken), the summary is spoken, and talking
 // over a reply stops the speech and cancels the reply. In test mode the
 // orchestrator can only see ~/dev/vo-sandbox.
 //
@@ -115,7 +116,8 @@ try {
     (a) => a.project === 'vo-sandbox',
   );
   // The agent's announcement: it finished (or stopped), or it asks for an
-  // approval. Spoken in the pause after the task, before the next turn.
+  // approval. Done or stopped is spoken in the pause after the task, before
+  // the next turn; a request is only chimed (the trace can't see that).
   const announcement = state.transcript.find(
     (e) =>
       e.speaker === 'system' &&
@@ -126,12 +128,13 @@ try {
   checks.agentAnnounced = Boolean(announcement);
   checks.announcementSpokenOutLoud =
     Boolean(announcement) &&
-    events.some(
-      ([t, name]) =>
-        name === 'bot-started' &&
-        t > announcement.time &&
-        t < (nextTurn ?? Infinity),
-    );
+    (announcement.text.startsWith('vo sandbox wants to ') ||
+      events.some(
+        ([t, name]) =>
+          name === 'bot-started' &&
+          t > announcement.time &&
+          t < (nextTurn ?? Infinity),
+      ));
   checks.questionTranscribed = Boolean(question);
   checks.summarySpoken = Boolean(question) && spokenAfter(question.time);
   if (BARGE_AFTER > 0) {

@@ -318,6 +318,8 @@ async function startCore(): Promise<void> {
     {
       say: (text, options) => bridge.say(text, bridge.latestEpoch, options),
       epoch: () => bridge.latestEpoch,
+      // A new request: the window plays its chime, with voice on or off.
+      chime: () => mainWindow?.webContents.send('request-chime'),
     },
     (text, tone) => addTranscript('system', text, undefined, tone),
     undefined,
@@ -332,13 +334,25 @@ async function startCore(): Promise<void> {
   manager.on('approval', (project, approval) =>
     commands?.announce(project, approval),
   );
+  // A request stopped waiting (answered by click or voice, refused, its
+  // agent stopped, or a mode change): a prompt for it the voice process
+  // still holds must not be said late, and Commands forgets it.
+  manager.on('settled', (_agent: string, id: string) => {
+    bridge.unsay([id]);
+    commands?.forget(id);
+  });
+  // A looser mode retried an agent's waiting requests: say so in the
+  // transcript, where they were shown (the card logs it too).
+  manager.on('retry', (id: string, mode: Mode) =>
+    addTranscript('system', LINES.retried(id, mode)),
+  );
   // The voice process speaks prompts only once the user is quiet, and says
   // when: only then can a prompt be answered by voice.
   const onSpoken = (id: string, epoch: number) => commands?.spoken(id, epoch);
   // If the voice process went away, a prompt may not have been heard: a
   // bare yes must not answer it (named answers and clicks still work).
   const onVoiceLost = () => commands?.voiceLost();
-  // Voice is back: ask again about requests that were never heard.
+  // Voice is back: one chime if requests the user never heard still wait.
   const onVoiceBack = () => commands?.voiceBack();
   bridge.on('spoken', onSpoken);
   bridge.on('disconnected', onVoiceLost);
@@ -876,8 +890,8 @@ function setVoiceMode(mode: 'off' | 'dictation' | 'conversation'): void {
       void systemPreferences.askForMediaAccess('microphone');
     }
     voiceProcess().start();
-    // Back from dictation to voice mode: ask again about requests the user
-    // never heard while the app was quiet.
+    // Back from dictation to voice mode: one chime if requests the user
+    // never heard still wait.
     if (voiceOn && !wasSpeaking && bridge.canSpeak) commands?.voiceBack();
   } else {
     void voice?.stop();

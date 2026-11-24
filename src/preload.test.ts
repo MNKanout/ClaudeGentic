@@ -130,4 +130,24 @@ describe('preload RendererApi', () => {
     dispose();
     expect(electronMock.removeListener).toHaveBeenCalledWith('state', listener);
   });
+
+  it('passes the request chime on with nothing from main, and unsubscribes', () => {
+    const cb = vi.fn();
+    const dispose = api.onRequestChime(cb);
+    expect(electronMock.on).toHaveBeenCalledWith(
+      'request-chime',
+      expect.any(Function),
+    );
+    const listener = electronMock.on.mock.calls[0][1] as (
+      ...args: unknown[]
+    ) => void;
+    listener({}, 'anything');
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledWith();
+    dispose();
+    expect(electronMock.removeListener).toHaveBeenCalledWith(
+      'request-chime',
+      listener,
+    );
+  });
 });

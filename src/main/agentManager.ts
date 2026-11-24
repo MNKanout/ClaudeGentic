@@ -106,6 +106,10 @@ type Agent = {
   // replaced. The session may report any mode up to this one (a mode change
   // can still be in flight); anything looser was not the app's doing.
   allowedRank: number;
+  // The mode the session last confirmed switching to (or started in), and
+  // a count of mode switches, so only the latest one's answer acts.
+  sessionMode: Mode;
+  modeSeq: number;
   // Resolves true once the session's login is confirmed as the Max plan:
   // nothing is sent to it before.
   ready: Promise<boolean>;
@@ -177,6 +181,10 @@ const PROTECTED_MESSAGE =
   "The voice orchestrator's own settings are off limits to agents.";
 const OUTSIDE_MESSAGE =
   "That is outside this agent's folder. Agents can only read and change files in the folder they were started in.";
+// Not a no: the request waited under a stricter mode, so the agent makes the
+// same call again and the new mode's own checks decide.
+const retryMessage = (mode: Mode) =>
+  `Not run yet: the user just switched you to ${MODE_LABEL[mode]} mode. Do the same step again now.`;
 
 export class AgentManager extends EventEmitter {
   private agents = new Map<string, Agent>();
@@ -548,6 +556,8 @@ export class AgentManager extends EventEmitter {
       deniedTools: new Set(),
       pending: new Map(),
       allowedRank: sdkRank(SDK_MODE[mode]),
+      sessionMode: mode,
+      modeSeq: 0,
       ready: Promise.resolve(false),
       idleSince: 0,
       retired: false,
@@ -750,7 +760,8 @@ export class AgentManager extends EventEmitter {
   }
 
   // A tool call that needs the user's yes or no. It waits on the card (and
-  // is announced) until answered, cancelled, or the session ends.
+  // is announced) until answered, cancelled, the session ends, or a looser
+  // mode retries it.
   // blockedPath: the path outside the agent's folder that made the SDK ask
   // (a shell command naming it). That is refused without asking: no answer
   // may take an agent outside its folder.
@@ -826,13 +837,38 @@ export class AgentManager extends EventEmitter {
     });
   }
 
+  // Every way a request stops waiting comes here (an answer, a cancel, its
+  // agent stopping, a mode change), so 'settled' tells the app to drop
+  // anything it still holds to say about it.
   private settle(agent: Agent, id: string, result: PermissionResult): void {
     const pending = agent.pending.get(id);
     if (!pending) return;
     agent.pending.delete(id);
     agent.view.approvals = agent.view.approvals.filter((a) => a.id !== id);
     pending.resolve(result);
+    this.emit('settled', agent.view.id, id);
     this.changed();
+  }
+
+  // The agent now runs in a looser mode than when its requests were asked:
+  // refuse them as not run yet (never a no), so it makes the same calls
+  // again and the new mode decides, asking again if it still wants the
+  // user. The app never allows anything itself.
+  private retryWaiting(agent: Agent, mode: Mode): void {
+    const waiting = [...agent.pending.values()];
+    if (!waiting.length) return;
+    for (const pending of waiting) {
+      agent.deniedTools.add(pending.toolName);
+      this.settle(agent, pending.view.id, {
+        behavior: 'deny',
+        message: retryMessage(mode),
+      });
+      this.log(
+        agent,
+        `Not run yet (now in ${MODE_LABEL[mode]} mode): ${pending.view.detail}`,
+      );
+    }
+    this.emit('retry', agent.view.id, mode);
   }
 
   private denyAll(agent: Agent | undefined): void {
@@ -921,9 +957,23 @@ export class AgentManager extends EventEmitter {
     // mode, so allow the looser of the two until it is done.
     agent.allowedRank = Math.max(agent.allowedRank, sdkRank(target));
     this.log(agent, `Mode: ${MODE_LABEL[mode]}`);
+    const seq = ++agent.modeSeq;
     agent.session.setPermissionMode(target).then(
       () => {
         if (agent.view.mode === mode) agent.allowedRank = sdkRank(target);
+        // Only the latest switch's answer says which mode the session is in.
+        if (seq !== agent.modeSeq || agent.view.mode !== mode) return;
+        const was = agent.sessionMode;
+        agent.sessionMode = mode;
+        // Looser now: the requests waiting are retried. Only once the switch
+        // is done, never at the click: a retry before it would meet the old
+        // mode and just ask again.
+        if (
+          isLooser(mode, was) &&
+          this.agents.get(id) === agent &&
+          this.isAgentRunning(agent)
+        )
+          this.retryWaiting(agent, mode);
       },
       (err: unknown) => {
         // Never leave an agent looser than the user asked: if it could not

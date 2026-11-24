@@ -2444,3 +2444,9 @@ button.danger:hover:not(:disabled) {
     animation: none;
   }
 }
+
+/* The mic in voice mode, muted: crossed out, in red. */
+.composer-icon.muted {
+  background: var(--bad-soft);
+  color: var(--bad);
+}

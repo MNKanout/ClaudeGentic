@@ -44,4 +44,28 @@ describe('recording waveform', () => {
   it('is gone when the microphone is not recording', () => {
     expect(render(voice(false))).not.toContain('recording-wave');
   });
+
+  it('in voice mode, the mic is a mute switch: a mic while listening, crossed out when muted', () => {
+    const listening = render({ ...voice(true), muted: false });
+    expect(listening).toMatch(
+      /aria-pressed="false" aria-label="Mute microphone"[^>]*data-testid="mute-toggle"/,
+    );
+    expect(listening).not.toContain('dictation-toggle');
+    expect(listening).not.toContain('m2 2 20 20'); // no slash
+
+    const muted = render({ ...voice(false), muted: true });
+    expect(muted).toMatch(
+      /class="composer-icon muted" aria-pressed="true" aria-label="Unmute microphone"[^>]*data-testid="mute-toggle"/,
+    );
+    expect(muted).toContain('m2 2 20 20'); // the slash across the mic
+    expect(muted).not.toContain('recording-wave');
+    // Voice mode itself stays on.
+    expect(muted).toMatch(/aria-pressed="true"[^>]*data-testid="voice-toggle"/);
+  });
+
+  it('outside voice mode, the mic is dictation', () => {
+    const html = render({ ...voice(false), voiceOn: false });
+    expect(html).toContain('data-testid="dictation-toggle"');
+    expect(html).not.toContain('mute-toggle');
+  });
 });

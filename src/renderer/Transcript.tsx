@@ -14,7 +14,7 @@ import type {
   TranscriptEntry,
 } from '../shared/types';
 import { Avatar, avatarState } from './Avatar';
-import { ArrowUpIcon, MicIcon, WaveformIcon, XIcon } from './icons';
+import { ArrowUpIcon, MicIcon, MicOffIcon, WaveformIcon, XIcon } from './icons';
 import { RecordingWave } from './RecordingWave';
 
 const INHERIT = '';
@@ -68,6 +68,9 @@ export type VoiceControls = {
   level?: () => number;
   onToggleVoice: () => void;
   onToggleDictation: () => void;
+  // Voice mode only: the mic button mutes the microphone instead.
+  muted?: boolean;
+  onToggleMute?: () => void;
 };
 
 export function Transcript(props: {
@@ -503,23 +506,49 @@ export function Transcript(props: {
           )}
           {props.voice && (
             <>
-              <button
-                type="button"
-                className={`composer-icon${props.voice.dictating ? ' active' : ''}`}
-                onClick={props.voice.onToggleDictation}
-                aria-pressed={props.voice.dictating}
-                aria-label={
-                  props.voice.dictating ? 'Stop dictation' : 'Dictate'
-                }
-                title={
-                  props.voice.dictating
-                    ? 'Stop dictation'
-                    : 'Dictate: speak, and your words land here'
-                }
-                data-testid="dictation-toggle"
-              >
-                <MicIcon size={15} />
-              </button>
+              {props.voice.voiceOn ? (
+                // In voice mode the mic mutes and unmutes it; voice mode
+                // stays on.
+                <button
+                  type="button"
+                  className={`composer-icon${props.voice.muted ? ' muted' : ''}`}
+                  onClick={props.voice.onToggleMute}
+                  aria-pressed={props.voice.muted === true}
+                  aria-label={
+                    props.voice.muted ? 'Unmute microphone' : 'Mute microphone'
+                  }
+                  title={
+                    props.voice.muted
+                      ? "Unmute: the app can't hear you"
+                      : 'Mute the microphone (voice mode stays on)'
+                  }
+                  data-testid="mute-toggle"
+                >
+                  {props.voice.muted ? (
+                    <MicOffIcon size={15} />
+                  ) : (
+                    <MicIcon size={15} />
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`composer-icon${props.voice.dictating ? ' active' : ''}`}
+                  onClick={props.voice.onToggleDictation}
+                  aria-pressed={props.voice.dictating}
+                  aria-label={
+                    props.voice.dictating ? 'Stop dictation' : 'Dictate'
+                  }
+                  title={
+                    props.voice.dictating
+                      ? 'Stop dictation'
+                      : 'Dictate: speak, and your words land here'
+                  }
+                  data-testid="dictation-toggle"
+                >
+                  <MicIcon size={15} />
+                </button>
+              )}
               <button
                 type="button"
                 className={`composer-icon${props.voice.voiceOn ? ' active' : ''}`}

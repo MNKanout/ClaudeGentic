@@ -92,6 +92,15 @@ export function App() {
   const voice = useRef<VoiceClient>(undefined);
   // Stable, so the waveform keeps running across re-renders.
   const micLevel = useCallback(() => voice.current?.micLevel() ?? 0, []);
+  // Voice mode only: the mic muted without ending voice mode. Unmuted
+  // whenever voice mode ends, so it always starts out listening.
+  const [muted, setMuted] = useState(false);
+  useEffect(() => {
+    if (!state.voiceOn) setMuted(false);
+  }, [state.voiceOn]);
+  useEffect(() => {
+    voice.current?.setMuted(muted);
+  }, [muted]);
 
   useEffect(() => {
     void window.api.getState().then(setState);
@@ -317,12 +326,17 @@ export function App() {
             state.voiceOn || state.dictating
               ? state.dictating && state.voice.status === 'ready'
                 ? 'Dictating: your words land in the box'
-                : voiceText
+                : state.voiceOn && muted
+                  ? "Muted: the app can't hear you"
+                  : voiceText
               : undefined,
           onToggleVoice: () => window.api.setVoice(!state.voiceOn),
           onToggleDictation: () => window.api.setDictation(!state.dictating),
+          muted: state.voiceOn && muted,
+          onToggleMute: () => setMuted((m) => !m),
           recording:
             (state.voiceOn || state.dictating) &&
+            !(state.voiceOn && muted) &&
             state.voice.status === 'ready' &&
             (mic.status === 'listening' ||
               mic.status === 'hearing-you' ||

@@ -186,6 +186,92 @@ describe('orchestrator tools', () => {
       'Waiting for the user to approve: run a shell command.',
     );
   });
+
+  it('supports title and new_agent for parallel subagents, and addresses subagent IDs in send_to_agent and get_status', async () => {
+    const first = await tools.startAgent({
+      project: 'billing',
+      task: 'Fix failing checkout test',
+      title: 'Fix checkout test',
+    });
+    expect(first).toContain('Started an agent in billing');
+
+    const second = await tools.startAgent({
+      project: 'billing',
+      task: 'Audit invoice PDF generator',
+      title: 'Audit invoice PDF',
+      new_agent: true,
+    });
+    expect(second).toContain('Started a new subagent billing#2 in billing');
+    expect(sessions).toHaveLength(2);
+
+    // Project name matching first subagent ID routes to 'billing', and 'billing#2' routes to subagent #2.
+    expect(
+      await tools.sendToAgent({ project: 'billing', message: 'update?' }),
+    ).toBe('Sent to the billing agent.');
+
+    // Specific subagent ID delivers directly.
+    expect(
+      await tools.sendToAgent({ project: 'billing#2', message: 'focus PDF' }),
+    ).toBe('Sent to the billing#2 agent.');
+
+    // When 'billing' is stopped while multiple newer subagents run, project name disambiguates.
+    await tools.startAgent({
+      project: 'billing',
+      task: 'Third parallel task',
+      new_agent: true,
+    });
+    manager.stopAgent('billing');
+    expect(
+      await tools.sendToAgent({ project: 'billing', message: 'status?' }),
+    ).toContain(
+      'Multiple agents are running in billing (billing#2, billing#3)',
+    );
+
+    const subStatus = await tools.getStatus({ project: 'billing#2' });
+    expect(subStatus).toContain('billing#2 (billing):');
+    expect(subStatus).toContain('Task: Audit invoice PDF');
+
+    const projStatus = await tools.getStatus({ project: 'billing' });
+    expect(projStatus).toContain('billing:');
+    expect(projStatus).toContain('billing#2 (billing):');
+
+    // When only billing#2 is running (billing and billing#3 stopped), send_to_agent('billing') routes unambiguously to billing#2.
+    manager.stopAgent('billing#3');
+    expect(
+      await tools.sendToAgent({ project: 'billing', message: 'finish up' }),
+    ).toBe('Sent to the billing#2 agent.');
+  });
+
+  it('blocks workspace escapes via traversal, hidden folders, or symlinks even with new_agent: true', async () => {
+    const outside = await mkdtemp(path.join(tmpdir(), 'vo-secret-'));
+    try {
+      await symlink(outside, path.join(root, 'escape-link'));
+      await expect(
+        tools.startAgent({
+          project: '../secret',
+          task: 'read secrets',
+          new_agent: true,
+        }),
+      ).rejects.toThrow(/No project named/);
+      await expect(
+        tools.startAgent({
+          project: '.hidden',
+          task: 'read hidden',
+          new_agent: true,
+        }),
+      ).rejects.toThrow(/No project named/);
+      await expect(
+        tools.startAgent({
+          project: 'escape-link',
+          task: 'read outside',
+          new_agent: true,
+        }),
+      ).rejects.toThrow(/No project named/);
+      expect(sessions).toHaveLength(0);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
 });
 
 // The MCP server the orchestrator gets: its whole tool surface. Built with

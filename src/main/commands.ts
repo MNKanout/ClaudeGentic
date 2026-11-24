@@ -172,7 +172,7 @@ export class Commands {
     for (const agent of this.manager.list())
       for (const approval of agent.approvals)
         if (!heard.has(approval.id) && !this.sent.has(approval.id))
-          this.announce(agent.project, approval);
+          this.announce(agent.id, approval);
   }
 
   // The user started a new turn (`epoch`). Prompts sent in the turn before
@@ -217,7 +217,7 @@ export class Commands {
       given.epoch !== undefined && this.isEcho(text)
         ? { ...given, overlap: true }
         : given;
-    const agents = this.manager.list().map((agent) => agent.project);
+    const agents = this.manager.list().map((agent) => agent.id);
     const answer = parseAnswer(text, agents);
     if (answer) return this.onAnswer(answer, turn);
     const command = parseModeCommand(text, agents);
@@ -235,7 +235,22 @@ export class Commands {
     let approval: ApprovalView | undefined;
     if (answer.project) {
       project = answer.project;
-      const waiting = this.waiting(project);
+      let waiting = this.waiting(project);
+      if (!waiting.length) {
+        // If multiple subagents share this project, answer one that actually
+        // has a waiting approval (preferring the one heard last).
+        const subagent = this.manager
+          .list()
+          .filter((a) => a.project === project && a.approvals.length > 0)
+          .sort(
+            (a, b) =>
+              Number(this.heard.has(b.id)) - Number(this.heard.has(a.id)),
+          )[0];
+        if (subagent) {
+          project = subagent.id;
+          waiting = subagent.approvals;
+        }
+      }
       if (!waiting.length) {
         this.reply(LINES.nothingWaiting(project));
         return true;
@@ -292,25 +307,54 @@ export class Commands {
     const { target, mode } = command;
     if (mode === 'bypass') return this.reply(LINES.noBypass);
     if (target === undefined) return this.reply(LINES.unknownAgent);
-    const current =
-      target === ALL
-        ? this.manager.getGlobalMode()
-        : this.manager.modeOf(target).mode;
-    if (turn.overlap && isLooser(mode, current))
-      return this.reply(LINES.overlap);
     if (target === ALL) {
+      if (turn.overlap && isLooser(mode, this.manager.getGlobalMode())) {
+        return this.reply(LINES.overlap);
+      }
       this.manager.setGlobalMode(mode);
       this.reply(LINES.globalSet(mode));
-    } else {
-      this.manager.setAgentMode(target, mode, 'voice');
-      this.reply(LINES.modeSet(target, mode));
+      return;
     }
+
+    const list = this.manager.list();
+    const matched = list.find((a) => a.id === target);
+    const isProjectTarget = !matched || matched.id === matched.project;
+    const runningInProject = isProjectTarget
+      ? list.filter(
+          (a) =>
+            a.project === target &&
+            a.status !== 'stopped' &&
+            a.status !== 'error',
+        )
+      : [];
+    const targets =
+      runningInProject.length > 0
+        ? runningInProject.map((a) => a.id)
+        : [target];
+
+    if (
+      turn.overlap &&
+      targets.some((id) => isLooser(mode, this.manager.modeOf(id).mode))
+    ) {
+      return this.reply(LINES.overlap);
+    }
+    for (const id of targets) {
+      this.manager.setAgentMode(id, mode, 'voice');
+    }
+    this.reply(LINES.modeSet(target, mode));
   }
 
-  private waiting(project: string): ApprovalView[] {
+  private waiting(agentIdOrProject: string): ApprovalView[] {
+    const list = this.manager.list();
+    const exact = list.find((agent) => agent.id === agentIdOrProject);
+    if (exact) return exact.approvals;
     return (
-      this.manager.list().find((agent) => agent.project === project)
-        ?.approvals ?? []
+      list.find(
+        (agent) =>
+          agent.project === agentIdOrProject && agent.approvals.length > 0,
+      )?.approvals ??
+      list.find((agent) => agent.project === agentIdOrProject)?.approvals ??
+      []
     );
   }
 

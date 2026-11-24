@@ -162,6 +162,8 @@ describe('startMcpHttpServer', () => {
       await call(41, 'start_agent', {
         project: 'billing',
         task: 'fix tests',
+        title: 'Fix billing tests',
+        new_agent: true,
         toolSummary: 'Start billing agent',
       }),
     ).toEqual({
@@ -170,6 +172,13 @@ describe('startMcpHttpServer', () => {
       result: {
         content: [{ type: 'text', text: 'Started billing: fix tests' }],
       },
+    });
+    expect(handlers.startAgent).toHaveBeenLastCalledWith({
+      project: 'billing',
+      task: 'fix tests',
+      title: 'Fix billing tests',
+      new_agent: true,
+      toolSummary: 'Start billing agent',
     });
 
     // Rejects unknown tool and invalid args with -32602.

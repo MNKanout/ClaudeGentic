@@ -442,9 +442,9 @@ export function settingsRules(
   return rules;
 }
 
-// "vo-sandbox" reads better as "vo sandbox".
+// "vo-sandbox" reads better as "vo sandbox", "billing#2" as "billing 2".
 export function spokenName(project: string): string {
-  return project.replace(/[-_.]+/g, ' ').trim();
+  return project.replace(/[-_.#]+/g, ' ').trim();
 }
 
 export function approvalPrompt(project: string, action: string): string {

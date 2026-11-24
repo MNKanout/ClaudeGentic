@@ -96,6 +96,21 @@ describe('preload RendererApi', () => {
       orchestratorEffort: null,
       agentModel: null,
     });
+
+    api.startTask('billing', 'fix tests', undefined, 'low');
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'start-task',
+      'billing',
+      'fix tests',
+      null,
+      'low',
+    );
+
+    api.stopAgent('billing#2');
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'stop-agent',
+      'billing#2',
+    );
   });
 
   it('registers and unsubscribes onState listeners cleanly', () => {

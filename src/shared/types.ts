@@ -66,7 +66,13 @@ export type ApprovalView = {
 export type ActivityEntry = { time: number; text: string };
 
 export type AgentView = {
+  // Unique agent/subagent identifier (for the first agent in a project this
+  // equals `project`, e.g. "billing"; additional concurrent task subagents in
+  // the same project get "billing#2", "billing#3", etc.).
+  id: string;
   project: string;
+  // Short human-readable task title / summary (first task assigned to this subagent).
+  task: string;
   status: AgentStatus;
   startedAt: number;
   activity: ActivityEntry[];
@@ -100,6 +106,8 @@ export type VoiceState = {
 
 export type AppState = {
   auth: AuthState;
+  // Project folder names inside the configured workspace.
+  projects: string[];
   agents: AgentView[];
   transcript: TranscriptEntry[];
   orchestratorBusy: boolean;
@@ -189,7 +197,16 @@ export type RendererApi = {
   ): void;
   answerApproval(project: string, id: string, allow: boolean): void;
   // Talk to this agent instead of the orchestrator; undefined to stop.
-  setTarget(project: string | undefined): void;
+  setTarget(agentId: string | undefined): void;
+  // Start a new parallel task subagent inside a project folder.
+  startTask(
+    project: string,
+    task: string,
+    model?: string,
+    effort?: EffortLevel | null,
+  ): void;
+  // Stop/retire an individual running subagent by its id.
+  stopAgent(agentId: string): void;
   // Standalone provider authentication.
   signIn(provider: Provider): Promise<void>;
   signOut(): Promise<void>;

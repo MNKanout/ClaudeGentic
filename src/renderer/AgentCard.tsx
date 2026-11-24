@@ -55,7 +55,7 @@ export function AgentCard({
 
   // A click on the card talks to this agent; another click stops.
   const toggleTarget = () =>
-    window.api.setTarget(targeted ? undefined : agent.project);
+    window.api.setTarget(targeted ? undefined : agent.id);
   const onCardClick = (event: React.MouseEvent) => {
     if ((event.target as Element).closest(CONTROLS)) return;
     if (window.getSelection()?.toString()) return;
@@ -68,7 +68,7 @@ export function AgentCard({
       return setConfirmBypass('default');
     setConfirmBypass(false);
     window.api.setAgentMode(
-      agent.project,
+      agent.id,
       value === INHERIT ? undefined : (value as Mode),
     );
   };
@@ -102,7 +102,7 @@ export function AgentCard({
     const nextEfforts = supportedEffortsFor(models, effectiveModel);
     const keepEffort = agent.effort && nextEfforts.includes(agent.effort);
     window.api.setAgentModel(
-      agent.project,
+      agent.id,
       nextModel,
       agent.effort && !keepEffort ? null : undefined,
     );
@@ -110,7 +110,7 @@ export function AgentCard({
 
   const changeEffort = (value: string) => {
     window.api.setAgentModel(
-      agent.project,
+      agent.id,
       agent.model,
       value === INHERIT ? null : (value as EffortLevel),
     );
@@ -119,7 +119,7 @@ export function AgentCard({
   return (
     <article
       className={`card${targeted ? ' targeted' : ''}`}
-      data-testid={`card-${agent.project}`}
+      data-testid={`card-${agent.id}`}
       onClick={onCardClick}
       title={
         targeted
@@ -128,7 +128,7 @@ export function AgentCard({
       }
     >
       <header>
-        <h2>{agent.project}</h2>
+        <h2>{agent.id}</h2>
         <span className={`status status-${agent.status}`}>{agent.status}</span>
       </header>
       <button
@@ -212,7 +212,7 @@ export function AgentCard({
             onClick={() => {
               setConfirmBypass(false);
               window.api.setAgentMode(
-                agent.project,
+                agent.id,
                 confirmBypass === 'bypass' ? 'bypass' : undefined,
                 true,
               );
@@ -242,7 +242,7 @@ export function AgentCard({
           <button
             type="button"
             onClick={() =>
-              window.api.answerApproval(agent.project, approval.id, true)
+              window.api.answerApproval(agent.id, approval.id, true)
             }
             data-testid="approval-allow"
           >
@@ -251,7 +251,7 @@ export function AgentCard({
           <button
             type="button"
             onClick={() =>
-              window.api.answerApproval(agent.project, approval.id, false)
+              window.api.answerApproval(agent.id, approval.id, false)
             }
             data-testid="approval-deny"
           >

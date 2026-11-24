@@ -553,6 +553,7 @@ export class AgentManager extends EventEmitter {
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         approvals: [],
+        ...(options?.fromHuman ? {} : { lastOrder: Date.now() }),
       },
       queue,
       session: { close: () => {}, setPermissionMode: async () => {} },
@@ -746,7 +747,16 @@ export class AgentManager extends EventEmitter {
     }
     this.push(agent, userMessage(text, fromHuman));
     agent.view.status = 'working';
+    if (!fromHuman) agent.view.lastOrder = Date.now();
     this.log(agent, `Follow-up: ${text}`, fromHuman ? 'you' : 'orchestrator');
+  }
+
+  // Its report went up to the orchestrator (main.ts).
+  markReported(id: string): void {
+    const agent = this.byId(id);
+    if (!agent) return;
+    agent.view.lastReport = Date.now();
+    this.changed();
   }
 
   // Messages wait until the session's login is confirmed, in order.

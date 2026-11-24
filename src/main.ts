@@ -244,6 +244,9 @@ function state(): AppState {
     agents: manager?.list() ?? [],
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
+    ...(orchestrator?.currentTurn()
+      ? { orchestratorTurn: orchestrator.currentTurn() }
+      : {}),
     voice: voice?.state ?? { status: 'stopped' },
     voiceOn,
     dictating,
@@ -459,6 +462,7 @@ async function startCore(): Promise<void> {
           'system',
           `${view.name} (${view.project}) reported back.`,
         );
+        manager?.markReported(id);
         leadReports.add({
           name: view.name,
           project: view.project,

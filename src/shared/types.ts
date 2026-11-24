@@ -112,6 +112,10 @@ export type AgentView = {
   approvals: ApprovalView[];
   // The helpers it started, newest last (finished ones are kept for a while).
   helpers?: HelperView[];
+  // When the orchestrator last handed it work, and when its report last went
+  // up to the orchestrator (the Flow view's moving links).
+  lastOrder?: number;
+  lastReport?: number;
 };
 
 export type TranscriptEntry = {
@@ -176,6 +180,8 @@ export type AppState = {
   agents: AgentView[];
   transcript: TranscriptEntry[];
   orchestratorBusy: boolean;
+  // What it's answering: the user's words, or a lead's report.
+  orchestratorTurn?: 'user' | 'report';
   voice: VoiceState;
   // Whether the user turned voice on (it starts off). Off: no microphone, no
   // speech, no voice process.

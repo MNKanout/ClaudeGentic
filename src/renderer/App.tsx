@@ -16,6 +16,7 @@ import { ProjectTiles } from './ProjectsView';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { Transcript } from './Transcript';
+import { cueFor, playCue } from './cues';
 import { PanelLeftIcon, PanelRightIcon, SparkleIcon } from './icons';
 import { usePersistentFlag } from './usePersistentFlag';
 import { type MicStatus, VoiceClient } from './voiceClient';
@@ -146,6 +147,22 @@ export function App() {
     });
     return () => void voice.current?.disconnect();
   }, [port]);
+
+  // The microphone is open: voice mode or dictation can hear you now. A
+  // sound plays as it opens and closes.
+  const recording =
+    (state.voiceOn || state.dictating) &&
+    !(state.voiceOn && muted) &&
+    state.voice.status === 'ready' &&
+    (mic.status === 'listening' ||
+      mic.status === 'hearing-you' ||
+      mic.status === 'speaking');
+  const wasRecording = useRef(recording);
+  useEffect(() => {
+    const cue = cueFor(wasRecording.current, recording);
+    wasRecording.current = recording;
+    if (cue) playCue(cue);
+  }, [recording]);
 
   // A short status for the chat box while voice mode or dictation is on.
   const voiceText =
@@ -432,13 +449,7 @@ export function App() {
           onToggleDictation: () => window.api.setDictation(!state.dictating),
           muted: state.voiceOn && muted,
           onToggleMute: () => setMuted((m) => !m),
-          recording:
-            (state.voiceOn || state.dictating) &&
-            !(state.voiceOn && muted) &&
-            state.voice.status === 'ready' &&
-            (mic.status === 'listening' ||
-              mic.status === 'hearing-you' ||
-              mic.status === 'speaking'),
+          recording,
           level: micLevel,
         }}
         availableModels={state.availableModels}

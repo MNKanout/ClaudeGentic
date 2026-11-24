@@ -3382,6 +3382,46 @@ describe('AgentManager, a chat keeps its history', () => {
     expect(contents(sessions[0])).toEqual(['apply to the first']);
   });
 
+  it("in the app's own setup, no chat's agent can touch the kept history", async () => {
+    // The app runs agents with its own Claude folder, so ~/.claude is
+    // outside like any other folder. The paths are only named, never made.
+    const root = mkdtempSync(path.join(os.tmpdir(), 'vo-history-guard-'));
+    const chats = path.join(os.homedir(), '.claude', 'voice-orchestrator');
+    const cwd = path.join(chats, 'chat');
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      ...settings(store(saved())),
+      protectedDir: root,
+      claudeConfigDir: path.join(root, 'claude'),
+    });
+    manager.restore('Chat');
+    manager.start('Chat', cwd, 'go on', { fromHuman: true });
+    expect(sessions[0].options.resume).toBe(SESSION);
+    const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
+    const kept = path.join(chats, '.history', 'chat.json');
+    for (const [tool_name, tool_input] of [
+      ['Read', { file_path: kept }],
+      ['Write', { file_path: kept, content: '{}' }],
+      ['Edit', { file_path: '../.history/chat.json' }],
+      ['Glob', { pattern: '*', path: path.join(chats, '.history') }],
+    ] as const)
+      expect(
+        await hook(
+          {
+            hook_event_name: 'PreToolUse',
+            tool_name,
+            tool_input,
+            cwd,
+          } as never,
+          't',
+          { signal: new AbortController().signal },
+        ),
+      ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    // And its sandbox writes only in its own folder.
+    expect(sessions[0].options.sandbox?.filesystem?.allowWrite).toEqual([cwd]);
+    manager.closeAll();
+  });
+
   it('a resume that fails before it begins starts a new conversation, keeping the thread', async () => {
     const { queryFn, sessions } = fakeQuery();
     const chat = store(saved());

@@ -72,7 +72,7 @@ VAD_START_SECS = 0.1
 # Silence after speech before the VAD reports the end of a segment.
 VAD_STOP_SECS = 0.3
 # Further silence before the user's turn counts as finished.
-TURN_END_SECS = 0.5
+TURN_END_SECS = 0.35
 
 
 def emit(event: str, **data) -> None:

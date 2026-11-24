@@ -16,7 +16,9 @@ import type {
   PermissionMode,
   PermissionResult,
   SDKMessage,
+  SDKResultMessage,
   SDKUserMessage,
+  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
   ActivityKind,
@@ -26,6 +28,7 @@ import type {
   Mode,
   ModeSource,
   ModelOption,
+  SlashCommandView,
 } from '../shared/types';
 import { nameCandidates } from '../shared/agentLook';
 import type { RawModelInfo } from '../shared/models';
@@ -53,10 +56,13 @@ import {
   MessageQueue,
   checkAccount,
   cleanEnv,
+  commandLine,
+  commandMessage,
   paidSettings,
   settingsFiles,
   userMessage,
 } from './sdk';
+import { resolveCommand, usableCommands } from './slashCommands';
 
 export type QuerySession = AsyncIterable<SDKMessage> & {
   close(): void;
@@ -69,6 +75,7 @@ export type QuerySession = AsyncIterable<SDKMessage> & {
     effortLevel?: EffortLevel | null;
   }): Promise<void>;
   supportedModels?(): Promise<Array<ModelOption | RawModelInfo>>;
+  supportedCommands?(): Promise<SlashCommand[]>;
 };
 
 export type QueryFn = (params: {
@@ -122,6 +129,12 @@ type Agent = {
   // Folders outside its own it may read, never write: its allowed
   // plugins' folders and data folders.
   readDirs: string[];
+  // Its slash commands as its session lists them (supportedCommands, then
+  // each commands_changed), unfiltered: which one /name runs is worked out
+  // from the whole list (slashCommands.ts).
+  commands?: SlashCommand[];
+  // The turn that runs a slash command the user typed, until its result.
+  commandTurn?: { local: boolean };
 };
 
 export type ModeSettings = {
@@ -661,7 +674,10 @@ export class AgentManager extends EventEmitter {
     agent.session = session;
     // Confirm the login before the task goes out: nothing is billed before.
     agent.ready = checkAccount(session).then((reason) => {
-      if (!reason) return true;
+      if (!reason) {
+        void this.loadCommands(agent, session);
+        return true;
+      }
       this.stop(agent, reason);
       return false;
     });
@@ -765,6 +781,58 @@ export class AgentManager extends EventEmitter {
     agent.view.status = 'working';
     if (!fromHuman) agent.view.lastOrder = Date.now();
     this.log(agent, `Follow-up: ${text}`, fromHuman ? 'you' : 'orchestrator');
+  }
+
+  // A slash command the user typed in the chat box for this agent: the only
+  // way one reaches an agent (everything else goes as plain text, see
+  // userMessage). Checked again here against the agent's own list as it is
+  // now and what the app allows (slashCommands.ts). Only while it's idle, so
+  // the result that comes next is the command's. Throws why not.
+  runCommand(id: string, name: string, args: string): void {
+    const agent = this.live(id);
+    const who = agent.view.name;
+    if (!agent.commands)
+      throw new Error(
+        `${who}'s commands aren't ready yet. Try again in a moment.`,
+      );
+    if (
+      agent.view.status !== 'idle' ||
+      agent.view.helpers?.some((h) => h.status === 'working')
+    )
+      throw new Error(`${who} is still working. Run /${name} when it's done.`);
+    const found = resolveCommand(agent.commands, 'agent', name);
+    if ('error' in found) throw new Error(found.error);
+    const line = commandLine(found.name, args);
+    agent.commandTurn = { local: found.local };
+    this.push(agent, commandMessage(line));
+    // Working, so it isn't closed to make room while the command runs.
+    agent.view.status = 'working';
+    this.log(agent, line, 'you');
+  }
+
+  // The commands the chat box offers for this agent, once its session
+  // listed them; undefined while it isn't running.
+  commandsFor(id: string): SlashCommandView[] | undefined {
+    const agent = this.byId(id);
+    if (!agent?.commands || !this.isAgentRunning(agent)) return undefined;
+    return usableCommands(agent.commands, 'agent');
+  }
+
+  // The session's list of commands, once its login is confirmed.
+  private async loadCommands(
+    agent: Agent,
+    session: QuerySession,
+  ): Promise<void> {
+    try {
+      const list = await session.supportedCommands?.();
+      // A commands_changed that came first is the newer list.
+      if (list && !agent.commands && agent.session === session) {
+        agent.commands = list;
+        this.changed();
+      }
+    } catch {
+      // No menu for this agent; messages still work.
+    }
   }
 
   // Its report went up to the orchestrator (main.ts).
@@ -1159,8 +1227,32 @@ export class AgentManager extends EventEmitter {
       if (!agent.deniedTools.delete(message.tool_name)) {
         this.log(agent, `Blocked: ${message.tool_name}`, 'tool');
       }
+    } else if (
+      message.type === 'system' &&
+      message.subtype === 'commands_changed'
+    ) {
+      // The whole list again (a skill found as it works): it replaces ours.
+      agent.commands = message.commands;
+      this.changed();
+    } else if (
+      message.type === 'system' &&
+      message.subtype === 'compact_boundary'
+    ) {
+      // /compact, or Claude Code's own when the conversation got long.
+      this.log(
+        agent,
+        message.compact_metadata.trigger === 'auto'
+          ? 'Compacted the conversation (it was getting long).'
+          : 'Compacted the conversation.',
+      );
+    } else if (message.type === 'conversation_reset') {
+      // /clear: its context starts over (the chat pane keeps the lines).
+      this.log(agent, 'Cleared the conversation.');
     } else if (message.type === 'result') {
       agent.deniedTools.clear();
+      const command = agent.commandTurn;
+      agent.commandTurn = undefined;
+      if (command?.local) return this.commandDone(agent, message);
       if (message.subtype === 'success' && !message.is_error) {
         view.status = 'idle';
         agent.idleSince = Date.now();
@@ -1182,6 +1274,22 @@ export class AgentManager extends EventEmitter {
         this.finished(agent, 'error');
       }
     }
+  }
+
+  // A command Claude Code answered itself (/compact, /context) is done. It
+  // isn't the agent's work: its output already shows as the agent's line
+  // (or a note), the card keeps its last result, and nothing is reported up
+  // or read out. The session goes on, even after a failed one.
+  private commandDone(agent: Agent, message: SDKResultMessage): void {
+    agent.view.status = 'idle';
+    agent.idleSince = Date.now();
+    if (message.subtype === 'success' && !message.is_error) this.changed();
+    else
+      this.log(
+        agent,
+        `Error: ${message.subtype === 'success' ? message.result : `the command stopped (${message.subtype})`}`,
+        'error',
+      );
   }
 
   // A helper (Claude Code sub agent) the lead started, working or ending.

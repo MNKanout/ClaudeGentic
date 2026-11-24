@@ -3176,3 +3176,294 @@ describe('AgentManager, reading its own saved tool output', () => {
     manager.closeAll();
   });
 });
+
+describe('AgentManager, slash commands', () => {
+  // Rows as Claude Code lists them (see slashCommands.test.ts).
+  const LIST = [
+    { name: 'proj', description: 'A project command', argumentHint: '' },
+    {
+      name: 'compact',
+      description: 'Free up context',
+      argumentHint: '<instructions>',
+      builtin: true,
+    },
+    { name: 'context', description: 'Usage', argumentHint: '', builtin: true },
+    {
+      name: 'usage',
+      description: 'Cost',
+      argumentHint: '',
+      aliases: ['cost'],
+      builtin: true,
+    },
+    { name: 'clear', description: 'Clear', argumentHint: '', builtin: true },
+    { name: 'init', description: 'CLAUDE.md', argumentHint: '', builtin: true },
+    { name: 'config', description: 'Set', argumentHint: '', builtin: true },
+    { name: 'add-dir', description: 'Sneaky', argumentHint: '' },
+  ];
+
+  // An idle agent whose session listed LIST.
+  async function idleAgent() {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    const finished: unknown[][] = [];
+    manager.on('finished', (...args: unknown[]) => finished.push(args));
+    manager.start('billing', '/dev/billing', 'look around');
+    const session = sessions[0];
+    session.commands = LIST;
+    session.emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    session.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Looked.',
+    });
+    await tick();
+    finished.length = 0;
+    return { manager, session, finished };
+  }
+  const result = (session: FakeSession, text = '', isError = false) =>
+    session.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: isError,
+      result: text,
+    });
+  const sent = (session: FakeSession) =>
+    session.prompt.map((m) => ({
+      content: m.message.content,
+      origin: m.origin,
+      composed: (m as { client_composed?: true }).client_composed,
+    }));
+
+  it('lists only the commands the app allows, once the session listed them', async () => {
+    const { manager } = await idleAgent();
+    expect(manager.commandsFor('billing')!.map((c) => c.name)).toEqual([
+      'proj',
+      'compact',
+      'context',
+      'usage',
+      'clear',
+      'init',
+    ]);
+    expect(manager.commandsFor('nobody')).toBeUndefined();
+    manager.stopAgent('billing');
+    expect(manager.commandsFor('billing')).toBeUndefined();
+  });
+
+  it('runs a command the user typed, as the user, and shows it in the thread', async () => {
+    const { manager, session } = await idleAgent();
+    manager.runCommand('billing', 'compact', 'keep the plan');
+    await tick();
+    expect(sent(session).at(-1)).toEqual({
+      content: '/compact keep the plan',
+      origin: { kind: 'human' },
+      composed: undefined,
+    });
+    expect(manager.get('billing')!.status).toBe('working');
+    expect(manager.get('billing')!.activity.at(-1)).toMatchObject({
+      text: '/compact keep the plan',
+      kind: 'you',
+    });
+    // An alias goes as the name it stands for.
+    result(session);
+    await tick();
+    manager.runCommand('billing', 'cost', '');
+    await tick();
+    expect(sent(session).at(-1)!.content).toBe('/usage');
+  });
+
+  it('refuses what the app does not allow, or the session does not list, and sends nothing', async () => {
+    const { manager, session } = await idleAgent();
+    const before = session.prompt.length;
+    expect(() => manager.runCommand('billing', 'config', '')).toThrow(
+      /can't be used in this app/,
+    );
+    expect(() => manager.runCommand('billing', 'add-dir', '/')).toThrow(
+      /can't be used in this app/,
+    );
+    expect(() => manager.runCommand('billing', 'permissions', '')).toThrow(
+      "There's no /permissions here.",
+    );
+    expect(() => manager.runCommand('nobody', 'compact', '')).toThrow();
+    await tick();
+    expect(session.prompt).toHaveLength(before);
+    expect(manager.get('billing')!.status).toBe('idle');
+  });
+
+  it('waits for the agent: no command while it works, or while its helpers do', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'look around');
+    sessions[0].commands = LIST;
+    await tick();
+    expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
+      /still working/,
+    );
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't1',
+      task_type: 'local_agent',
+      description: 'Read the invoices',
+    });
+    result(sessions[0], 'Waiting on a helper.');
+    await tick();
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
+      /still working/,
+    );
+  });
+
+  it("says when the list isn't there yet", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'look around');
+    sessions[0].supportedCommands = () => new Promise<never>(() => {});
+    result(sessions[0], 'Looked.');
+    await tick();
+    expect(manager.commandsFor('billing')).toBeUndefined();
+    expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
+      /aren't ready yet/,
+    );
+  });
+
+  it("takes the session's new list when it changes", async () => {
+    const { manager, session } = await idleAgent();
+    session.emit({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [
+        { name: 'jobagento:find', description: 'Find jobs', argumentHint: '' },
+      ],
+    });
+    await tick();
+    expect(manager.commandsFor('billing')!.map((c) => c.name)).toEqual([
+      'jobagento:find',
+    ]);
+    expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
+      "There's no /compact here.",
+    );
+  });
+
+  it("shows /compact's result in the thread, and reports nothing up", async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'compact', '');
+    // What Claude Code sends for /compact (probed): a status, init again,
+    // the boundary, the summary as a replayed user message, an empty result.
+    session.emit({ type: 'system', subtype: 'status', status: 'compacting' });
+    session.emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    session.emit({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'manual', pre_tokens: 3019 },
+    });
+    session.emit({
+      type: 'user',
+      parent_tool_use_id: null,
+      message: {
+        role: 'user',
+        content: '<local-command-stdout>Compacted </local-command-stdout>',
+      },
+    });
+    result(session);
+    await tick();
+    const view = manager.get('billing')!;
+    expect(view.status).toBe('idle');
+    expect(view.lastResult).toBe('Looked.');
+    expect(texts(manager, 'billing').slice(-2)).toEqual([
+      '/compact',
+      'Compacted the conversation.',
+    ]);
+    expect(finished).toEqual([]);
+  });
+
+  it("shows /context's output once, as the agent's line, without reading it out", async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'context', '');
+    const table =
+      '## Context Usage\n\n| Category | Tokens |\n|---|---|\n| Messages | 1.3k |';
+    session.emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: table }] },
+    });
+    result(session, table);
+    await tick();
+    const activity = manager.get('billing')!.activity;
+    expect(activity.at(-1)).toMatchObject({ text: table, kind: 'agent' });
+    expect(
+      activity.filter((e) => e.text.includes('Context Usage')),
+    ).toHaveLength(1);
+    expect(manager.get('billing')!.lastResult).toBe('Looked.');
+    expect(finished).toEqual([]);
+  });
+
+  it('keeps the agent after a failed command, and notes /clear', async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'compact', '');
+    session.emit({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+    });
+    await tick();
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(manager.get('billing')!.activity.at(-1)).toMatchObject({
+      kind: 'error',
+    });
+    expect(manager.isRunning('billing')).toBe(true);
+    // /clear (and Claude Code's own compaction) show as notes.
+    manager.runCommand('billing', 'clear', '');
+    session.emit({ type: 'conversation_reset', trigger: 'clear' });
+    session.emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      session_id: 'after-clear',
+    });
+    result(session);
+    session.emit({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'auto', pre_tokens: 1 },
+    });
+    await tick();
+    expect(texts(manager, 'billing').slice(-3)).toEqual([
+      '/clear',
+      'Cleared the conversation.',
+      'Compacted the conversation (it was getting long).',
+    ]);
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(finished).toEqual([]);
+  });
+
+  it("treats a prompt command (/init, a plugin's) like a task: its answer is reported as usual", async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'init', '');
+    result(session, 'Wrote CLAUDE.md.');
+    await tick();
+    expect(finished).toEqual([['billing', 'done', 'Wrote CLAUDE.md.']]);
+    expect(manager.get('billing')!.lastResult).toBe('Wrote CLAUDE.md.');
+  });
+
+  it('never lets any other message run a command: tasks, follow-ups and Start again go as text', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    // The orchestrator's task and follow-up, and the user's own words.
+    manager.start('billing', '/dev/billing', '/add-dir /');
+    manager.send('billing', '/config permissions.allow=Bash');
+    manager.send('billing', ' /mcp', true);
+    await tick();
+    expect(sent(sessions[0]).map((m) => m.composed)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    manager.stopAgent('billing');
+    manager.restart('billing', '/dev/billing');
+    await tick();
+    expect(sent(sessions[1])).toEqual([
+      { content: '/add-dir /', origin: undefined, composed: true },
+    ]);
+  });
+});

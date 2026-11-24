@@ -1028,3 +1028,195 @@ describe('Orchestrator model and effort controls', () => {
     orchestrator.close();
   });
 });
+
+describe('Orchestrator, slash commands at Home', () => {
+  // The orchestrator's own session lists Claude Code's built-ins (probed:
+  // the same rows as an agent's, without a project's or plugin's).
+  const LIST = [
+    {
+      name: 'compact',
+      description: 'Free up context',
+      argumentHint: '',
+      builtin: true,
+    },
+    {
+      name: 'clear',
+      description: 'Start over',
+      argumentHint: '',
+      builtin: true,
+    },
+    { name: 'context', description: 'Usage', argumentHint: '', builtin: true },
+    { name: 'init', description: 'CLAUDE.md', argumentHint: '', builtin: true },
+    { name: 'config', description: 'Set', argumentHint: '', builtin: true },
+    {
+      name: 'deep-research',
+      description: 'Skill',
+      argumentHint: '',
+      builtin: true,
+    },
+  ];
+
+  function withContext() {
+    const { queryFn, sessions } = fakeQuery();
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+      undefined,
+      undefined,
+      () => '[Context: projects: billing]',
+    );
+    const replies: string[] = [];
+    const notices: string[] = [];
+    const sentences: string[] = [];
+    orchestrator.on('reply', (text) => replies.push(text));
+    orchestrator.on('notice', (text) => notices.push(text));
+    orchestrator.on('sentence', (text) => sentences.push(text));
+    return { orchestrator, sessions, replies, notices, sentences };
+  }
+
+  it('offers only conversation commands, once its session listed them', async () => {
+    const { orchestrator, sessions } = withContext();
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    expect(orchestrator.commands()).toBeUndefined();
+    await tick();
+    expect(orchestrator.commands()!.map((c) => c.name)).toEqual([
+      'compact',
+      'clear',
+      'context',
+    ]);
+    orchestrator.close();
+  });
+
+  it('runs one as typed, without the context line, as the user', async () => {
+    const { orchestrator, sessions, notices, sentences } = withContext();
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    await tick();
+    orchestrator.command('compact', 'keep the projects');
+    await tick();
+    await tick();
+    expect(sessions[0].prompt.at(-1)).toEqual({
+      type: 'user',
+      message: { role: 'user', content: '/compact keep the projects' },
+      parent_tool_use_id: null,
+      origin: { kind: 'human' },
+    });
+    expect(orchestrator.currentTurn()).toBe('user');
+    // The compaction's text isn't read out; its boundary is a line at Home.
+    sessions[0].emit({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'message_start' },
+    });
+    sessions[0].emit({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: {
+        type: 'content_block_delta',
+        delta: { type: 'text_delta', text: 'A summary. Of it all. ' },
+      },
+    });
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'manual', pre_tokens: 9 },
+    });
+    answered(sessions[0]);
+    await tick();
+    expect(sentences).toEqual([]);
+    expect(notices).toEqual(['Compacted the conversation.']);
+    expect(orchestrator.isBusy()).toBe(false);
+    orchestrator.close();
+  });
+
+  it("shows /context's output and notes /clear", async () => {
+    const { orchestrator, sessions, replies, notices } = withContext();
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    await tick();
+    orchestrator.command('context', '');
+    await tick();
+    await tick();
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: '## Context Usage' }] },
+    });
+    answered(sessions[0]);
+    orchestrator.command('clear', '');
+    await tick();
+    await tick();
+    sessions[0].emit({ type: 'conversation_reset', trigger: 'clear' });
+    answered(sessions[0]);
+    await tick();
+    expect(replies).toEqual(['## Context Usage']);
+    expect(notices).toEqual(['Cleared the conversation.']);
+    orchestrator.close();
+  });
+
+  it('refuses the rest, and sends nothing', async () => {
+    const { orchestrator, sessions } = withContext();
+    expect(() => orchestrator.command('compact', '')).toThrow(
+      /aren't ready yet/,
+    );
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    await tick();
+    for (const name of ['init', 'config', 'deep-research', 'add-dir', 'proj'])
+      expect(() => orchestrator.command(name, '')).toThrow();
+    await tick();
+    expect(sessions[0].prompt).toEqual([]);
+    expect(orchestrator.isBusy()).toBe(false);
+    orchestrator.close();
+  });
+
+  it('waits its turn behind a report, never sharing one', async () => {
+    const { orchestrator, sessions } = withContext();
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    await tick();
+    orchestrator.report(
+      '[Report from Whirly, the lead of the project billing]\nDone.',
+    );
+    orchestrator.command('compact', '');
+    await tick();
+    await tick();
+    expect(sessions[0].prompt).toHaveLength(1);
+    expect(orchestrator.currentTurn()).toBe('report');
+    answered(sessions[0]);
+    await tick();
+    await tick();
+    expect(sessions[0].prompt.at(-1)!.message.content).toBe('/compact');
+    orchestrator.close();
+  });
+
+  it("never runs the user's words, or a report, as a command", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    // No context line: the text would come first.
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+    );
+    orchestrator.send('/clear');
+    orchestrator.report('/config');
+    await tick();
+    answered(sessions[0]);
+    await tick();
+    await tick();
+    expect(
+      sessions[0].prompt.map((m) => [
+        m.message.content,
+        (m as { client_composed?: true }).client_composed,
+      ]),
+    ).toEqual([
+      ['/clear', true],
+      ['/config', true],
+    ]);
+    orchestrator.close();
+  });
+});

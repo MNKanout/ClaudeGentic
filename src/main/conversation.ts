@@ -12,6 +12,7 @@ import type { EventEmitter } from 'node:events';
 import type { TranscriptEntry } from '../shared/types';
 import type { Turn } from './commands';
 import { LINES } from './permissions';
+import { commandLine } from './sdk';
 
 export type OrchestratorLike = EventEmitter & {
   send(text: string): void;
@@ -19,6 +20,8 @@ export type OrchestratorLike = EventEmitter & {
   isBusy(): boolean;
   // The turn being answered: the user's, or a lead's report.
   currentTurn?(): 'user' | 'report' | undefined;
+  // Run a slash command the user typed at Home; throws why it can't.
+  command?(name: string, args: string): void;
 };
 
 export type BridgeLike = EventEmitter & {
@@ -35,6 +38,7 @@ export type CommandsLike = {
   spokeOther(text?: string): void;
   userSpeaking?(epoch: number, interrupted: boolean): void;
   isEcho?(text: string): boolean;
+  userTurn?(): void;
 };
 
 // The project or agent the user is talking to (picked in the sidebar or on
@@ -45,6 +49,9 @@ export type TargetLike = {
   // Send the user's own words to it. Returns true, or the line to say
   // instead (it stopped, or a new agent couldn't start).
   send(name: string, text: string): true | string;
+  // Run a slash command the user typed in its running agent. Returns true,
+  // or the line to show instead.
+  command?(name: string, args: string): true | string;
   // Show a line in its conversation (why a message wasn't delivered), or
   // clear it (undefined).
   notice?(name: string, text: string | undefined): void;
@@ -131,6 +138,27 @@ export class Conversation {
     if (target) return this.toAgent(target, text, this.bridge.latestEpoch);
     this.replyEpoch = this.bridge.latestEpoch;
     this.orchestrator.send(text);
+  }
+
+  // A slash command the user typed in the chat box: the only way one runs
+  // (whatever else is typed or said goes as plain text). It's the user's
+  // own turn: an offer of more details lapses, and a bare yes after it no
+  // longer answers an older prompt. Nothing is spoken: they typed it. At
+  // Home, throws why it can't run.
+  command(name: string, args: string): void {
+    const target = this.target?.current();
+    this.details?.clear();
+    this.commands?.userTurn?.();
+    if (target) {
+      const sent =
+        this.target!.command?.(name, args) ?? 'Commands are not available.';
+      this.target!.notice?.(target, sent === true ? undefined : sent);
+      return;
+    }
+    this.addTranscript('you', commandLine(name, args));
+    if (!this.orchestrator.command)
+      throw new Error('Commands are not available.');
+    this.orchestrator.command(name, args);
   }
 
   // A finished spoken turn. It is the user's own words, like typing.

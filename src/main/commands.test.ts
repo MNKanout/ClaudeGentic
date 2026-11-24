@@ -300,6 +300,15 @@ describe('Commands, review: what a bare yes binds to', () => {
     expect(waiting(manager.get('billing'))).toBe(1);
   });
 
+  it('a slash command the user typed uses up the next turn too', () => {
+    const { commands, manager, speech, ask } = setup();
+    void ask('billing');
+    commands.userTurn(); // "/compact" in the chat box
+    expect(commands.handle('yes', { epoch: 11, overlap: false })).toBe(true);
+    expect(speech.said.at(-1)).toBe(LINES.whichAgent);
+    expect(waiting(manager.get('billing'))).toBe(1);
+  });
+
   it('a turn that began before the prompt was spoken cannot answer it', () => {
     const { commands, manager, speech, ask } = setup();
     void ask('billing'); // spoken while the epoch is 10

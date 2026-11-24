@@ -59,12 +59,42 @@ export function cleanEnv(
 // Build a user message for a streaming-input session. Text typed by the user
 // is stamped as human; text relayed by the orchestrator is model-written, so it
 // is left unattributed, which the SDK treats conservatively.
+//
+// It is always plain text, never a slash command: text that starts with "/"
+// (the orchestrator's task, a spoken turn, a lead's report) is marked
+// client_composed, so Claude Code delivers it as written instead of running
+// it. Checked against the CLI: "/cost" runs the command, the same text
+// marked so reaches the model. Only commandMessage runs one.
 export function userMessage(text: string, fromHuman: boolean): SDKUserMessage {
   return {
     type: 'user',
     message: { role: 'user', content: text },
     parent_tool_use_id: null,
     ...(fromHuman ? { origin: { kind: 'human' } } : {}),
+    ...(looksLikeCommand(text) ? { client_composed: true } : {}),
+  } as SDKUserMessage;
+}
+
+// Text Claude Code could take for a slash command. Leading space doesn't
+// make it one today, but is counted anyway.
+export function looksLikeCommand(text: string): boolean {
+  return /^\s*\//.test(text);
+}
+
+// "/name args", as the chat box's command is sent.
+export function commandLine(name: string, args: string): string {
+  return args.trim() ? `/${name} ${args.trim()}` : `/${name}`;
+}
+
+// The one message that runs a slash command: the user's own command from
+// the chat box, after main checked it against the session's list and the
+// app's allowlist (slashCommands.ts).
+export function commandMessage(line: string): SDKUserMessage {
+  return {
+    type: 'user',
+    message: { role: 'user', content: line },
+    parent_tool_use_id: null,
+    origin: { kind: 'human' },
   } as SDKUserMessage;
 }
 

@@ -9,20 +9,28 @@ import { EventEmitter } from 'node:events';
 import type {
   McpSdkServerConfigWithInstance,
   SDKMessage,
+  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { EffortLevel } from '../shared/types';
+import type { EffortLevel, SlashCommandView } from '../shared/types';
 import { normalizeSupportedModels } from '../shared/models';
 import type { QueryFn } from './agentManager';
 import {
   MessageQueue,
   checkAccount,
   cleanEnv,
+  commandLine,
+  commandMessage,
   paidSettings,
   settingsFiles,
   userMessage,
 } from './sdk';
 import { SentenceSplitter } from './sentences';
+import { resolveCommand, usableCommands } from './slashCommands';
 import { TOOL_NAMES, TOOL_SERVER } from './tools';
+
+// What the user's message is, for the one in flight and those waiting: the
+// user's words, a lead's report, or a slash command the user typed.
+type Kind = 'user' | 'report' | 'command';
 
 const SYSTEM_PROMPT = `You are a voice assistant that manages coding agents working in the user's software projects.
 
@@ -86,8 +94,11 @@ export class Orchestrator extends EventEmitter {
   // app passed on), and those waiting for it, oldest first. Only one is with
   // Claude at a time, so a report and the user's words never share a turn:
   // the report guard (tools.ts) always knows which it is answering.
-  private inFlight?: 'user' | 'report';
-  private waiting: { text: string; kind: 'user' | 'report' }[] = [];
+  private inFlight?: Kind;
+  private waiting: { text: string; kind: Kind }[] = [];
+  // The session's slash commands (supportedCommands, then each
+  // commands_changed), unfiltered: Home runs only a few (slashCommands.ts).
+  private commandList?: SlashCommand[];
 
   constructor(
     private queryFn: QueryFn,
@@ -180,9 +191,10 @@ export class Orchestrator extends EventEmitter {
     return this.busy;
   }
 
-  // The turn being answered: the user's, or a lead's report.
+  // The turn being answered: the user's (a command they typed too), or a
+  // lead's report.
   currentTurn(): 'user' | 'report' | undefined {
-    return this.inFlight;
+    return this.inFlight === 'command' ? 'user' : this.inFlight;
   }
 
   // Send what the user typed or said: both are the user's own words, so both
@@ -192,6 +204,25 @@ export class Orchestrator extends EventEmitter {
     this.enqueue(text, 'user');
   }
 
+  // The commands the chat box offers at Home, once the session listed them.
+  commands(): SlashCommandView[] | undefined {
+    return this.commandList && usableCommands(this.commandList, 'home');
+  }
+
+  // A slash command the user typed at Home: the only way one runs here
+  // (everything else goes as plain text, see userMessage). Checked against
+  // the session's own list and the few Home allows; it waits its turn like
+  // any message, so it never shares one with a report. Throws why not.
+  command(name: string, args: string): void {
+    if (!this.commandList)
+      throw new Error(
+        "The orchestrator's commands aren't ready yet. Try again in a moment.",
+      );
+    const found = resolveCommand(this.commandList, 'home', name);
+    if ('error' in found) throw new Error(found.error);
+    this.enqueue(commandLine(found.name, args), 'command');
+  }
+
   // A lead's report, passed on by the app when the lead finishes: not the
   // user's words (never stamped as human), and while it's answered the
   // orchestrator's tools can't start or message agents (tools.ts).
@@ -199,7 +230,7 @@ export class Orchestrator extends EventEmitter {
     this.enqueue(text, 'report');
   }
 
-  private enqueue(text: string, kind: 'user' | 'report'): void {
+  private enqueue(text: string, kind: Kind): void {
     if (this.refused) {
       this.emit('failure', REFUSED);
       return;
@@ -218,12 +249,18 @@ export class Orchestrator extends EventEmitter {
     this.dispatch(text, kind);
   }
 
-  private dispatch(text: string, kind: 'user' | 'report'): void {
+  private dispatch(text: string, kind: Kind): void {
     const queue = this.queue!;
     this.inFlight = kind;
     this.sendChain = this.sendChain.then(async () => {
       const reason = await this.ready;
       if (reason || this.queue !== queue) return;
+      // A command goes as typed: with the context line before it, it would
+      // not be one.
+      if (kind === 'command') {
+        queue.push(commandMessage(text));
+        return;
+      }
       let content = text;
       if (this.contextProvider) {
         try {
@@ -268,6 +305,7 @@ export class Orchestrator extends EventEmitter {
     ++this.modelSwitchSeq;
     this.inFlight = undefined;
     this.waiting = [];
+    this.commandList = undefined;
     this.queue?.close();
     this.session?.close();
     this.queue = undefined;
@@ -306,6 +344,7 @@ export class Orchestrator extends EventEmitter {
     });
     this.queue = queue;
     this.session = session;
+    this.commandList = undefined;
     // Confirm the login before anything is sent: a session that would bill
     // something other than the user's subscription is closed unused.
     this.ready = checkAccount(session).then((reason) => {
@@ -320,6 +359,7 @@ export class Orchestrator extends EventEmitter {
         this.setBusy(false);
       } else if (!reason && this.session === session) {
         void this.fetchModels(session);
+        void this.fetchCommands(session);
       }
       return reason;
     });
@@ -341,6 +381,19 @@ export class Orchestrator extends EventEmitter {
     }
   }
 
+  private async fetchCommands(session: ReturnType<QueryFn>): Promise<void> {
+    if (!session.supportedCommands) return;
+    try {
+      const list = await session.supportedCommands();
+      // A commands_changed that came first is the newer list.
+      if (this.session !== session || this.commandList) return;
+      this.commandList = list;
+      this.emit('commands');
+    } catch {
+      // No commands at Home; typing still works.
+    }
+  }
+
   private async consume(session: ReturnType<QueryFn>): Promise<void> {
     try {
       for await (const msg of session) this.handle(session, msg);
@@ -354,6 +407,8 @@ export class Orchestrator extends EventEmitter {
       this.session = undefined;
       this.inFlight = undefined;
       this.waiting = [];
+      this.commandList = undefined;
+      this.emit('commands');
       this.setBusy(false);
     }
   }
@@ -370,7 +425,28 @@ export class Orchestrator extends EventEmitter {
         this.queue?.close();
         session.close();
       }
-    } else if (msg.type === 'stream_event' && msg.parent_tool_use_id === null) {
+    } else if (
+      msg.type === 'system' &&
+      msg.subtype === 'commands_changed' &&
+      this.session === session
+    ) {
+      this.commandList = msg.commands;
+      this.emit('commands');
+    } else if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
+      this.emit(
+        'notice',
+        msg.compact_metadata.trigger === 'auto'
+          ? 'Compacted the conversation (it was getting long).'
+          : 'Compacted the conversation.',
+      );
+    } else if (msg.type === 'conversation_reset') {
+      this.emit('notice', 'Cleared the conversation.');
+    } else if (
+      msg.type === 'stream_event' &&
+      msg.parent_tool_use_id === null &&
+      // A command's output is shown, not read out (the user typed it).
+      this.inFlight !== 'command'
+    ) {
       const event = msg.event;
       if (event.type === 'message_start') {
         this.splitter = new SentenceSplitter();

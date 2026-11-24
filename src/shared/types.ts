@@ -173,6 +173,18 @@ export type FileView = {
 // (its latest running agent, or a new one), or one agent.
 export type ChatTarget = { project: string } | { agent: string };
 
+// A slash command the chat box offers (/compact, a plugin's command), as
+// main lets it run: only the ones it allows are ever sent to the window.
+export type SlashCommandView = {
+  // Without the slash ("compact", "jobagento:find-and-apply").
+  name: string;
+  description: string;
+  // What it takes after its name ("<file>"), if anything.
+  argumentHint?: string;
+  // Other names that run it ("cost" for usage).
+  aliases?: string[];
+};
+
 export type AppState = {
   auth: AuthState;
   // The projects the user added, in the order they were added.
@@ -203,6 +215,10 @@ export type AppState = {
   target?: ChatTarget;
   // Why the last message to it wasn't delivered (shown in its conversation).
   targetNotice?: string;
+  // The slash commands the chat box may run for whom it talks to: its
+  // running agent's, or Home's. None: no agent runs for it, or its commands
+  // aren't listed yet.
+  commands?: SlashCommandView[];
   // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
   configError?: string;
 };
@@ -323,6 +339,10 @@ export type VoiceConnectInfo = { url: string; secret: string };
 // The narrow API the preload script exposes to the renderer as `window.api`.
 export type RendererApi = {
   send(text: string): void;
+  // A slash command the user typed in the chat box (name without the
+  // slash), for whom it talks to. The only way one runs: whatever send()
+  // carries goes as plain text.
+  runCommand(name: string, args: string): void;
   getState(): Promise<AppState>;
   onState(callback: (state: AppState) => void): () => void;
   getVoiceConnectInfo(): Promise<VoiceConnectInfo | undefined>;

@@ -6,8 +6,11 @@ import {
   MANAGED_SETTINGS,
   checkAccount,
   cleanEnv,
+  commandLine,
+  commandMessage,
   paidSettings,
   settingsFiles,
+  userMessage,
 } from './sdk';
 
 // Settings files as text, by name; the rest don't exist.
@@ -192,5 +195,45 @@ describe('checkAccount', () => {
     expect(
       await checkAccount({ accountInfo: () => new Promise(() => {}) }, 10),
     ).toContain('did not answer');
+  });
+});
+
+describe('userMessage never runs a slash command', () => {
+  it('marks text that starts with "/" so Claude Code delivers it as written', () => {
+    // Verified against the CLI: "/cost" runs the command; the same text
+    // with client_composed reaches the model as plain text.
+    for (const text of ['/compact', '/add-dir /', '  /config', '\n/mcp'])
+      for (const fromHuman of [false, true])
+        expect(userMessage(text, fromHuman)).toMatchObject({
+          message: { role: 'user', content: text },
+          client_composed: true,
+        });
+  });
+
+  it('leaves other text as it was', () => {
+    const plain = userMessage('fix the failing test', false);
+    expect(plain).not.toHaveProperty('client_composed');
+    expect(plain).not.toHaveProperty('origin');
+    expect(userMessage('a/b and /c', true)).toEqual({
+      type: 'user',
+      message: { role: 'user', content: 'a/b and /c' },
+      parent_tool_use_id: null,
+      origin: { kind: 'human' },
+    });
+  });
+
+  it("only commandMessage builds one that runs: the user's own, as typed", () => {
+    expect(commandLine('compact', '  keep the plan ')).toBe(
+      '/compact keep the plan',
+    );
+    expect(commandLine('context', '')).toBe('/context');
+    const message = commandMessage('/compact');
+    expect(message).toEqual({
+      type: 'user',
+      message: { role: 'user', content: '/compact' },
+      parent_tool_use_id: null,
+      origin: { kind: 'human' },
+    });
+    expect(message).not.toHaveProperty('client_composed');
   });
 });

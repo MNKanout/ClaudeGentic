@@ -60,6 +60,7 @@ import { buildToolServer, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
 import { VoiceBridge } from './main/voiceBridge';
 import { VoiceProcess } from './main/voiceProcess';
+import { watchWindowDraws } from './main/windowWatch';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
@@ -917,6 +918,8 @@ const createWindow = () => {
   // The theme and UI size from Settings, again after every reload (Cmd+R
   // or Cmd+0 reset the zoom).
   mainWindow.webContents.on('did-finish-load', applyLook);
+  // A window that stays blank (a first load cut short) is loaded again.
+  watchWindowDraws(mainWindow.webContents);
 
   // The window only ever shows the app: no navigating away (for example by
   // dropping a file on it) and no new windows.

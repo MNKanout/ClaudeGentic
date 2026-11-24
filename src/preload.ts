@@ -27,6 +27,9 @@ const api: RendererApi = {
     ipcRenderer.send('set-agent-model', project, model ?? null, effort),
   addProject: () => ipcRenderer.invoke('add-project'),
   removeProject: (name) => ipcRenderer.send('remove-project', name),
+  listFiles: (project, dir) => ipcRenderer.invoke('list-files', project, dir),
+  readFile: (project, file) => ipcRenderer.invoke('read-file', project, file),
+  changedFiles: (project) => ipcRenderer.invoke('changed-files', project),
   setAgentMode: (project, mode, confirmed) =>
     ipcRenderer.send(
       'set-agent-mode',

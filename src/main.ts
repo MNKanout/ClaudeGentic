@@ -42,8 +42,10 @@ import {
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
+import { changedFiles, listFiles, readProjectFile } from './main/projectFiles';
 import {
   checkProjectFolder,
+  codeViewRoot,
   projectList,
   sendToTarget,
   userClaudeMd,
@@ -614,6 +616,26 @@ ipcMain.handle('add-project', async (event) => {
     projects: [...config.projects, { path: realpathSync(chosen) }],
   });
   return undefined;
+});
+
+// The code view, read-only. Only a project the user added, and only paths
+// inside its folder (checked in projectFiles).
+const projectRoot = (name: unknown) => codeViewRoot(projects(), name);
+
+ipcMain.handle('list-files', (event, project: unknown, dir: unknown) => {
+  if (!fromApp(event)) throw new Error('Not allowed.');
+  return listFiles(projectRoot(project), typeof dir === 'string' ? dir : '');
+});
+
+ipcMain.handle('read-file', (event, project: unknown, file: unknown) => {
+  if (!fromApp(event) || typeof file !== 'string')
+    throw new Error('Not allowed.');
+  return readProjectFile(projectRoot(project), file);
+});
+
+ipcMain.handle('changed-files', (event, project: unknown) => {
+  if (!fromApp(event)) throw new Error('Not allowed.');
+  return changedFiles(projectRoot(project));
 });
 
 // Remove a project from the list: its running agents stop first (their

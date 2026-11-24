@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { Login } from './Login';
@@ -8,6 +8,10 @@ import { Sidebar } from './Sidebar';
 import { Transcript } from './Transcript';
 import { SparkleIcon } from './icons';
 import { type MicStatus, VoiceClient } from './voiceClient';
+
+// The code view brings Monaco, which is big: it loads the first time a
+// project's code is shown, not at startup.
+const CodeView = lazy(() => import('./CodeView'));
 
 const EMPTY: AppState = {
   auth: { status: 'checking' },
@@ -144,6 +148,14 @@ export function App() {
     return <Login auth={state.auth} />;
   }
 
+  // Projects view with a project picked: its code and changes.
+  const targetProjectInfo = state.projects.find(
+    (p) => p.name === targetProject,
+  );
+  const codeProject =
+    view === 'projects' && !!targetProjectInfo && !targetProjectInfo.missing;
+  const showCode = codeProject && !showSettings;
+
   const filteredAgents = targetProject
     ? state.agents.filter((a) => a.project === targetProject)
     : state.agents;
@@ -198,7 +210,9 @@ export function App() {
           </div>
         </header>
 
-        <div className="workspace-body">
+        <div
+          className={`workspace-body${showCode ? ' workspace-body--code' : ''}`}
+        >
           {showSettings && (
             <Settings
               auth={state.auth}
@@ -228,7 +242,16 @@ export function App() {
             mic.status === 'error' &&
             mic.detail && <p className="banner banner-error">{mic.detail}</p>}
 
-          {view === 'projects' && !targetProject ? (
+          {codeProject && showSettings ? null : showCode && targetProject ? (
+            <Suspense fallback={<p className="code-empty">Loading…</p>}>
+              <CodeView
+                project={targetProject}
+                busy={projectAgents.some(
+                  (a) => a.status === 'working' || a.status === 'starting',
+                )}
+              />
+            </Suspense>
+          ) : view === 'projects' && !targetProject ? (
             <ProjectTiles
               projects={state.projects}
               agents={state.agents}

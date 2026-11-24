@@ -139,7 +139,11 @@ describe('answering a waiting request from the sidebar', () => {
     expect(found[0]).toContain(
       'aria-label="Allow Bolt to change a file outside the project"',
     );
-    expect(html).toContain('aria-label="+2 more waiting: show Bolt"');
+    // Atlas's request is one of the two, and Bolt's view wouldn't show it:
+    // "+2 more" opens the project, so each agent's own line shows.
+    expect(html).toMatch(
+      /<button type="button" class="nav-approval-more" aria-label="\+2 more waiting: open billing" title="Open billing" data-testid="nav-approval-more">\+2 more<\/button>/,
+    );
   });
 
   it('shows the line once: under the agent while its project is open', () => {

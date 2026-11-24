@@ -28,12 +28,50 @@ export function nextShown(
 }
 
 // Whether a click on Allow for this request counts: its line shows exactly
-// this request, and has stood still long enough.
+// this request, and has stood still long enough. `seenSince` is when the
+// window last came into sight or to the front: React keeps drawing while the
+// window is minimised or covered, so a line can already be old the moment
+// the user first sees it. The wait counts from then at the earliest.
 export function allowCounts(
   shown: Shown | undefined,
   id: string,
   now: number,
+  seenSince: number,
   wait = SETTLE_MS,
 ): boolean {
-  return !!shown && shown.id === id && now - shown.since >= wait;
+  return (
+    !!shown && shown.id === id && now - Math.max(shown.since, seenSince) >= wait
+  );
+}
+
+// Allow can move, or come into sight, with no React render at all. Calls
+// `moved` when a list scrolls, the window or the zoom changes size, or the
+// sidebar finishes sliding open. Calls `seen` when the window comes back
+// into sight (from minimised, or fully covered) or comes to the front.
+// Returns how to stop listening.
+export function watchLine(
+  win: EventTarget,
+  doc: EventTarget & { visibilityState: string },
+  moved: () => void,
+  seen: () => void,
+): () => void {
+  // A scroll doesn't bubble up, so catch it on its way down to the list.
+  const scroll = { capture: true, passive: true };
+  const visibility = () => {
+    if (doc.visibilityState === 'visible') seen();
+  };
+  win.addEventListener('scroll', moved, scroll);
+  win.addEventListener('resize', moved);
+  win.addEventListener('transitionend', moved);
+  // The window's own focus only. Caught on the way down, it would also
+  // catch every button in it taking focus.
+  win.addEventListener('focus', seen);
+  doc.addEventListener('visibilitychange', visibility);
+  return () => {
+    win.removeEventListener('scroll', moved, scroll);
+    win.removeEventListener('resize', moved);
+    win.removeEventListener('transitionend', moved);
+    win.removeEventListener('focus', seen);
+    doc.removeEventListener('visibilitychange', visibility);
+  };
 }

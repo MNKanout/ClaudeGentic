@@ -1,4 +1,10 @@
-import { type MouseEvent, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type MouseEvent,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type {
   AgentView,
   ApprovalView,
@@ -6,7 +12,7 @@ import type {
   ChatTarget,
   ProjectInfo,
 } from '../shared/types';
-import { type Shown, allowCounts, nextShown } from './approvalGuard';
+import { type Shown, allowCounts, nextShown, watchLine } from './approvalGuard';
 import { Avatar, avatarState } from './Avatar';
 import {
   ChevronRightIcon,
@@ -40,6 +46,7 @@ function ApprovalLine({
   agent,
   approval,
   more,
+  moreTo,
   showAgent = false,
   onMore,
 }: {
@@ -47,24 +54,40 @@ function ApprovalLine({
   approval: ApprovalView;
   // How many other requests wait.
   more: number;
+  // What clicking "+N more" does, like "show Atlas".
+  moreTo: string;
   showAgent?: boolean;
   onMore: () => void;
 }) {
   const allowButton = useRef<HTMLButtonElement>(null);
   const shown = useRef<Shown>(undefined);
-  // After every render, before it shows: where Allow is now. A line that
-  // just appeared, or moved, starts the wait again (approvalGuard.ts).
-  useLayoutEffect(() => {
+  // When the window last came into sight or to the front.
+  const seenSince = useRef(0);
+  // Where Allow is now. A line that just appeared, or moved, starts the
+  // wait again (approvalGuard.ts).
+  const id = approval.id;
+  const measure = useCallback(() => {
     const button = allowButton.current;
     if (!button) return;
     const { left, top } = button.getBoundingClientRect();
     shown.current = nextShown(
       shown.current,
-      approval.id,
+      id,
       { x: left, y: top },
       performance.now(),
     );
-  });
+  }, [id]);
+  // After every render, before it shows.
+  useLayoutEffect(measure);
+  // And as soon as it moves, or comes into sight, with no render: a scroll,
+  // a resize, the sidebar sliding open, the window coming back.
+  useLayoutEffect(
+    () =>
+      watchLine(window, document, measure, () => {
+        seenSince.current = performance.now();
+      }),
+    [measure],
+  );
 
   const action = capitalised(approval.action);
   const tooltip = `${agent.name} wants to ${approval.action}:\n${approval.full}${
@@ -74,8 +97,13 @@ function ApprovalLine({
   // doesn't pick the agent or fold anything.
   const answer = (event: MouseEvent, allow: boolean) => {
     event.stopPropagation();
-    if (allow && !allowCounts(shown.current, approval.id, performance.now()))
-      return;
+    if (allow) {
+      // Measure once more: a move nothing reported still starts the wait.
+      measure();
+      const now = performance.now();
+      if (!allowCounts(shown.current, approval.id, now, seenSince.current))
+        return;
+    }
     window.api.answerApproval(agent.id, approval.id, allow);
   };
   return (
@@ -125,8 +153,8 @@ function ApprovalLine({
             event.stopPropagation();
             onMore();
           }}
-          aria-label={`+${more} more waiting: show ${agent.name}`}
-          title={`Show ${agent.name}`}
+          aria-label={`+${more} more waiting: ${moreTo}`}
+          title={capitalised(moreTo)}
           data-testid="nav-approval-more"
         >
           +{more} more
@@ -324,8 +352,11 @@ export function Sidebar({
               agent={firstWaiting.agent}
               approval={firstWaiting.approval}
               more={waiting.length - 1}
+              // The others may be other agents' requests: open the project,
+              // so each waiting agent's own line shows.
+              moreTo={`open ${project.name}`}
               showAgent
-              onMore={() => onTarget({ agent: firstWaiting.agent.id })}
+              onMore={() => toggleFold(project.name)}
             />
           </div>
         )}
@@ -379,6 +410,7 @@ export function Sidebar({
                         agent={agent}
                         approval={oldest}
                         more={agent.approvals.length - 1}
+                        moreTo={`show ${agent.name}`}
                         onMore={() => onTarget({ agent: agent.id })}
                       />
                     )}

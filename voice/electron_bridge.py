@@ -457,7 +457,8 @@ class ElectronBridge(UserTurnProcessor):
         now = time.monotonic()
         quiet = not self._app_busy() and not self._user_busy()
         if quiet and (self._bot_stopped_at is None or now - self._bot_stopped_at >= SAID_GAP_SECS):
-            self._said = []
+            # Only what was heard: a line still queued in Kokoro will play.
+            del self._said[: self._said_started]
             self._said_started = 0
         # No cap needed: lines are kept only while queued (Kokoro holds the
         # same text) and while they may still be heard.

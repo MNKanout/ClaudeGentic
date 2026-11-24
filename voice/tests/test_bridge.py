@@ -2114,6 +2114,32 @@ def test_a_line_from_before_the_app_last_went_quiet_does_not_count(monkeypatch):
     assert processor._said == [words_of("Anything else?")]
 
 
+def test_a_new_stretch_of_speech_keeps_the_lines_still_queued(monkeypatch):
+    # The next line, already handed over, takes a while to start: a line
+    # handed over in that quiet must not take its place.
+    monkeypatch.setattr("electron_bridge.SAID_GAP_SECS", 0.1)
+    control = RecordingControl()
+    processor = bridge(control)
+    run_with_says(
+        control,
+        processor,
+        [*says_at_once(["Billing is done.", "Anything else?"]), (0.3, "I'm here.", 0)],
+        [
+            SleepFrame(sleep=0.1),
+            *each_played(["Billing is done."]),
+            SleepFrame(sleep=0.3),  # quiet for longer than the gap
+            BotStartedSpeakingFrame(),  # "Anything else?"
+            VADUserStartedSpeakingFrame(),
+            transcript("anything else"),
+            VADUserStoppedSpeakingFrame(),
+            BotStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.3),
+        ],
+    )
+    assert turn_texts(control) == []
+    assert processor._said == [words_of("Anything else?")]
+
+
 def test_a_line_in_the_same_stretch_of_speech_still_counts(monkeypatch):
     monkeypatch.setattr("electron_bridge.SAID_GAP_SECS", 0.3)
     control = RecordingControl()

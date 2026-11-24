@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CLAUDE_FALLBACK_MODELS, supportedEffortsFor } from '../shared/models';
 import { AgentManager } from './agentManager';
 import { type ProjectSetting, projectList } from './projects';
 import type { Sdk } from './sdk';
@@ -133,6 +134,68 @@ describe('orchestrator tools', () => {
     expect(sessions[0].options.cwd).toBe(
       await realpath(path.join(root, 'billing')),
     );
+  });
+
+  it('starts an agent on the model and effort the user asked for, and says so', async () => {
+    const reply = await tools.startAgent({
+      project: 'billing',
+      task: 'review the code',
+      model: 'Opus',
+      effort: 'high',
+    });
+    expect(sessions[0].options.model).toBe('opus');
+    expect(sessions[0].options.effort).toBe('high');
+    expect(reply).toContain('on Opus, high effort');
+  });
+
+  it("says the user's default model when none was asked for", async () => {
+    const reply = await tools.startAgent({ project: 'billing', task: 'x' });
+    expect(sessions[0].options.model).toBeUndefined();
+    expect(reply).toContain("on the user's default model");
+  });
+
+  it('refuses a model Claude does not offer, listing the ones it does', async () => {
+    await expect(
+      tools.startAgent({ project: 'billing', task: 'x', model: 'gpt-9' }),
+    ).rejects.toThrow(
+      'No model "gpt-9". Models: Sonnet (sonnet), Opus (opus), Haiku (haiku).',
+    );
+    expect(sessions).toHaveLength(0);
+  });
+
+  it("says when the model doesn't have that effort, and starts it without", async () => {
+    manager.closeAll();
+    const fake = fakeQuery();
+    sessions = fake.sessions;
+    manager = new AgentManager(fake.queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      supportedEfforts: (model) =>
+        supportedEffortsFor(CLAUDE_FALLBACK_MODELS, model),
+    });
+    tools = createToolHandlers(manager, () => projectList(added));
+    const reply = await tools.startAgent({
+      project: 'billing',
+      task: 'x',
+      model: 'haiku',
+      effort: 'max',
+    });
+    expect(sessions[0].options.model).toBe('haiku');
+    expect(sessions[0].options.effort).toBeUndefined();
+    expect(reply).toContain("Max effort isn't available for that model");
+    expect(reply).toContain('on Haiku.');
+  });
+
+  it('keeps a running agent on its model, and says how to get another', async () => {
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    const reply = await tools.startAgent({
+      project: 'billing',
+      task: 'second',
+      model: 'opus',
+    });
+    expect(sessions).toHaveLength(1);
+    expect(reply).toContain('sent it the task as a follow-up');
+    expect(reply).toContain('start a new agent (new_agent: true)');
   });
 
   it('rejects unknown projects and names the real ones', async () => {
@@ -353,7 +416,11 @@ describe('orchestrator tool server', () => {
   });
 
   it('has no tool or argument that could approve a request or change a mode', () => {
-    const risky = /mode|approv|permission|bypass|allow|deny|answer/i;
+    // "mode" as a word (mode, set_mode, permission_mode), not inside "model".
+    const risky = /(^|_)mode($|_)|approv|permission|bypass|allow|deny|answer/i;
+    for (const bad of ['mode', 'set_mode', 'permission_mode', 'mode_name'])
+      expect(bad).toMatch(risky);
+    expect('model').not.toMatch(risky);
     for (const t of tools) {
       expect(t.name).not.toMatch(risky);
       for (const field of Object.keys(t.inputSchema)) {

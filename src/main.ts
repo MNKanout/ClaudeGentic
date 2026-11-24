@@ -280,6 +280,7 @@ async function startCore(): Promise<void> {
     manager,
     projects,
     TEST_MODE ? ['vo-sandbox'] : undefined,
+    () => (availableModels.length > 0 ? availableModels : fallbackModels()),
   ));
   orchestrator = new Orchestrator(
     queryFn,

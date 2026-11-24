@@ -70,6 +70,41 @@ describe('Orchestrator', () => {
     expect(orchestrator.isBusy()).toBe(false);
   });
 
+  it("takes a lead's report as its own turn, never as the user's words", async () => {
+    const { orchestrator, sessions } = setup();
+    orchestrator.send('hi');
+    orchestrator.report(
+      '[Report from Juniper, the lead of the project billing]\nDone.',
+    );
+    await tick();
+    expect(
+      sessions[0].prompt.map((m) => [m.message.content, m.origin]),
+    ).toEqual([
+      ['hi', { kind: 'human' }],
+      [
+        '[Report from Juniper, the lead of the project billing]\nDone.',
+        undefined,
+      ],
+    ]);
+    // Answering the user's turn first, then the report, busy all along.
+    expect(orchestrator.currentTurn()).toBe('user');
+    const finish = () =>
+      sessions[0].emit({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: '',
+      });
+    finish();
+    await tick();
+    expect(orchestrator.isBusy()).toBe(true);
+    expect(orchestrator.currentTurn()).toBe('report');
+    finish();
+    await tick();
+    expect(orchestrator.isBusy()).toBe(false);
+    expect(orchestrator.currentTurn()).toBeUndefined();
+  });
+
   it('reuses one session for follow-up messages', async () => {
     const { orchestrator, sessions } = setup();
     orchestrator.send('one');

@@ -14,6 +14,10 @@ class FakeOrchestrator extends EventEmitter {
   sent: string[] = [];
   interrupts = 0;
   busy = false;
+  turn: 'user' | 'report' | undefined;
+  currentTurn() {
+    return this.busy ? this.turn : undefined;
+  }
   send(text: string) {
     this.sent.push(text);
     this.busy = true;
@@ -29,8 +33,10 @@ class FakeOrchestrator extends EventEmitter {
 class FakeBridge extends EventEmitter {
   latestEpoch = 0;
   said: [string, number][] = [];
-  say(text: string, epoch: number) {
+  announced: string[] = [];
+  say(text: string, epoch: number, options?: { announce?: boolean }) {
     this.said.push([text, epoch]);
+    if (options?.announce) this.announced.push(text);
   }
 }
 
@@ -55,6 +61,20 @@ describe('Conversation', () => {
     ]);
     orchestrator.emit('sentence', 'On it, starting vo-sandbox.');
     expect(bridge.said).toEqual([['On it, starting vo-sandbox.', 4]]);
+  });
+
+  it("says what a lead reported at the user's next pause, and never cuts it off", () => {
+    const { orchestrator, bridge, transcript } = setup();
+    orchestrator.busy = true;
+    orchestrator.turn = 'report';
+    bridge.latestEpoch = 7;
+    orchestrator.emit('sentence', 'Billing found two bugs.');
+    // Held like an announcement while the user talks, not dropped.
+    expect(bridge.announced).toEqual(['Billing found two bugs.']);
+    expect(bridge.said).toEqual([['Billing found two bugs.', 7]]);
+    bridge.emit('user-speaking', 8, false);
+    expect(orchestrator.interrupts).toBe(0);
+    expect(transcript).toEqual([]);
   });
 
   it('interrupts a busy orchestrator when the user starts talking', () => {

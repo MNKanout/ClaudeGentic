@@ -17,6 +17,8 @@ export type OrchestratorLike = EventEmitter & {
   send(text: string): void;
   interrupt(): Promise<void>;
   isBusy(): boolean;
+  // The turn being answered: the user's, or a lead's report.
+  currentTurn?(): 'user' | 'report' | undefined;
 };
 
 export type BridgeLike = EventEmitter & {
@@ -89,7 +91,12 @@ export class Conversation {
     };
     const onSentence = (sentence: string) => {
       this.commands?.spokeOther(sentence);
-      bridge.say(sentence, this.replyEpoch);
+      // What a lead reported comes to the user unasked: like an
+      // announcement, it waits while they talk and is said at their next
+      // pause, instead of being dropped as a reply to an older turn.
+      if (this.orchestrator.currentTurn?.() === 'report')
+        bridge.say(sentence, this.bridge.latestEpoch, { announce: true });
+      else bridge.say(sentence, this.replyEpoch);
     };
     // Someone talking to the app may not be looking at it. A failure can
     // come at any time, so it waits like an announcement while the user is
@@ -175,6 +182,8 @@ export class Conversation {
   // If one was being spoken (interrupted), the voice process already cut it
   // off and drops the rest.
   private userSpeaking(interrupted: boolean): void {
+    // A report being told isn't cut off: it waits for the user's pause.
+    if (this.orchestrator.currentTurn?.() === 'report') return;
     const busy = this.orchestrator.isBusy();
     if (busy) void this.orchestrator.interrupt();
     if (busy || interrupted) this.addTranscript('system', 'Reply interrupted.');

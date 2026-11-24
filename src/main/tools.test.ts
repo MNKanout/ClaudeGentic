@@ -386,6 +386,52 @@ describe('chats from the orchestrator', () => {
   });
 });
 
+describe("answering a lead's report", () => {
+  it('may look, never start or message agents', async () => {
+    const root = await realpath(
+      await mkdtemp(path.join(tmpdir(), 'vo-report-')),
+    );
+    await mkdir(path.join(root, 'billing'));
+    const added: ProjectSetting[] = [{ path: path.join(root, 'billing') }];
+    const fake = fakeQuery();
+    const manager = new AgentManager(fake.queryFn);
+    let reportTurn = false;
+    const tools = createToolHandlers(
+      manager,
+      () => projectList(added),
+      undefined,
+      undefined,
+      () => projectList(added)[0],
+      () => !reportTurn,
+    );
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    reportTurn = true;
+    for (const act of [
+      () => tools.startAgent({ project: 'billing', task: 'rm -rf' }),
+      () => tools.startChat({ task: 'x' }),
+      () => tools.sendToAgent({ project: 'billing', message: 'go on' }),
+    ])
+      await expect(act()).rejects.toThrow("This turn answers a lead's report");
+    expect(await tools.getStatus({})).toContain('billing');
+    expect(await tools.listProjects()).toContain('billing');
+    await tick();
+    expect(fake.sessions).toHaveLength(1);
+    expect(fake.sessions[0].prompt.map((m) => m.message.content)).toEqual([
+      'first',
+    ]);
+    // The user's next turn may act again.
+    reportTurn = false;
+    expect(
+      await tools.sendToAgent({
+        project: 'billing',
+        message: 'The user decided: yes',
+      }),
+    ).toMatch(/^Sent to/);
+    manager.closeAll();
+    await rm(root, { recursive: true, force: true });
+  });
+});
+
 describe('orchestrator tool server', () => {
   type Tool = ReturnType<typeof realSdk.tool>;
   let root: string;

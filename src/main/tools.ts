@@ -47,7 +47,19 @@ export function createToolHandlers(
   // The chat for an allowed plugin (by name), or a new one without a
   // plugin, made by the app (chats.ts). Throws if the plugin isn't allowed.
   openChat?: (plugin?: string) => ProjectInfo,
+  // False while the orchestrator answers a lead's report rather than the
+  // user: then nothing may be started or messaged.
+  canAct: () => boolean = () => true,
 ) {
+  // Starting or messaging agents is only ever on the user's request. A
+  // report is a lead's text, which could say anything: answering it, the
+  // orchestrator may tell the user, never act.
+  function mayAct(): void {
+    if (!canAct())
+      throw new Error(
+        "This turn answers a lead's report, not the user: agents are only started or messaged when the user asks. Tell the user what came in and ask what they decide.",
+      );
+  }
   function listProjects(): ProjectInfo[] {
     // Automated tests keep to their own projects, but may use chats (the
     // app makes their folders).
@@ -178,7 +190,10 @@ export function createToolHandlers(
       return lines.join('\n');
     },
 
-    startAgent,
+    async startAgent(args: Parameters<typeof startAgent>[0]) {
+      mayAct();
+      return startAgent(args);
+    },
 
     // A chat (not a project): for a plugin the user allowed, or without
     // one. The app makes its folder, or uses the plugin's chat from before.
@@ -189,6 +204,7 @@ export function createToolHandlers(
       model?: string;
       effort?: EffortLevel;
     }): Promise<string> {
+      mayAct();
       if (!openChat) throw new Error('Chats are not available.');
       const chat = openChat(args.plugin);
       const started = await startAgent({ ...args, project: chat.name });
@@ -199,6 +215,7 @@ export function createToolHandlers(
       project: string;
       message: string;
     }): Promise<string> {
+      mayAct();
       const byId = agentNamed(args.project);
       if (byId && byId.status !== 'stopped' && byId.status !== 'error') {
         manager.send(byId.id, args.message);

@@ -73,6 +73,7 @@ import {
   sendToTarget,
   userClaudeMd,
 } from './main/projects';
+import { Reports } from './main/reports';
 import { finishSpeech, summaryLine } from './main/spokenAnswer';
 import { SpokenDetails } from './main/spokenDetails';
 import { Summarizer } from './main/summarizer';
@@ -170,6 +171,8 @@ const MAX_TRANSCRIPT = 200;
 let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
+// Leads' reports on their way up to the orchestrator.
+let reports: Reports | undefined;
 let voice: VoiceProcess | undefined;
 let auth: AuthState = { status: 'checking' };
 let coreBridgeCleanup: (() => void) | undefined;
@@ -307,6 +310,8 @@ async function stopCore(reason = 'Stopped.'): Promise<void> {
   conversation?.dispose();
   conversation = undefined;
   commands = undefined;
+  reports?.dispose();
+  reports = undefined;
   orchestrator?.close();
   orchestrator = undefined;
   manager?.stopAll(reason);
@@ -371,6 +376,8 @@ async function startCore(): Promise<void> {
     TEST_MODE ? ['vo-sandbox'] : undefined,
     () => (availableModels.length > 0 ? availableModels : fallbackModels()),
     openChat,
+    // While it answers a lead's report, it may tell the user, never act.
+    () => orchestrator?.currentTurn() !== 'report',
   ));
   orchestrator = new Orchestrator(
     queryFn,
@@ -434,13 +441,32 @@ async function startCore(): Promise<void> {
   // When an agent finishes: the one you're talking to (it, or its project,
   // is picked) answers you itself, read out; any other gets a short
   // announcement. Both go through the echo checks in commands.
+  const leadReports = (reports = new Reports((text) =>
+    orchestrator?.report(text),
+  ));
   manager.on(
     'finished',
     (id: string, outcome: Outcome, answer: string | undefined) => {
-      const project = manager?.get(id)?.project;
+      const view = manager?.get(id);
+      const project = view?.project;
       const focused =
         !!target &&
         ('agent' in target ? target.agent === id : target.project === project);
+      // A lead the user isn't talking to reports up: the orchestrator tells
+      // them what came in, at their next pause, and asks for decisions.
+      if (!focused && outcome === 'done' && answer?.trim() && view) {
+        addTranscript(
+          'system',
+          `${view.name} (${view.project}) reported back.`,
+        );
+        leadReports.add({
+          name: view.name,
+          project: view.project,
+          chat: Boolean(projects().find((p) => p.name === view.project)?.chat),
+          answer,
+        });
+        return;
+      }
       const speech = finishSpeech(id, outcome, answer, focused);
       if (speech.kind === 'say') {
         commands?.notify(speech.text, speech.tone, { log: speech.log });

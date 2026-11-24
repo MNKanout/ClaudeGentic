@@ -44,6 +44,8 @@ import pipecat.services.kokoro.tts as pipecat_kokoro
 from aiohttp import web
 from kokoro_onnx import Kokoro
 from loguru import logger
+from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
+from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.pipeline.pipeline import Pipeline
@@ -56,7 +58,7 @@ from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_start import VADUserTurnStartStrategy
-from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
+from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
@@ -69,10 +71,21 @@ from server import create_app
 # Lower reacts faster but lets short noises interrupt; 0.15 s (5 windows)
 # measured about 60 ms slower to stop the app's speech.
 VAD_START_SECS = 0.1
-# Silence after speech before the VAD reports the end of a segment.
-VAD_STOP_SECS = 0.3
-# Further silence before the user's turn counts as finished.
-TURN_END_SECS = 0.35
+# Silence after speech before the VAD reports the end of a segment. At each
+# one, Smart Turn (below) judges whether the user has finished.
+VAD_STOP_SECS = 0.2
+# The longest pause the app waits through when the user sounds mid-sentence.
+# Smart Turn, a small model bundled with Pipecat that runs on this machine,
+# listens to how the speech ends: a finished sentence ends the turn at once,
+# a trailing-off one waits for more, up to this long. A fixed silence timer
+# (0.65 s before) cut users off whenever they paused to think.
+MAX_PAUSE_SECS = 3.0
+# How long a turn may wait for Whisper to transcribe its last piece of speech.
+# A turn ends as soon as that piece's text is in, so this costs nothing when
+# Whisper is quick. Pipecat's default (1 s) was too short when the Mac is
+# busy: the turn ended with an earlier piece's text, and the last words
+# ("... Tell me what it found.") arrived after it and were lost.
+STT_WAIT_SECS = 3.0
 
 
 def emit(event: str, **data) -> None:
@@ -95,13 +108,20 @@ def build_worker(
     stt = WhisperSTTServiceMLX(
         settings=WhisperSTTServiceMLX.Settings(
             model=str(paths.whisper_dir), language=Language.EN, temperature=0.0
-        )
+        ),
+        ttfs_p99_latency=STT_WAIT_SECS,
     )
     bridge = ElectronBridge(
         control,
         user_turn_strategies=UserTurnStrategies(
             start=[VADUserTurnStartStrategy()],
-            stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=TURN_END_SECS)],
+            stop=[
+                TurnAnalyzerUserTurnStopStrategy(
+                    turn_analyzer=LocalSmartTurnAnalyzerV3(
+                        params=SmartTurnParams(stop_secs=MAX_PAUSE_SECS)
+                    )
+                )
+            ],
         )
     )
     tts = KokoroTTSService(

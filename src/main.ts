@@ -455,6 +455,14 @@ async function startCore(): Promise<void> {
       const focused =
         !!target &&
         ('agent' in target ? target.agent === id : target.project === project);
+      // A lead whose helpers still work in the background isn't done: it
+      // gets another turn as they finish, and reports then.
+      if (
+        !focused &&
+        outcome === 'done' &&
+        view?.helpers?.some((h) => h.status === 'working')
+      )
+        return;
       // A lead the user isn't talking to reports up: the orchestrator tells
       // them what came in, at their next pause, and asks for decisions.
       if (!focused && outcome === 'done' && answer?.trim() && view) {

@@ -113,7 +113,9 @@ describe('the Flow view', () => {
     );
     expect(html).toContain('Main boss');
     expect(html).toContain('Telling you a report');
-    expect(html).toContain('jobs · chat · Done, waiting');
+    expect(html).toMatch(
+      /Jobsy <span class="flow-project">jobs · chat<\/span><\/span><span class="flow-sub">Done, waiting/,
+    );
     expect(html).toContain('Read the invoices');
     expect(html).toContain('Working · Read');
   });
@@ -136,6 +138,18 @@ describe('the Flow view', () => {
       orchestratorTurn: undefined,
     });
     expect(quiet).toMatch(/data-testid="flow-link-you" data-flow="idle"/);
+  });
+
+  it('shows a lead whose helpers still work as waiting for them, and glowing', () => {
+    const html = render({
+      agents: [agent('billing', { status: 'idle', helpers: [helper('h1')] })],
+    });
+    expect(html).toMatch(
+      /billing<\/span><\/span><span class="flow-sub">Waiting for helpers/,
+    );
+    expect(html).toMatch(
+      /flow-node--lead flow-node--active"[^>]*data-testid="flow-node-billing"/,
+    );
   });
 
   it('marks the one you talk to, and a lead that needs your OK', () => {

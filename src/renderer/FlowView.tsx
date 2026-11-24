@@ -35,11 +35,15 @@ const recent = (time: number | undefined, now: number) =>
 const working = (agent: AgentView) =>
   agent.status === 'working' || agent.status === 'starting';
 
+// Its helpers still work (in the background, after its own turn ended).
+const helpersWork = (agent: AgentView) =>
+  Boolean(agent.helpers?.some((h) => h.status === 'working'));
+
 // The link between the main boss and a lead, right now.
 export function leadFlow(agent: AgentView, now: number): Flow {
   if (recent(agent.lastReport, now)) return 'up';
   if (recent(agent.lastOrder, now)) return 'down';
-  return working(agent) ? 'active' : 'idle';
+  return working(agent) || helpersWork(agent) ? 'active' : 'idle';
 }
 
 // The link between a lead and one of its helpers, right now.
@@ -245,7 +249,7 @@ export function FlowView({
             x={leadX(i)}
             y={ROW.lead}
             kind="lead"
-            active={working(lead)}
+            active={working(lead) || helpersWork(lead)}
             waiting={lead.approvals.length > 0}
             stopped={lead.status === 'stopped' || lead.status === 'error'}
             selected={targetAgent === lead.id}
@@ -260,13 +264,20 @@ export function FlowView({
               title={lead.name}
             />
             <span className="flow-text">
-              <span className="flow-name">{lead.name}</span>
+              <span className="flow-name">
+                {lead.name}{' '}
+                <span className="flow-project">
+                  {isChat(lead.project)
+                    ? `${lead.project} · chat`
+                    : lead.project}
+                </span>
+              </span>
               <span className="flow-sub">
-                {isChat(lead.project) ? `${lead.project} · chat` : lead.project}
-                {' · '}
                 {lead.approvals.length > 0
                   ? 'Needs your OK'
-                  : STATUS[lead.status]}
+                  : lead.status === 'idle' && helpersWork(lead)
+                    ? 'Waiting for helpers'
+                    : STATUS[lead.status]}
               </span>
             </span>
           </Node>

@@ -22,6 +22,7 @@ import {
   MODES,
   type Mode,
   type ModelOption,
+  type ProjectInfo,
   type TranscriptEntry,
   type UiScale,
 } from './shared/types';
@@ -46,9 +47,11 @@ import {
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
+import { type ChatPlugin, chatFor, setChatsRootForTests } from './main/chats';
 import {
   consentDetail,
   findPlugin,
+  installedPlugins,
   pluginAccess,
   pluginFingerprint,
   pluginRun,
@@ -132,8 +135,37 @@ const savedLogin = (remote: RemoteServer) =>
 const loaded = loadConfig(CONFIG_FILE);
 let config: Config = loaded.config;
 let configError = loaded.error;
-// The projects the user added; agents only ever work inside one of them.
+// The projects the user added, and the chats (folders the app made);
+// agents only ever work inside one of them.
 const projects = () => projectList(config.projects);
+// Automated tests keep their chats in a folder of their own.
+if (TEST_MODE && process.env.VO_TEST_CHATS)
+  setChatsRootForTests(process.env.VO_TEST_CHATS);
+
+// The chat for a plugin agents may use (named by its id or name), made the
+// first time; or a new chat without a plugin. From New chat in the sidebar
+// or the orchestrator's start_chat. Never turns a plugin on.
+function openChat(plugin?: string): ProjectInfo {
+  let chosen: ChatPlugin | undefined;
+  if (plugin) {
+    const wanted = plugin.trim().toLowerCase();
+    const found = installedPlugins().find((p) =>
+      [p.id, p.name, p.displayName].some((n) => n.toLowerCase() === wanted),
+    );
+    if (!found) throw new Error(`No plugin named ${plugin}.`);
+    if (pluginAccess(config.allowedPlugins)[found.id] !== 'allowed')
+      throw new Error(
+        `${found.displayName} isn't on for agents. The user can turn it on in the Plugins view.`,
+      );
+    chosen = { id: found.id, name: found.name, displayName: found.displayName };
+  }
+  const { path: dir, added } = chatFor(config.projects, chosen);
+  if (added && !updateConfig({ projects: [...config.projects, added] }))
+    throw new Error("The chat couldn't be saved.");
+  const chat = projects().find((p) => p.path === dir);
+  if (!chat) throw new Error("The chat couldn't be made.");
+  return chat;
+}
 const MAX_TRANSCRIPT = 200;
 
 let mainWindow: BrowserWindow | undefined;
@@ -177,8 +209,15 @@ let toolHandlers: ReturnType<typeof createToolHandlers> | undefined;
 let availableModels: ModelOption[] = [];
 function buildContextSnapshot(): string {
   const names = projects()
-    .filter((p) => !p.missing)
+    .filter((p) => !p.missing && !p.chat)
     .map((p) => p.name);
+  const chats = projects()
+    .filter((p) => !p.missing && p.chat)
+    .map((p) => p.name);
+  const access = pluginAccess(config.allowedPlugins);
+  const plugins = installedPlugins()
+    .filter((p) => access[p.id] === 'allowed')
+    .map((p) => p.displayName);
   const agents = manager?.list() ?? [];
   const agentSummary =
     agents.length === 0
@@ -192,7 +231,7 @@ function buildContextSnapshot(): string {
             return `${a.name} = ${a.id} (${a.status}${waiting}${taskPart})`;
           })
           .join('; ');
-  return `[Context: projects: ${names.join(', ') || 'none (the user adds them in the sidebar)'}; active subagents: ${agentSummary}]`;
+  return `[Context: projects: ${names.join(', ') || 'none (the user adds them in the sidebar)'}; chats: ${chats.join(', ') || 'none'}; plugins agents can use: ${plugins.join(', ') || 'none (the user turns them on in Plugins)'}; active subagents: ${agentSummary}]`;
 }
 
 function state(): AppState {
@@ -332,6 +371,7 @@ async function startCore(): Promise<void> {
     projects,
     TEST_MODE ? ['vo-sandbox'] : undefined,
     () => (availableModels.length > 0 ? availableModels : fallbackModels()),
+    openChat,
   ));
   orchestrator = new Orchestrator(
     queryFn,
@@ -686,6 +726,19 @@ ipcMain.on(
     }
   },
 );
+
+// New chat in the sidebar: the chat for a plugin agents may use (its id),
+// or a new one without a plugin (null). Returns its name, to pick it.
+ipcMain.handle('add-chat', (event, plugin: unknown) => {
+  if (!fromApp(event)) return { error: 'Not allowed.' };
+  if (plugin !== null && typeof plugin !== 'string')
+    return { error: 'Not allowed.' };
+  try {
+    return { name: openChat(plugin ?? undefined).name };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+});
 
 // "Add project" in the sidebar: the user picks a folder in the Mac's own
 // dialog (the window never sends a path). Returns why a folder was refused.

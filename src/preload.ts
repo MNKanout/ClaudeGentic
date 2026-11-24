@@ -35,6 +35,7 @@ const api: RendererApi = {
   setAgentModel: (project, model, effort) =>
     ipcRenderer.send('set-agent-model', project, model ?? null, effort),
   addProject: () => ipcRenderer.invoke('add-project'),
+  addChat: (plugin: string | null) => ipcRenderer.invoke('add-chat', plugin),
   removeProject: (name) => ipcRenderer.send('remove-project', name),
   listFiles: (project, dir) => ipcRenderer.invoke('list-files', project, dir),
   readFile: (project, file) => ipcRenderer.invoke('read-file', project, file),

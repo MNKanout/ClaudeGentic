@@ -393,6 +393,46 @@ button.nav-empty:hover {
   color: var(--text-primary);
 }
 
+.nav-add.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* New chat: the plugins agents may use, and a chat without one. */
+.nav-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 6px 8px;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.nav-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: left;
+}
+
+.nav-menu-item:hover {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.nav-menu-note {
+  margin: 4px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .nav-problem {
   margin: 2px 10px 6px;
   font-size: 12px;

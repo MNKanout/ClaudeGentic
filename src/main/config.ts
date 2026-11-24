@@ -161,12 +161,17 @@ export const ConfigSchema = z.preprocess(
       uiScale: UiScaleSetting.default(1),
       // The projects the user added: folders anywhere (never the home folder
       // itself), each locked for its agents, with an optional own mode.
+      // Chats are kept here too, marked: folders the app made for them
+      // (chats.ts), with a name and the plugin they're for.
       projects: z
         .array(
           z
             .object({
               path: z.string().trim().min(1),
               permissionMode: z.enum(MODES).optional(),
+              chat: z.literal(true).optional(),
+              name: z.string().trim().min(1).max(80).optional(),
+              plugin: z.string().min(1).optional(),
             })
             .strict(),
         )

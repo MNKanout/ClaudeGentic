@@ -65,6 +65,7 @@ export function AgentCard({
   defaultEffort,
   defaultShowControls = false,
   defaultShowLogs = false,
+  inFlow = false,
 }: {
   agent: AgentView;
   // The user is talking to this agent.
@@ -74,6 +75,10 @@ export function AgentCard({
   defaultEffort?: EffortLevel;
   defaultShowControls?: boolean;
   defaultShowLogs?: boolean;
+  // The card sits beside the Flow, whose nodes pick who you talk to. There a
+  // stray click on the card (its mode chip, its task) must never send the
+  // chat back Home, so the card itself can only start talking to its agent.
+  inFlow?: boolean;
 }) {
   // Bypass waiting for the confirm step: chosen, or as the default the card
   // would go back to (a project set to Bypass in the config file).
@@ -99,7 +104,7 @@ export function AgentCard({
   const toggleTarget = () =>
     window.api.setTarget(targeted ? undefined : { agent: agent.id });
   const onCardClick = (event: React.MouseEvent) => {
-    if (stopped) return;
+    if (stopped || inFlow) return;
     if ((event.target as Element).closest(CONTROLS)) return;
     if (window.getSelection()?.toString()) return;
     toggleTarget();
@@ -184,9 +189,11 @@ export function AgentCard({
       title={
         stopped
           ? 'This agent has stopped. Start it again to give it more work.'
-          : targeted
-            ? 'Talking to this agent. Click to go back to the orchestrator.'
-            : 'Click to talk to this agent directly.'
+          : inFlow
+            ? undefined
+            : targeted
+              ? 'Talking to this agent. Click to go back to the orchestrator.'
+              : 'Click to talk to this agent directly.'
       }
     >
       <header className="card-header">
@@ -214,7 +221,9 @@ export function AgentCard({
             <span className="status-dot" />
             {statusLabel(agent.status, Boolean(agent.lastResult))}
           </span>
-          {!stopped && (
+          {/* In the Flow it shows only while you don't talk to it yet, so it
+              can start talking but never stop. */}
+          {!stopped && !(inFlow && targeted) && (
             <button
               type="button"
               className={`target-toggle${targeted ? ' active' : ''}`}

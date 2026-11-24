@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AgentView,
   ChatTarget,
@@ -13,9 +13,10 @@ import { Avatar, avatarState } from './Avatar';
 // The chain of command as a tree: you, the main boss (the orchestrator),
 // one lead (mini boss) per project or chat, and each lead's helpers. A link
 // lights up with dots moving down when work is handed down, and up when a
-// result comes back; an agent at work glows. A click on an agent talks to
-// it and shows its card (mode, model, approvals, stop) beside the Flow; on
-// the main boss, goes Home.
+// result comes back; an agent at work glows. A click on a lead (or one of
+// its helpers) talks to it and shows its card (mode, model, approvals, stop)
+// beside the Flow; a stopped lead can't be talked to, but its card still
+// shows, with Start again. A click on the main boss goes Home.
 
 // How long a hand-off or a report keeps its link moving.
 const PULSE_MS = 6000;
@@ -62,6 +63,21 @@ export function agentForTarget(
   if ('agent' in target) return agents.find((a) => a.id === target.agent);
   const mine = agents.filter((a) => a.project === target.project);
   return latest(mine.filter(isLive)) ?? latest(mine);
+}
+
+// The lead whose card the Flow shows, once the chat target changed (in the
+// Flow, the sidebar or a card): the agent the chat now talks to. At Home a
+// stopped lead's card stays: its own Stop button sends the chat Home, and
+// Start again, its logs and its last result must stay in reach. A running
+// lead's card goes, as the user chose to go Home.
+export function nextViewed(
+  viewedId: string | undefined,
+  agents: AgentView[],
+  target: ChatTarget | undefined,
+): string | undefined {
+  if (target) return agentForTarget(agents, target)?.id;
+  const viewed = agents.find((a) => a.id === viewedId);
+  return viewed && !isLive(viewed) ? viewed.id : undefined;
 }
 
 // Its helpers still work (in the background, after its own turn ended).
@@ -186,10 +202,38 @@ export function FlowView({
       : 'down';
   const leadX = (i: number) => COL * (i + 0.5);
   const atHome = !target;
-  // The lead picked (a click on it or on one of its helpers): ringed, with
-  // its card shown.
-  const picked = agentForTarget(agents, target);
   const targetAgentId = target && 'agent' in target ? target.agent : undefined;
+
+  // The lead picked (a click on it or on one of its helpers, or the agent
+  // the chat talks to): ringed, with its card shown. Kept here, not only in
+  // the chat target, because a stopped lead can never be the target.
+  const talkingTo = agentForTarget(agents, target)?.id;
+  const [viewedId, setViewedId] = useState(talkingTo);
+  const targetKey = !target
+    ? ''
+    : 'agent' in target
+      ? `agent:${target.agent}`
+      : `project:${target.project}`;
+  useEffect(() => {
+    setViewedId((id) => nextViewed(id, agents, target));
+    // Only when the chat target, or the agent it points at, changes.
+  }, [targetKey, talkingTo]);
+  const picked = agents.find((a) => a.id === viewedId);
+
+  // A click on a lead brings its card into view: in a narrow window the
+  // card sits under the Flow, maybe below the bottom of the window.
+  const panelRef = useRef<HTMLElement>(null);
+  const [picks, setPicks] = useState(0);
+  useEffect(() => {
+    if (picks > 0) panelRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [picks]);
+
+  // A click on a node: a lead (a helper picks its lead), or Home.
+  const pick = (agentId: string | undefined) => {
+    setViewedId(agentId);
+    if (agentId) setPicks((n) => n + 1);
+    onTarget(agentId ? { agent: agentId } : undefined);
+  };
 
   return (
     <div className="flow-layout">
@@ -255,7 +299,8 @@ export function FlowView({
             kind="boss"
             active={orchestratorBusy}
             selected={atHome}
-            onClick={() => onTarget(undefined)}
+            picks={null}
+            onPick={pick}
             testId="flow-node-boss"
             label="Main boss: go Home"
           >
@@ -289,7 +334,8 @@ export function FlowView({
               waiting={lead.approvals.length > 0}
               stopped={lead.status === 'stopped' || lead.status === 'error'}
               selected={picked?.id === lead.id}
-              onClick={() => onTarget({ agent: lead.id })}
+              picks={lead.id}
+              onPick={pick}
               testId={`flow-node-${lead.id}`}
               label={`Talk to ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}`}
             >
@@ -338,7 +384,8 @@ export function FlowView({
                   stopped={
                     helper.status !== 'working' && helper.status !== 'done'
                   }
-                  onClick={() => onTarget({ agent: lead.id })}
+                  picks={lead.id}
+                  onPick={pick}
                   testId={`flow-node-${lead.id}-${helper.id}`}
                   label={`${lead.name}'s helper: ${helper.description}`}
                 >
@@ -383,6 +430,7 @@ export function FlowView({
 
       {leads.length > 0 && (
         <section
+          ref={panelRef}
           className="flow-panel"
           aria-label="The picked lead"
           data-testid="flow-panel"
@@ -403,6 +451,7 @@ export function FlowView({
                 availableModels={availableModels}
                 defaultModel={defaultModel}
                 defaultEffort={defaultEffort}
+                inFlow
               />
             </>
           ) : (
@@ -425,7 +474,8 @@ function Node({
   waiting = false,
   stopped = false,
   selected = false,
-  onClick,
+  picks,
+  onPick,
   testId,
   label,
   children,
@@ -438,7 +488,9 @@ function Node({
   waiting?: boolean;
   stopped?: boolean;
   selected?: boolean;
-  onClick?: () => void;
+  // The lead a click picks (null: Home); none, it's not a button.
+  picks?: string | null;
+  onPick?: (agentId: string | undefined) => void;
   testId?: string;
   label?: string;
   children: React.ReactNode;
@@ -456,14 +508,15 @@ function Node({
     .join(' ');
   return (
     <foreignObject x={x - width / 2} y={y} width={width} height={height}>
-      {onClick ? (
+      {picks !== undefined && onPick ? (
         <button
           type="button"
           className={classes}
-          onClick={onClick}
+          onClick={() => onPick(picks ?? undefined)}
           aria-label={label}
           aria-current={selected ? 'true' : undefined}
           data-testid={testId}
+          data-picks={picks ?? undefined}
         >
           {children}
         </button>

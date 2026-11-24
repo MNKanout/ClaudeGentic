@@ -1,11 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { AgentView, HelperView, ProjectInfo } from '../shared/types';
+import { AgentCard } from './AgentCard';
 import {
   FlowView,
   agentForTarget,
   helperFlow,
   leadFlow,
+  nextViewed,
   shownHelpers,
 } from './FlowView';
 
@@ -240,12 +242,74 @@ describe('the picked lead’s card in the Flow', () => {
   });
 
   it('shows a lead’s card and says its helpers share its mode, when one of them is picked', () => {
-    // A click on a helper picks its lead.
     const html = render({ target: { agent: 'billing' } });
     expect(panel(html)).toContain('Its helpers run in Billingy’s mode too.');
     expect(panel(html)).toContain('data-testid="card-billing"');
     expect(html).toMatch(
       /flow-node--selected"[^>]*aria-current="true"[^>]*data-testid="flow-node-billing"/,
+    );
+  });
+
+  it('picks a helper’s lead when the helper is clicked, as helpers have no mode of their own', () => {
+    const html = render();
+    expect(html).toMatch(
+      /data-testid="flow-node-billing-h1" data-picks="billing"/,
+    );
+    expect(html).toMatch(
+      /data-testid="flow-node-billing" data-picks="billing"/,
+    );
+    // The main boss picks Home: no lead.
+    expect(html).not.toMatch(/data-testid="flow-node-boss" data-picks/);
+  });
+
+  it('never lets a click on the card send the chat Home', () => {
+    const html = render({ target: { agent: 'jobs' } });
+    // No Talking button to click off, and no hint that a click on the
+    // card stops talking.
+    expect(panel(html)).not.toContain('data-testid="target"');
+    expect(panel(html)).not.toContain('title="Talking to this agent');
+    expect(panel(html)).not.toContain('title="Click to talk');
+    // On the cards grid, the same card still toggles.
+    const grid = renderToStaticMarkup(
+      <AgentCard agent={agent('jobs')} targeted availableModels={[]} />,
+    );
+    expect(grid).toContain('data-testid="target"');
+    expect(grid).toContain('Click to go back to the orchestrator.');
+  });
+
+  it('lets the card start talking to its lead, when the chat talks to it only through its project', () => {
+    const html = render({ target: { project: 'jobs' } });
+    expect(panel(html)).toMatch(
+      /class="card" data-testid="card-jobs".*data-testid="target">.*<span>Talk to it<\/span>/s,
+    );
+  });
+
+  it('shows a stopped lead’s card with Start again, and no controls', () => {
+    const html = render({
+      target: { agent: 'billing' },
+      agents: [agent('billing', { status: 'stopped', lastResult: 'Paid.' })],
+    });
+    expect(panel(html)).toContain('data-testid="card-billing"');
+    expect(panel(html)).toContain('data-testid="restart-agent"');
+    expect(panel(html)).toContain('data-testid="toggle-logs"');
+    expect(panel(html)).toContain('Paid.');
+    expect(panel(html)).not.toContain('data-testid="toggle-controls"');
+    expect(html).toMatch(
+      /flow-node--selected"[^>]*data-testid="flow-node-billing"/,
+    );
+  });
+
+  it('shows the same default model and thinking on the card as the cards grid', () => {
+    const html = render({
+      target: { agent: 'jobs' },
+      availableModels: [
+        { id: 'sonnet', name: 'Sonnet', efforts: ['low', 'high'] },
+      ],
+      defaultModel: 'sonnet',
+      defaultEffort: 'high',
+    });
+    expect(panel(html)).toContain(
+      '<span class="meta-chip">Sonnet · High</span>',
     );
   });
 
@@ -276,6 +340,13 @@ describe('the picked lead’s card in the Flow', () => {
     expect(panel(html)).toContain(
       'Pick a lead to see and change its mode, model and approvals.',
     );
+  });
+
+  it('shows no card, and rings nothing, for a project with no lead yet', () => {
+    const html = render({ target: { project: 'nope' } });
+    expect(html).not.toContain('<article ');
+    expect(panel(html)).toContain('Pick a lead');
+    expect(html).not.toContain('flow-node--selected');
   });
 
   it('shows the card of the agent the chat talks to when a project is picked', () => {
@@ -318,5 +389,36 @@ describe('the agent a chat target points at', () => {
 
   it('is none at Home', () => {
     expect(agentForTarget(agents, undefined)).toBeUndefined();
+  });
+});
+
+describe('the lead whose card the Flow shows, after the chat target changed', () => {
+  const agents = [
+    agent('billing'),
+    agent('jobs', { status: 'stopped' }),
+    agent('jobs#2', { project: 'jobs', status: 'error', startedAt: 2 }),
+  ];
+
+  it('follows the chat when it moves to another agent, wherever it was picked', () => {
+    expect(nextViewed('jobs', agents, { agent: 'billing' })).toBe('billing');
+    expect(nextViewed(undefined, agents, { project: 'billing' })).toBe(
+      'billing',
+    );
+  });
+
+  it('keeps a lead’s card when it stopped and the chat went Home', () => {
+    // Its Stop button sends the chat Home: Start again must stay in reach.
+    expect(nextViewed('jobs', agents, undefined)).toBe('jobs');
+    expect(nextViewed('jobs#2', agents, undefined)).toBe('jobs#2');
+  });
+
+  it('drops a running lead’s card when the user went Home', () => {
+    expect(nextViewed('billing', agents, undefined)).toBeUndefined();
+    expect(nextViewed(undefined, agents, undefined)).toBeUndefined();
+    expect(nextViewed('gone', agents, undefined)).toBeUndefined();
+  });
+
+  it('drops the card for a project with no lead yet', () => {
+    expect(nextViewed('jobs', agents, { project: 'nope' })).toBeUndefined();
   });
 });

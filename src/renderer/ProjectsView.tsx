@@ -48,6 +48,7 @@ export function ProjectTiles({
                       id={a.id}
                       state={avatarState(a)}
                       size={26}
+                      title={a.name}
                     />
                   ))
               )}

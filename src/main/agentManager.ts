@@ -27,6 +27,7 @@ import type {
   ModeSource,
   ModelOption,
 } from '../shared/types';
+import { nameCandidates } from '../shared/agentLook';
 import type { RawModelInfo } from '../shared/models';
 import {
   MODE_LABEL,
@@ -185,6 +186,8 @@ export class AgentManager extends EventEmitter {
   // Per-agent overrides, by agent id. They outlast an agent's session, so a
   // restarted agent keeps the mode, model and effort its card shows.
   private overrides = new Map<string, Mode>();
+  // Each agent id's made-up name, kept for the session (a restart keeps it).
+  private names = new Map<string, string>();
   private modelOverrides = new Map<string, string>();
   private effortOverrides = new Map<string, EffortLevel>();
   private protectedDir?: string;
@@ -272,6 +275,22 @@ export class AgentManager extends EventEmitter {
     return [...this.agents.values()].filter(
       (a) => a.view.project === project && this.isAgentRunning(a),
     );
+  }
+
+  // The name agent `id` goes by: the one it had, or the first of its
+  // look's names (then any other) that no other agent has had.
+  private nameFor(id: string): string {
+    const had = this.names.get(id);
+    if (had) return had;
+    const taken = new Set(this.names.values());
+    const candidates = nameCandidates(id);
+    let name = candidates.find((n) => !taken.has(n));
+    for (let n = 2; !name; n++) {
+      const numbered = `${candidates[0]} ${n}`;
+      if (!taken.has(numbered)) name = numbered;
+    }
+    this.names.set(id, name);
+    return name;
   }
 
   private allocateId(project: string, newAgent: boolean): string {
@@ -509,6 +528,7 @@ export class AgentManager extends EventEmitter {
     const agent: Agent = {
       view: {
         id,
+        name: this.nameFor(id),
         project,
         task: taskTitle,
         status: 'starting',

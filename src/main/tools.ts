@@ -87,6 +87,19 @@ export function createToolHandlers(
     return found.id;
   }
 
+  // The agent the orchestrator means by an id ("billing#2") or a made-up
+  // name ("Whirly"), case-insensitively.
+  function agentNamed(text: string): AgentView | undefined {
+    const wanted = text.trim().toLowerCase();
+    return manager
+      .list()
+      .find(
+        (a) => a.id.toLowerCase() === wanted || a.name.toLowerCase() === wanted,
+      );
+  }
+  const isName = (agent: AgentView, text: string) =>
+    agent.name.toLowerCase() === text.trim().toLowerCase();
+
   // What an agent runs on, as the reply says it: "Opus, high effort".
   function runsOn(view: AgentView | undefined): string {
     if (!view?.model) return "the user's default model";
@@ -144,10 +157,11 @@ export function createToolHandlers(
         args.effort && view?.effort !== args.effort
           ? ` ${EFFORT_LABEL[args.effort]} effort isn't available for that model, so it uses the model's own.`
           : '';
+      const name = view?.name ?? id;
       const where =
         id !== project
-          ? `Started a new subagent ${id} in ${project} (${cwd})`
-          : `Started an agent in ${project} (${cwd})`;
+          ? `Started a new subagent, ${name} (${id}), in ${project} (${cwd})`
+          : `Started an agent, ${name}, in ${project} (${cwd})`;
       return `${where} on ${runsOn(view)}.${noEffort} It is working in the background, and can only reach files in that folder.`;
     },
 
@@ -155,12 +169,10 @@ export function createToolHandlers(
       project: string;
       message: string;
     }): Promise<string> {
-      const byId = manager
-        .list()
-        .find((a) => a.id.toLowerCase() === args.project.trim().toLowerCase());
+      const byId = agentNamed(args.project);
       if (byId && byId.status !== 'stopped' && byId.status !== 'error') {
         manager.send(byId.id, args.message);
-        return `Sent to the ${byId.id} agent.`;
+        return `Sent to ${byId.name} (${byId.id}).`;
       }
       const { project } = await resolveProject(args.project);
       const running = manager
@@ -175,20 +187,17 @@ export function createToolHandlers(
         return `No agent is running in ${project}. Use start_agent to start one.`;
       }
       if (running.length > 1) {
-        return `Multiple agents are running in ${project} (${running.map((a) => a.id).join(', ')}). Specify the agent ID.`;
+        return `Multiple agents are running in ${project} (${running.map((a) => `${a.name}: ${a.id}`).join(', ')}). Specify the agent by name or ID.`;
       }
       manager.send(running[0].id, args.message);
-      return `Sent to the ${running[0].id} agent.`;
+      return `Sent to ${running[0].name} (${running[0].id}).`;
     },
 
     async getStatus(args: { project?: string }): Promise<string> {
       if (args.project) {
-        const byId = manager
-          .list()
-          .find(
-            (a) => a.id.toLowerCase() === args.project!.trim().toLowerCase(),
-          );
-        if (byId && byId.id !== byId.project) return summarize(byId);
+        const byId = agentNamed(args.project);
+        if (byId && (byId.id !== byId.project || isName(byId, args.project)))
+          return summarize(byId);
         const { project } = await resolveProject(args.project);
         const matches = manager.list().filter((a) => a.project === project);
         return matches.length
@@ -206,7 +215,9 @@ export function createToolHandlers(
 // Short status text for the model: kept small because it costs context and usage.
 export function summarize(view: AgentView): string {
   const label =
-    view.id !== view.project ? `${view.id} (${view.project})` : view.project;
+    view.id !== view.project
+      ? `${view.name}: ${view.id} (${view.project})`
+      : `${view.name}: ${view.project}`;
   const lines = [
     `${label}: ${view.status}, started ${clock(view.startedAt)}, mode ${MODE_LABEL[view.mode]}.`,
   ];
@@ -298,7 +309,9 @@ export function buildToolServer(sdk: Sdk, handlers: ToolHandlers) {
         {
           project: z
             .string()
-            .describe('Project folder name or subagent ID (e.g. "billing#2")'),
+            .describe(
+              'Project folder name, subagent ID (e.g. "billing#2") or the agent\'s name (e.g. "Whirly")',
+            ),
           message: z.string().describe('The follow-up message'),
         },
         (args) => run(() => handlers.sendToAgent(args)),
@@ -311,7 +324,7 @@ export function buildToolServer(sdk: Sdk, handlers: ToolHandlers) {
             .string()
             .optional()
             .describe(
-              'Project folder name or subagent ID; omit for all agents',
+              "Project folder name, subagent ID or the agent's name; omit for all agents",
             ),
         },
         (args) => run(() => handlers.getStatus(args)),

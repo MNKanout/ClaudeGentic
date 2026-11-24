@@ -16,6 +16,7 @@ const WITH_FIXED: ModelOption[] = [
 
 const baseAgent = (overrides: Partial<AgentView> = {}): AgentView => ({
   id: overrides.id ?? overrides.project ?? 'billing',
+  name: 'Whirly',
   project: 'billing',
   task: 'Fix failing test',
   status: 'working',
@@ -282,7 +283,7 @@ describe('renderer UI components', () => {
     );
     expect(targetedHtml).toContain('data-testid="target-bar"');
     expect(targetedHtml).toContain('data-testid="clear-target"');
-    expect(targetedHtml).toContain('Agent: billing#2');
+    expect(targetedHtml).toContain('Agent: Whirly');
     expect(targetedHtml).toContain('Default (Sonnet)');
     expect(targetedHtml).toContain('Default (Low)');
     expect(targetedHtml).toContain('data-testid="chat-effort"');
@@ -510,7 +511,7 @@ describe('renderer UI components', () => {
     expect(html).toContain('also lint');
     expect(html).toContain('data-testid="thread-approval"');
     expect(html).toContain('Wants to run npm');
-    expect(html).toContain('billing is working');
+    expect(html).toContain('Whirly is working');
   });
 
   it('Transcript has dictation and voice-mode icons next to Send, with a status line', () => {
@@ -538,5 +539,34 @@ describe('renderer UI components', () => {
     expect(html).toContain('Listening…');
     // Home, with nothing picked.
     expect(html).toContain('Talk to the orchestrator here');
+  });
+});
+
+describe('agent names in the window', () => {
+  it('shows the made-up name on the card, next to its project', () => {
+    const html = renderToStaticMarkup(
+      <AgentCard
+        agent={baseAgent({ id: 'billing#2', name: 'Sprout' })}
+        targeted={false}
+        availableModels={CLAUDE_FALLBACK_MODELS}
+      />,
+    );
+    expect(html).toMatch(/data-testid="card-name">Sprout</);
+    expect(html).toContain('billing');
+  });
+
+  it('lists agents by name under their project in the sidebar', () => {
+    const html = renderToStaticMarkup(
+      <Sidebar
+        auth={{ status: 'signed-in' }}
+        projects={[{ name: 'billing', path: '/dev/billing' }]}
+        agents={[baseAgent({ id: 'billing', name: 'Whirly', task: 'Fix it' })]}
+        onTarget={() => {}}
+        showSettings={false}
+        onToggleSettings={() => {}}
+      />,
+    );
+    expect(html).toContain('<span class="nav-agent-name">Whirly</span>');
+    expect(html).toContain('<span class="nav-agent-task">Fix it</span>');
   });
 });

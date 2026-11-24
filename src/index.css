@@ -450,6 +450,24 @@ button.nav-empty:hover {
   min-width: 0;
 }
 
+/* An agent's made-up name, then its task, in the sidebar and on its card. */
+.nav-agent-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.nav-agent-task {
+  margin-left: 6px;
+  color: var(--text-muted);
+}
+
+.card-name {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
 .nav-agent-dot {
   width: 7px;
   height: 7px;

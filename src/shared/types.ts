@@ -75,6 +75,9 @@ export type AgentView = {
   // equals `project`, e.g. "billing"; additional concurrent task subagents in
   // the same project get "billing#2", "billing#3", etc.).
   id: string;
+  // Its made-up name, like its bot: no two agents on screen share one, and
+  // it keeps it when started again (src/shared/agentLook.ts).
+  name: string;
   project: string;
   // Short human-readable task title / summary (first task assigned to this subagent).
   task: string;

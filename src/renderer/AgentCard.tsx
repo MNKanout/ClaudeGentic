@@ -1,3 +1,4 @@
+import { Avatar, avatarState } from './Avatar';
 import { useState } from 'react';
 import {
   EFFORT_LABEL,
@@ -165,6 +166,12 @@ export function AgentCard({
   };
 
   const logs = agent.activity.slice(-30).reverse();
+  // What it's doing right now: its latest tool call or words.
+  const now = isRunning
+    ? agent.activity
+        .filter((e) => e.kind === 'tool' || e.kind === 'agent')
+        .at(-1)?.text
+    : undefined;
 
   return (
     <article
@@ -183,6 +190,7 @@ export function AgentCard({
     >
       <header className="card-header">
         <div className="card-identity">
+          <Avatar id={agent.id} state={avatarState(agent)} size={40} />
           <span className="project-chip">{agent.project}</span>
           {suffix && <span className="instance-badge">{suffix}</span>}
         </div>
@@ -215,6 +223,12 @@ export function AgentCard({
       <h2 className="card-task" data-testid="agent-task">
         {agent.task || agent.project}
       </h2>
+
+      {now && (
+        <p className="card-now" data-testid="agent-now" title={now}>
+          {now}
+        </p>
+      )}
 
       {agent.error ? (
         <p className="card-error" data-testid="agent-error">

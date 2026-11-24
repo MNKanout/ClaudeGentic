@@ -4,6 +4,7 @@ import {
   dialog,
   type IpcMainEvent,
   ipcMain,
+  nativeTheme,
   session,
   systemPreferences,
 } from 'electron';
@@ -20,6 +21,7 @@ import {
   type Mode,
   type ModelOption,
   type TranscriptEntry,
+  type UiScale,
 } from './shared/types';
 import {
   fallbackModels,
@@ -185,6 +187,8 @@ function state(): AppState {
       : modelCfg.orchestratorEffort,
     settings: {
       maxAgents: config.maxAgents,
+      theme: config.theme,
+      uiScale: config.uiScale as UiScale,
       orchestratorModel: modelCfg.orchestratorModel,
       ...(modelCfg.orchestratorEffort
         ? { orchestratorEffort: modelCfg.orchestratorEffort }
@@ -198,6 +202,14 @@ function state(): AppState {
       : {}),
     ...(configError ? { configError } : {}),
   };
+}
+
+// The look from Settings. The theme goes through Electron's native theme,
+// so the window's prefers-color-scheme (the CSS, the scrollbars, the code
+// editor) follows it; System follows the Mac.
+function applyLook(): void {
+  nativeTheme.themeSource = config.theme;
+  mainWindow?.webContents.setZoomFactor(config.uiScale);
 }
 
 function broadcast(): void {
@@ -567,6 +579,8 @@ ipcMain.on('save-settings', (event, change: unknown) => {
   if (!parsed.success) return;
   const patch = applyModelUpdate(parsed.data);
   if (!updateConfig(patch)) return;
+  if (parsed.data.theme !== undefined || parsed.data.uiScale !== undefined)
+    applyLook();
   if (
     parsed.data.orchestratorModel !== undefined ||
     parsed.data.orchestratorEffort !== undefined
@@ -886,16 +900,23 @@ ipcMain.on('set-dictation', (event, on: unknown) => {
 });
 
 const createWindow = () => {
+  // Before the first paint, so a dark window never flashes white.
+  nativeTheme.themeSource = config.theme;
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
     title: 'Voice Orchestrator',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0c16' : '#f6f6fc',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       // Tests sample audio levels on a 10 ms timer, even in the background.
       backgroundThrottling: !TEST_MODE,
     },
   });
+
+  // The theme and UI size from Settings, again after every reload (Cmd+R
+  // or Cmd+0 reset the zoom).
+  mainWindow.webContents.on('did-finish-load', applyLook);
 
   // The window only ever shows the app: no navigating away (for example by
   // dropping a file on it) and no new windows.

@@ -346,6 +346,8 @@ describe('renderer UI components', () => {
       <Settings
         auth={{ status: 'signed-in', plan: 'Max' }}
         settings={{
+          theme: 'system',
+          uiScale: 1,
           maxAgents: 4,
           orchestratorModel: 'haiku',
           agentModel: 'claude-custom-1',
@@ -366,6 +368,8 @@ describe('renderer UI components', () => {
       <Settings
         auth={{ status: 'signed-in', plan: 'Max' }}
         settings={{
+          theme: 'system',
+          uiScale: 1,
           maxAgents: 4,
           orchestratorModel: 'opus',
           orchestratorEffort: 'xhigh',
@@ -568,5 +572,33 @@ describe('agent names in the window', () => {
     );
     expect(html).toContain('<span class="nav-agent-name">Whirly</span>');
     expect(html).toContain('<span class="nav-agent-task">Fix it</span>');
+  });
+});
+
+describe('appearance settings', () => {
+  it('offers System / Light / Dark and the UI sizes, with the saved ones picked', () => {
+    const html = renderToStaticMarkup(
+      <Settings
+        auth={{ status: 'signed-in' }}
+        settings={{
+          maxAgents: 4,
+          theme: 'dark',
+          uiScale: 1.1,
+          orchestratorModel: 'haiku',
+        }}
+        globalMode="manual"
+        availableModels={CLAUDE_FALLBACK_MODELS}
+      />,
+    );
+    expect(html).toContain('role="radiogroup" aria-label="Theme"');
+    expect(html).toMatch(
+      /role="radio" aria-checked="true" tabindex="0" class="segmented-option active" data-testid="theme-dark">Dark</,
+    );
+    expect(html).toMatch(/data-testid="theme-system">System</);
+    expect(html).toMatch(
+      /aria-checked="true"[^>]*data-testid="ui-scale-1.1">110%</,
+    );
+    for (const size of ['90%', '100%', '125%'])
+      expect(html).toContain(`>${size}<`);
   });
 });

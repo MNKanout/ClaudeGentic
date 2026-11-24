@@ -1,45 +1,60 @@
 :root {
   color-scheme: light dark;
 
-  --bg-canvas: #f7f8fa;
-  --bg-sidebar: #f1f3f7;
+  /* Aurora, light: violet and teal. The theme (System, Light or Dark) is set
+     in Settings and applied through Electron's native theme, so the media
+     query below follows it. */
+  --bg-canvas: #f6f6fc;
+  --bg-sidebar: #efeffa;
   --bg-panel: #ffffff;
   --bg-elevated: #ffffff;
-  --bg-hover: #eceff5;
-  --bg-input: #f4f5f8;
-  --bg-code: #f0f2f6;
+  --bg-hover: #e9e8f8;
+  --bg-input: #f2f2fa;
+  --bg-code: #eeeef8;
 
-  --border-subtle: rgba(15, 23, 42, 0.08);
-  --border-strong: rgba(15, 23, 42, 0.14);
+  --border-subtle: rgba(40, 30, 110, 0.09);
+  --border-strong: rgba(40, 30, 110, 0.17);
 
-  --text-primary: #111318;
-  --text-secondary: #4c5261;
-  --text-muted: #767e91;
+  --text-primary: #12112a;
+  --text-secondary: #4a4a6b;
+  --text-muted: #6f7094;
 
-  --accent: #4f5bd5;
-  --accent-hover: #424ec4;
-  --accent-soft: rgba(79, 91, 213, 0.1);
-  --accent-ring: rgba(79, 91, 213, 0.25);
+  --accent: #6a3df0;
+  --accent-hover: #5a2fdc;
+  --accent-soft: rgba(106, 61, 240, 0.1);
+  --accent-ring: rgba(106, 61, 240, 0.3);
+  --accent-2: #0c9488;
+  /* Text on the accent and on the gradient. */
+  --on-accent: #ffffff;
+  --gradient-accent: linear-gradient(
+    135deg,
+    #6a3df0 0%,
+    #3d6cf0 60%,
+    #0c9488 100%
+  );
+  /* Only for focused, open, picked or active things. */
+  --glow: 0 0 0 1px rgba(106, 61, 240, 0.45), 0 0 10px rgba(106, 61, 240, 0.18);
 
-  --ok: #128a56;
-  --ok-soft: rgba(18, 138, 86, 0.11);
+  --ok: #0f8a5f;
+  --ok-soft: rgba(15, 138, 95, 0.11);
+  --on-ok: #ffffff;
 
-  --warn: #c46a08;
-  --warn-soft: rgba(217, 119, 6, 0.12);
-  --warn-border: rgba(217, 119, 6, 0.38);
+  --warn: #b86407;
+  --warn-soft: rgba(184, 100, 7, 0.12);
+  --warn-border: rgba(184, 100, 7, 0.36);
 
-  --bad: #cf2a4a;
-  --bad-soft: rgba(207, 42, 74, 0.1);
-  --bad-border: rgba(207, 42, 74, 0.3);
+  --bad: #cc2850;
+  --bad-soft: rgba(204, 40, 80, 0.1);
+  --bad-border: rgba(204, 40, 80, 0.3);
 
-  --idle: #6b7280;
-  --idle-soft: rgba(107, 114, 128, 0.12);
+  --idle: #6b6f8a;
+  --idle-soft: rgba(107, 111, 138, 0.12);
 
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 1px 2px rgba(30, 20, 90, 0.05);
   --shadow-card:
-    0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+    0 1px 3px rgba(30, 20, 90, 0.06), 0 1px 2px rgba(30, 20, 90, 0.03);
   --shadow-elevated:
-    0 8px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+    0 10px 28px rgba(30, 20, 90, 0.1), 0 1px 3px rgba(30, 20, 90, 0.05);
 
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -47,47 +62,58 @@
   --transition: 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* Aurora, dark: neon violet and teal on blue-black. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg-canvas: #0d0e11;
-    --bg-sidebar: #121419;
-    --bg-panel: #14161b;
-    --bg-elevated: #1a1d24;
-    --bg-hover: #232732;
-    --bg-input: #14161c;
-    --bg-code: #101216;
+    --bg-canvas: #0a0c16;
+    --bg-sidebar: #0d1020;
+    --bg-panel: #111427;
+    --bg-elevated: #171b33;
+    --bg-hover: #1f2442;
+    --bg-input: #0e1122;
+    --bg-code: #0b0d1a;
 
-    --border-subtle: rgba(255, 255, 255, 0.08);
-    --border-strong: rgba(255, 255, 255, 0.15);
+    --border-subtle: rgba(160, 150, 255, 0.1);
+    --border-strong: rgba(160, 150, 255, 0.22);
 
-    --text-primary: #eceef4;
-    --text-secondary: #a4abbd;
-    --text-muted: #72798c;
+    --text-primary: #eef0ff;
+    --text-secondary: #aab1d6;
+    --text-muted: #7f88b0;
 
-    --accent: #7c8aff;
-    --accent-hover: #8f9bff;
-    --accent-soft: rgba(124, 138, 255, 0.14);
-    --accent-ring: rgba(124, 138, 255, 0.28);
+    --accent: #9d7bff;
+    --accent-hover: #b196ff;
+    --accent-soft: rgba(157, 123, 255, 0.16);
+    --accent-ring: rgba(157, 123, 255, 0.45);
+    --accent-2: #2de2c5;
+    --on-accent: #0a0c16;
+    --gradient-accent: linear-gradient(
+      135deg,
+      #9d7bff 0%,
+      #5cc8ff 55%,
+      #2de2c5 100%
+    );
+    --glow:
+      0 0 0 1px rgba(157, 123, 255, 0.55), 0 0 14px rgba(157, 123, 255, 0.35);
 
-    --ok: #34d399;
-    --ok-soft: rgba(52, 211, 153, 0.12);
+    --ok: #34e0a1;
+    --ok-soft: rgba(52, 224, 161, 0.13);
+    --on-ok: #0a0c16;
 
-    --warn: #fbbf24;
-    --warn-soft: rgba(251, 191, 36, 0.12);
-    --warn-border: rgba(251, 191, 36, 0.36);
+    --warn: #ffc857;
+    --warn-soft: rgba(255, 200, 87, 0.13);
+    --warn-border: rgba(255, 200, 87, 0.38);
 
-    --bad: #fb7185;
-    --bad-soft: rgba(251, 113, 133, 0.12);
-    --bad-border: rgba(251, 113, 133, 0.34);
+    --bad: #ff6b8b;
+    --bad-soft: rgba(255, 107, 139, 0.13);
+    --bad-border: rgba(255, 107, 139, 0.36);
 
-    --idle: #8b93a6;
-    --idle-soft: rgba(139, 147, 166, 0.14);
+    --idle: #8b93b8;
+    --idle-soft: rgba(139, 147, 184, 0.14);
 
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
-    --shadow-card:
-      0 1px 3px rgba(0, 0, 0, 0.32), 0 0 0 1px var(--border-subtle);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--border-subtle);
     --shadow-elevated:
-      0 12px 32px rgba(0, 0, 0, 0.48), 0 0 0 1px var(--border-subtle);
+      0 16px 40px rgba(3, 4, 14, 0.6), 0 0 0 1px var(--border-strong);
   }
 }
 
@@ -888,9 +914,10 @@ button.nav-empty:hover {
 }
 
 .target-toggle.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #ffffff;
+  background: var(--gradient-accent);
+  border-color: transparent;
+  color: var(--on-accent);
+  box-shadow: var(--glow);
 }
 
 .card-task {
@@ -1011,7 +1038,7 @@ button.nav-empty:hover {
   font-size: 12px;
   font-weight: 600;
   background: var(--ok);
-  color: #ffffff;
+  color: var(--on-ok);
   border-radius: var(--radius-sm);
 }
 
@@ -1704,8 +1731,8 @@ button.danger:hover:not(:disabled) {
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--gradient-accent);
+  color: var(--on-accent);
   flex-shrink: 0;
 }
 
@@ -2467,4 +2494,87 @@ button.danger:hover:not(:disabled) {
 .composer-icon.muted {
   background: var(--bad-soft);
   color: var(--bad);
+}
+
+/* ---------- Neon touches (Aurora) ---------- */
+
+/* One focus ring for everything you can tab to. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.view-switch-btn.active {
+  background: var(--gradient-accent);
+  color: var(--on-accent);
+  box-shadow: var(--glow);
+}
+
+/* The chat box glows while you type in it. */
+.composer-form:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--glow);
+}
+
+.composer-form input:focus-visible {
+  outline: none;
+}
+
+/* The agent you're talking to. */
+.card.targeted {
+  border-color: var(--accent);
+  box-shadow: var(--glow);
+}
+
+/* A working agent: a thin live edge along the top of its card. */
+.card {
+  position: relative;
+}
+
+.card:has(.status-working)::before {
+  content: '';
+  position: absolute;
+  inset: 0 12px auto;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--gradient-accent);
+}
+
+.recording-bars > span {
+  background: var(--accent-2);
+}
+
+.nav-item.active::before {
+  background: var(--gradient-accent);
+}
+
+/* A row of choices, one picked: Light / Dark / System, UI size. */
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.segmented-option {
+  min-width: 52px;
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.segmented-option:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.segmented-option.active {
+  background: var(--gradient-accent);
+  color: var(--on-accent);
+  box-shadow: var(--shadow-sm);
 }

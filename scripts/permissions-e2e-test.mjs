@@ -46,9 +46,16 @@ const systemLines = (s) =>
 const card = (s) => s.agents.find((a) => a.project === 'vo-sandbox');
 
 // React listens for 'change' on the select; set its value the native way.
+// Controls drawer starts collapsed in the UI, so open it first if needed.
 const chooseMode = (value) =>
   evaluate(`(() => {
-    const el = document.querySelector('[data-testid="card-vo-sandbox"] [data-testid="agent-mode"]');
+    const card = document.querySelector('[data-testid="card-vo-sandbox"]');
+    if (!card) return false;
+    if (!card.querySelector('[data-testid="agent-mode"]')) {
+      card.querySelector('[data-testid="toggle-controls"]')?.click();
+    }
+    const el = card.querySelector('[data-testid="agent-mode"]');
+    if (!el) return false;
     const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
     set.call(el, ${JSON.stringify(value)});
     el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -232,7 +239,9 @@ try {
     },
     10_000,
   );
-  checks.cardBypassAfterConfirm = await exists('.badge');
+  checks.cardBypassAfterConfirm = await exists(
+    '[data-testid="bypass-badge"], .badge',
+  );
   await evaluate("window.api.send('switch vo sandbox to bypass')");
   await evaluate("window.api.send('switch vo sandbox to manual')");
   s = await waitFor(

@@ -1,10 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type {
-  AgentView,
-  EffortLevel,
-  ModelOption,
-  TranscriptEntry,
-} from '../shared/types';
 import {
   EFFORT_LABEL,
   findModelOption,
@@ -12,6 +6,13 @@ import {
   supportedEffortsFor,
   withCurrentModel,
 } from '../shared/models';
+import type {
+  AgentView,
+  EffortLevel,
+  ModelOption,
+  TranscriptEntry,
+} from '../shared/types';
+import { ArrowUpIcon, MicIcon, XIcon } from './icons';
 
 const INHERIT = '';
 
@@ -34,6 +35,7 @@ export function Transcript(props: {
   defaultAgentModel?: string;
   defaultAgentEffort?: EffortLevel;
   onSend: (text: string) => void;
+  onClearTarget?: () => void;
 }) {
   const [draft, setDraft] = useState('');
   const list = useRef<HTMLDivElement>(null);
@@ -64,6 +66,14 @@ export function Transcript(props: {
     following.current = true;
     props.onSend(draft);
     setDraft('');
+  };
+
+  const clearTarget = () => {
+    if (props.onClearTarget) {
+      props.onClearTarget();
+    } else {
+      window.api.setTarget(undefined);
+    }
   };
 
   const agent = props.target ? props.targetedAgent : undefined;
@@ -143,101 +153,154 @@ export function Transcript(props: {
   };
 
   return (
-    <section className="transcript">
-      <h1>Conversation</h1>
+    <section className="transcript" aria-label="Conversation">
+      <header className="transcript-header">
+        <div className="transcript-title-row">
+          <h2 className="pane-title">Conversation</h2>
+          {props.target && (
+            <span className="target-pill" data-testid="target-bar">
+              <span className="target-pill-label">
+                Talking to <strong>{props.target}</strong>
+              </span>
+              <button
+                type="button"
+                className="target-pill-clear"
+                onClick={clearTarget}
+                aria-label="Stop talking to this agent"
+                data-testid="clear-target"
+              >
+                <XIcon size={12} />
+              </button>
+            </span>
+          )}
+        </div>
+      </header>
+
       <div className="messages" ref={list} data-testid="messages">
         {props.entries.length === 0 && (
-          <p className="muted">
-            Say or type what you want, for example “start an agent in billing to
-            fix the failing test”.
-          </p>
+          <div className="messages-empty">
+            <p className="messages-empty-title">Ready to coordinate</p>
+            <p className="messages-empty-hint">
+              Say or type what you want, for example “start an agent in billing
+              to fix the failing test”.
+            </p>
+          </div>
         )}
         {props.entries.map((entry, i) => (
           <div
             key={`${entry.time}-${i}`}
             className={`message ${entry.speaker}${entry.tone ? ` ${entry.tone}` : ''}`}
           >
-            <div className="meta">
-              <strong>{LABEL[entry.speaker]}</strong>
-              {entry.via === 'voice' && <span className="via">spoken</span>}
-              <time>{time(entry.time)}</time>
+            {entry.speaker !== 'system' && (
+              <div className="meta">
+                <strong>{LABEL[entry.speaker]}</strong>
+                {entry.via === 'voice' && (
+                  <span className="via" title="Spoken via microphone">
+                    <MicIcon size={10} />
+                    <span>spoken</span>
+                  </span>
+                )}
+                <time>{time(entry.time)}</time>
+              </div>
+            )}
+            <div className="message-bubble">
+              <p>{entry.text}</p>
             </div>
-            <p>{entry.text}</p>
           </div>
         ))}
         {props.busy && (
-          <p className="muted thinking">Orchestrator is thinking…</p>
+          <div className="thinking-indicator" aria-live="polite">
+            <span className="thinking-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span>Orchestrator is thinking…</span>
+          </div>
         )}
       </div>
-      <div className="chat-controls" data-testid="chat-model-bar">
-        <span className="chat-target">
-          {agent && props.target ? `Agent: ${props.target}` : 'Orchestrator'}
-        </span>
-        <select
-          value={modelSelectValue}
-          onChange={(event) => changeModel(event.target.value)}
-          aria-label={
-            agent && props.target
-              ? `${props.target} model`
-              : 'Orchestrator model'
-          }
-          data-testid="chat-model"
-        >
-          {agent && (
-            <option value={INHERIT}>
-              Default ({modelDisplayName(activeModels, props.defaultAgentModel)}
-              )
-            </option>
-          )}
-          {activeModels.map((model) => (
-            <option key={model.id} value={model.id}>
-              {model.name}
-            </option>
-          ))}
-        </select>
-        {efforts.length > 0 && (
-          <select
-            value={effortSelectValue}
-            onChange={(event) => changeEffort(event.target.value)}
-            aria-label={
-              agent && props.target
-                ? `${props.target} thinking effort`
-                : 'Orchestrator thinking effort'
+
+      <div className="composer-dock">
+        <div className="chat-controls" data-testid="chat-model-bar">
+          <span className="chat-target">
+            {agent && props.target ? `Agent: ${props.target}` : 'Orchestrator'}
+          </span>
+          <div className="chat-selects">
+            <select
+              value={modelSelectValue}
+              onChange={(event) => changeModel(event.target.value)}
+              aria-label={
+                agent && props.target
+                  ? `${props.target} model`
+                  : 'Orchestrator model'
+              }
+              data-testid="chat-model"
+            >
+              {agent && (
+                <option value={INHERIT}>
+                  Default (
+                  {modelDisplayName(activeModels, props.defaultAgentModel)})
+                </option>
+              )}
+              {activeModels.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.name}
+                </option>
+              ))}
+            </select>
+            {efforts.length > 0 && (
+              <select
+                value={effortSelectValue}
+                onChange={(event) => changeEffort(event.target.value)}
+                aria-label={
+                  agent && props.target
+                    ? `${props.target} thinking effort`
+                    : 'Orchestrator thinking effort'
+                }
+                data-testid="chat-effort"
+              >
+                <option value={INHERIT}>
+                  Default
+                  {agent && usableDefaultEffort
+                    ? ` (${EFFORT_LABEL[usableDefaultEffort]})`
+                    : ''}
+                </option>
+                {efforts.map((level) => (
+                  <option key={level} value={level}>
+                    {EFFORT_LABEL[level]}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+        <form className="composer-form" onSubmit={submit}>
+          <input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder={
+              props.target
+                ? `Message ${props.target}…`
+                : 'Talk to the orchestrator…'
             }
-            data-testid="chat-effort"
+            aria-label={
+              props.target
+                ? `Message to ${props.target}`
+                : 'Message to the orchestrator'
+            }
+            autoFocus
+          />
+          <button
+            type="submit"
+            className="composer-send"
+            disabled={!draft.trim()}
+            aria-label="Send message"
+            title="Send"
           >
-            <option value={INHERIT}>
-              Default
-              {agent && usableDefaultEffort
-                ? ` (${EFFORT_LABEL[usableDefaultEffort]})`
-                : ''}
-            </option>
-            {efforts.map((level) => (
-              <option key={level} value={level}>
-                {EFFORT_LABEL[level]}
-              </option>
-            ))}
-          </select>
-        )}
+            <ArrowUpIcon size={15} />
+          </button>
+        </form>
       </div>
-      <form onSubmit={submit}>
-        <input
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          placeholder={
-            props.target
-              ? `Message ${props.target}…`
-              : 'Talk to the orchestrator…'
-          }
-          aria-label={
-            props.target
-              ? `Message to ${props.target}`
-              : 'Message to the orchestrator'
-          }
-          autoFocus
-        />
-        <button type="submit">Send</button>
-      </form>
     </section>
   );
 }

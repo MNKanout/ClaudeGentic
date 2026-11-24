@@ -1,4 +1,5 @@
 import type { AuthState, Provider } from '../shared/types';
+import { SparkleIcon, WaveformIcon } from './icons';
 
 const PROVIDER_LABEL: Record<Provider, string> = {
   claude: 'Claude',
@@ -14,8 +15,13 @@ export function Login({ auth }: { auth: AuthState }) {
   return (
     <main className="login-screen" data-testid="login-screen">
       <section className="login-card" aria-labelledby="login-title">
-        <h1 id="login-title">Voice Orchestrator</h1>
-        <h2>Sign in with your subscription</h2>
+        <div className="login-brand">
+          <span className="login-mark" aria-hidden="true">
+            <WaveformIcon size={20} />
+          </span>
+          <span className="login-eyebrow">Voice Orchestrator</span>
+        </div>
+        <h1 id="login-title">Sign in with your subscription</h1>
         <p className="login-copy">
           Choose a provider to run coding agents using your own standalone
           subscription sign-in. Voice Orchestrator never uses paid API keys and
@@ -23,7 +29,11 @@ export function Login({ auth }: { auth: AuthState }) {
         </p>
 
         {auth.status === 'checking' && (
-          <p className="muted" role="status" data-testid="auth-checking">
+          <p
+            className="login-callout muted"
+            role="status"
+            data-testid="auth-checking"
+          >
             Checking your{' '}
             {auth.provider ? PROVIDER_LABEL[auth.provider] : 'saved'} sign-in…
           </p>
@@ -31,7 +41,7 @@ export function Login({ auth }: { auth: AuthState }) {
 
         {auth.status === 'signing-in' && (
           <p
-            className="login-status"
+            className="login-callout login-status"
             role="status"
             data-testid="auth-signing-in"
           >
@@ -42,7 +52,11 @@ export function Login({ auth }: { auth: AuthState }) {
         )}
 
         {auth.error && (
-          <p className="error" role="alert" data-testid="auth-error">
+          <p
+            className="login-callout error"
+            role="alert"
+            data-testid="auth-error"
+          >
             {auth.error}
           </p>
         )}
@@ -55,8 +69,13 @@ export function Login({ auth }: { auth: AuthState }) {
             onClick={() => signIn('claude')}
             data-testid="sign-in-claude"
           >
-            <strong>Sign in with Claude</strong>
-            <span>Claude Pro or Max subscription</span>
+            <span className="login-choice-icon" aria-hidden="true">
+              <SparkleIcon size={16} />
+            </span>
+            <span className="login-choice-text">
+              <strong>Sign in with Claude</strong>
+              <span>Claude Pro or Max subscription</span>
+            </span>
           </button>
           <button
             type="button"
@@ -65,8 +84,13 @@ export function Login({ auth }: { auth: AuthState }) {
             onClick={() => signIn('antigravity')}
             data-testid="sign-in-antigravity"
           >
-            <strong>Sign in with Google (Antigravity)</strong>
-            <span>Google AI subscription</span>
+            <span className="login-choice-icon" aria-hidden="true">
+              <WaveformIcon size={16} />
+            </span>
+            <span className="login-choice-text">
+              <strong>Sign in with Google (Antigravity)</strong>
+              <span>Google AI subscription</span>
+            </span>
           </button>
         </div>
       </section>

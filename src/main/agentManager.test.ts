@@ -434,9 +434,12 @@ describe('AgentManager, permission mode', () => {
 
     expect(sessions[0].options.permissionMode).toBe('default');
     expect(sessions[0].options.canUseTool).toBeTypeOf('function');
-    // Project and user allow rules must not answer for the user.
+    // Project and user allow rules must not answer for the user. And a
+    // skill's or command's inline shell ("!`cmd`"), which Claude Code runs
+    // past the folder guard and the approval cards, is never run.
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
     });
   });
 
@@ -1252,6 +1255,7 @@ describe('AgentManager, round 1 fixes', () => {
     manager.start('web', '/dev/web', 'task');
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: {
         deny: ['Read(/dev/billing/.env)'],
         ask: ['Bash(git push:*)'],
@@ -1426,6 +1430,7 @@ describe('AgentManager, round 2: what reaches the managed tier', () => {
     new AgentManager(queryFn).start('billing', cwd, 'task');
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: { deny: ['Read(~/.ssh/**)'], ask: ['Bash(git push:*)'] },
     });
     expect(sessions[0].options.permissionMode).toBe('default');
@@ -1438,6 +1443,7 @@ describe('AgentManager, round 2: what reaches the managed tier', () => {
     manager.start('billing', cwd, 'task');
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
     });
     writeFileSync(
       path.join(cwd, '.claude', 'settings.local.json'),
@@ -1448,6 +1454,7 @@ describe('AgentManager, round 2: what reaches the managed tier', () => {
     manager.start('billing', cwd, 'again');
     expect(sessions[1].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: { deny: ['Bash(rm:*)'], ask: [] },
     });
   });
@@ -1847,6 +1854,7 @@ describe('AgentManager, round 3: settings files that stop an agent', () => {
     expect(sessions).toHaveLength(1);
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: { deny: ['Bash(rm:*)'], ask: [] },
     });
   });
@@ -2625,6 +2633,7 @@ describe('AgentManager model and effort controls', () => {
     // Verify managedSettings permissions and boundary options are present at start.
     expect(base.sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: { deny: ['Bash(rm -rf *)'], ask: [] },
     });
 
@@ -3312,6 +3321,77 @@ describe('AgentManager, slash commands', () => {
     expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
       /still working/,
     );
+  });
+
+  it('checks the text after the name too: no /code-review in the cloud', async () => {
+    const { manager, session } = await idleAgent();
+    session.emit({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [
+        {
+          name: 'code-review',
+          description: 'Review',
+          argumentHint: '',
+          aliases: ['review'],
+          builtin: true,
+        },
+      ],
+    });
+    await tick();
+    const before = session.prompt.length;
+    expect(() =>
+      manager.runCommand('billing', 'review', 'ultra --post'),
+    ).toThrow(/can't take ultra/);
+    await tick();
+    expect(session.prompt).toHaveLength(before);
+    expect(manager.get('billing')!.status).toBe('idle');
+    manager.runCommand('billing', 'review', 'high');
+    await tick();
+    expect(sent(session).at(-1)!.content).toBe('/code-review high');
+  });
+
+  it('waits for a background task: when it ends, a turn of its own may come', async () => {
+    const { manager, session } = await idleAgent();
+    const tasks = (list: { task_id: string; ambient?: boolean }[]) =>
+      session.emit({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: list.map((t) => ({
+          task_type: 'local_bash',
+          description: 'npm run dev',
+          ...t,
+        })),
+      });
+    tasks([{ task_id: 'b1' }]);
+    await tick();
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(() => manager.runCommand('billing', 'context', '')).toThrow(
+      /background task running/,
+    );
+    // Housekeeping doesn't count.
+    tasks([{ task_id: 'w1', ambient: true }]);
+    await tick();
+    manager.runCommand('billing', 'context', '');
+    await tick();
+    expect(sent(session).at(-1)!.content).toBe('/context');
+  });
+
+  it('keeps working after /compact when the user wrote meanwhile, and reports that answer', async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'compact', '');
+    manager.send('billing', 'and then fix the bug', true);
+    result(session);
+    await tick();
+    // Its follow-up is still to come: no second command claims its result.
+    expect(manager.get('billing')!.status).toBe('working');
+    expect(() => manager.runCommand('billing', 'context', '')).toThrow(
+      /still working/,
+    );
+    result(session, 'Fixed it.');
+    await tick();
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(finished).toEqual([['billing', 'done', 'Fixed it.']]);
   });
 
   it("says when the list isn't there yet", async () => {

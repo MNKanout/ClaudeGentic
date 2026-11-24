@@ -1159,10 +1159,10 @@ describe('Orchestrator, slash commands at Home', () => {
 
   it('refuses the rest, and sends nothing', async () => {
     const { orchestrator, sessions } = withContext();
+    orchestrator.start();
     expect(() => orchestrator.command('compact', '')).toThrow(
       /aren't ready yet/,
     );
-    orchestrator.start();
     sessions[0].commands = LIST;
     await tick();
     for (const name of ['init', 'config', 'deep-research', 'add-dir', 'proj'])
@@ -1171,6 +1171,39 @@ describe('Orchestrator, slash commands at Home', () => {
     expect(sessions[0].prompt).toEqual([]);
     expect(orchestrator.isBusy()).toBe(false);
     orchestrator.close();
+  });
+
+  it('starts a session again for a command after the last one ended, and drops the old list', async () => {
+    const { orchestrator, sessions } = withContext();
+    let lists = 0;
+    orchestrator.on('commands', () => lists++);
+    // Before the first session, and after one ended (it failed): nothing
+    // else would start one, so the command does.
+    expect(() => orchestrator.command('compact', '')).toThrow(
+      /Starting the orchestrator/,
+    );
+    expect(sessions).toHaveLength(1);
+    sessions[0].commands = LIST;
+    await tick();
+    expect(orchestrator.commands()).toHaveLength(3);
+    sessions[0].close();
+    await tick();
+    expect(orchestrator.commands()).toBeUndefined();
+    expect(() => orchestrator.command('compact', '')).toThrow(
+      /Starting the orchestrator/,
+    );
+    expect(sessions).toHaveLength(2);
+    sessions[1].commands = LIST;
+    await tick();
+    orchestrator.command('compact', '');
+    await tick();
+    await tick();
+    expect(sessions[1].prompt.at(-1)!.message.content).toBe('/compact');
+    // Closing tells the window too.
+    lists = 0;
+    orchestrator.close();
+    expect(lists).toBe(1);
+    expect(orchestrator.commands()).toBeUndefined();
   });
 
   it('waits its turn behind a report, never sharing one', async () => {

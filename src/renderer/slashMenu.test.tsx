@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { SlashCommandView } from '../shared/types';
 import {
   SlashMenu,
+  commandToRun,
   filterCommands,
   menuHint,
   menuKey,
@@ -46,6 +47,26 @@ describe('the chat box draft as a command', () => {
       expect(parseCommand(draft)).toBeUndefined();
   });
 
+  it('runs it only when the list has that name: other text goes as text', () => {
+    expect(commandToRun('/compact keep it', COMMANDS)).toEqual({
+      name: 'compact',
+      args: 'keep it',
+    });
+    // By another name, in any case.
+    expect(commandToRun('/COST', COMMANDS)).toEqual({ name: 'COST', args: '' });
+    // Not a command here: sent as the user wrote it, not lost.
+    expect(commandToRun('/tmp is full, can you clean it?', COMMANDS)).toBe(
+      undefined,
+    );
+    expect(commandToRun('/model opus', COMMANDS)).toBeUndefined();
+    expect(commandToRun('hello', COMMANDS)).toBeUndefined();
+    // No list yet: main says why it can't run (and starts no lead with it).
+    expect(commandToRun('/compact', undefined)).toEqual({
+      name: 'compact',
+      args: '',
+    });
+  });
+
   it('opens the menu only while the name is typed', () => {
     expect(menuQuery('/')).toBe('');
     expect(menuQuery('/com')).toBe('com');
@@ -73,6 +94,24 @@ describe('filterCommands', () => {
       'fakeplug:hello',
     ]);
     expect(filterCommands(COMMANDS, 'zzz')).toEqual([]);
+  });
+
+  it('puts the name typed in full first, so Enter runs it', () => {
+    // A project's commands come before the built-ins in the session's list.
+    const list: SlashCommandView[] = [
+      { name: 'init-db', description: 'Seed the database' },
+      { name: 'review-pr', description: 'Review a PR' },
+      ...COMMANDS,
+      { name: 'init', description: 'Write CLAUDE.md' },
+    ];
+    const init = filterCommands(list, 'init');
+    expect(names(init)).toEqual(['init', 'init-db']);
+    expect(menuKey('Enter', 0, init, 'init')).toEqual({ kind: 'send' });
+    // Another name for it counts as its name.
+    expect(names(filterCommands(list, 'review'))).toEqual([
+      'code-review',
+      'review-pr',
+    ]);
   });
 });
 

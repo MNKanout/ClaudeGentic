@@ -14,7 +14,8 @@
 //   (each tool call they lead to asks as usual). Anything that could widen
 //   the folder lock, change permissions, settings, the model or tool
 //   servers, sign in or out, install things, reach outside the folder or
-//   keep running on its own is never sent.
+//   keep running on its own is never sent. Nor is a safe one with words
+//   that would do that (/code-review ultra).
 // - Commands and skills of the agent's own (its project's .claude/commands,
 //   an allowed plugin's): they are prompts, and run under the usual checks.
 //   Plugins come from the session, which only loads the ones the user
@@ -49,6 +50,17 @@ const AGENT_BUILTINS = new Map<string, Rule>([
   ['code-review', { local: false }],
   ['security-review', { local: false }],
   ['simplify', { local: false }],
+]);
+
+// Words a built-in may not be given here, as Claude Code reads its text.
+// /code-review (and /review): "ultra" starts a review in the cloud, which
+// Claude Code runs itself (it calls git and gh on the folder and uploads
+// the repo), past the app's checks; --post and --comment post to the PR
+// from the user's GitHub account; --fix goes with them. A level ("high")
+// or a target stays: the agent reviews in its folder, under the usual
+// checks.
+const REFUSED_WORDS = new Map<string, ReadonlySet<string>>([
+  ['code-review', new Set(['ultra', '--post', '--comment', '--fix'])],
 ]);
 
 // At Home: conversation commands that touch no files and no plugins.
@@ -118,6 +130,9 @@ const BLOCKED = new Set([
   'team-onboarding',
   'teleport',
   'terminal-setup',
+  // /code-review ultra's own command: a project's ultrareview.md must not
+  // make it look allowed.
+  'ultrareview',
   'update-config',
   'upgrade',
 ]);
@@ -194,17 +209,28 @@ function verdict(
 const homeOnly = (typed: string) =>
   `/${typed} isn't available at Home. Here you can use /compact, /clear, /context and /usage; pick a project or chat for its own commands.`;
 
-// The command the user typed, checked against the session's own list (as
-// it is now) and what the app allows here: its exact name, and whether
-// Claude Code answers it itself. Or why it can't run.
+// The command the user typed, and the text after it, checked against the
+// session's own list (as it is now) and what the app allows here: its
+// exact name, and whether Claude Code answers it itself. Or why it can't
+// run.
 export function resolveCommand(
   list: readonly SlashCommand[],
   scope: CommandScope,
   typed: string,
+  args: string,
 ): { name: string; local: boolean } | { error: string } {
   const row = rowFor(list, typed);
   if (!row) return { error: `There's no /${typed} here.` };
-  return verdict(row, typed, scope);
+  const found = verdict(row, typed, scope);
+  if ('error' in found) return found;
+  // In any place and any case: Claude Code matches them loosely.
+  const refused = REFUSED_WORDS.get(row.name);
+  const word = args.split(/\s+/).find((w) => refused?.has(w.toLowerCase()));
+  if (word)
+    return {
+      error: `/${typed} can't take ${word} in this app: it would reach outside the agent's folder.`,
+    };
+  return found;
 }
 
 // The commands the chat box offers here: each one the user may run, as the
@@ -227,7 +253,11 @@ export function usableCommands(
         !BLOCKED.has(a.toLowerCase()) &&
         rowFor(list, a) === row,
     );
-    const hint = clean(row.argumentHint ?? '', MAX_HINT);
+    // Not for a command that takes only some of what its hint offers
+    // (/code-review's offers "ultra").
+    const hint = REFUSED_WORDS.has(row.name)
+      ? ''
+      : clean(row.argumentHint ?? '', MAX_HINT);
     out.push({
       name: row.name,
       description: clean(row.description ?? '', MAX_DESCRIPTION),

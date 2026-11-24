@@ -1093,7 +1093,18 @@ ipcMain.on('send', async (event, text: unknown) => {
 ipcMain.on('run-command', async (event, name: unknown, args: unknown) => {
   if (!fromApp(event)) return;
   const request = commandRequest(name, args);
-  if (!request) return;
+  if (!request) {
+    // The chat box has already cleared it: say why it went nowhere, where
+    // the user is looking.
+    const text =
+      "That command can't be sent: it's too long, or has a tab or line break in it.";
+    const shown = targetName();
+    if (shown) {
+      targetNotice = { name: shown, text };
+      broadcast();
+    } else addTranscript('system', text, undefined, 'error');
+    return;
+  }
   await coreReady;
   try {
     if (!conversation) throw new Error('The orchestrator is not available.');

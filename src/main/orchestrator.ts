@@ -214,11 +214,22 @@ export class Orchestrator extends EventEmitter {
   // the session's own list and the few Home allows; it waits its turn like
   // any message, so it never shares one with a report. Throws why not.
   command(name: string, args: string): void {
-    if (!this.commandList)
+    if (!this.commandList) {
+      if (this.refused) throw new Error(REFUSED);
+      // No session (none yet, or it ended: it failed, or its login check
+      // did): only a message would start one, so start it here, for its
+      // list to come.
+      if (!this.queue) {
+        this.start();
+        throw new Error(
+          'Starting the orchestrator. Try the command again in a moment.',
+        );
+      }
       throw new Error(
         "The orchestrator's commands aren't ready yet. Try again in a moment.",
       );
-    const found = resolveCommand(this.commandList, 'home', name);
+    }
+    const found = resolveCommand(this.commandList, 'home', name, args);
     if ('error' in found) throw new Error(found.error);
     this.enqueue(commandLine(found.name, args), 'command');
   }
@@ -310,6 +321,8 @@ export class Orchestrator extends EventEmitter {
     this.session?.close();
     this.queue = undefined;
     this.session = undefined;
+    // The window drops the old list too.
+    this.emit('commands');
   }
 
   private startSession(): void {

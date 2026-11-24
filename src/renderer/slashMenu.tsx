@@ -15,6 +15,21 @@ export function parseCommand(
   return match ? { name: match[1], args: match[2] ?? '' } : undefined;
 }
 
+// The command sending the draft runs, if any. Only one the list has (by
+// name or another name for it): "/tmp is full, clean it" goes as text
+// instead of being refused and lost. With no list yet (it is loading, or
+// no agent runs), a command still goes, so main says why it can't run,
+// and no lead is started with "/compact" as its task.
+export function commandToRun(
+  draft: string,
+  commands: readonly SlashCommandView[] | undefined,
+): { name: string; args: string } | undefined {
+  const command = parseCommand(draft);
+  if (!command || !commands) return command;
+  const typed = command.name.toLowerCase();
+  return commands.some((c) => names(c).includes(typed)) ? command : undefined;
+}
+
 // What the user typed after "/" while still typing a command's name
 // (maybe nothing yet). undefined: the menu isn't for this draft.
 export function menuQuery(draft: string): string | undefined {
@@ -24,8 +39,10 @@ export function menuQuery(draft: string): string | undefined {
 const names = (command: SlashCommandView) =>
   [command.name, ...(command.aliases ?? [])].map((n) => n.toLowerCase());
 
-// The commands that match what was typed: those whose name (or another
-// name for it) starts with it first, then those that have it anywhere
+// The commands that match what was typed: the one named exactly that (or
+// with it as another name) first, so Enter runs a name typed in full even
+// when a longer one comes first in the list ("/init" before "/init-db");
+// then those whose name starts with it, then those that have it anywhere
 // ("hello" finds "myplugin:hello").
 export function filterCommands(
   commands: readonly SlashCommandView[],
@@ -33,11 +50,17 @@ export function filterCommands(
 ): SlashCommandView[] {
   const q = query.toLowerCase();
   if (!q) return [...commands];
-  const starts = commands.filter((c) => names(c).some((n) => n.startsWith(q)));
-  const has = commands.filter(
-    (c) => !starts.includes(c) && names(c).some((n) => n.includes(q)),
+  const exact = commands.filter((c) => names(c).includes(q));
+  const starts = commands.filter(
+    (c) => !exact.includes(c) && names(c).some((n) => n.startsWith(q)),
   );
-  return [...starts, ...has];
+  const has = commands.filter(
+    (c) =>
+      !exact.includes(c) &&
+      !starts.includes(c) &&
+      names(c).some((n) => n.includes(q)),
+  );
+  return [...exact, ...starts, ...has];
 }
 
 export type MenuAction =

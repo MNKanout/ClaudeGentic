@@ -20,11 +20,11 @@ import { Dropdown } from './Dropdown';
 import { RecordingWave } from './RecordingWave';
 import {
   SlashMenu,
+  commandToRun,
   filterCommands,
   menuHint,
   menuKey,
   menuQuery,
-  parseCommand,
 } from './slashMenu';
 
 const INHERIT = '';
@@ -155,7 +155,7 @@ export function Transcript(props: {
     event.preventDefault();
     if (!draft.trim() || targetStopped) return;
     following.current = true;
-    const command = props.onCommand && parseCommand(draft);
+    const command = props.onCommand && commandToRun(draft, props.commands);
     if (command) props.onCommand!(command.name, command.args);
     else props.onSend(draft);
     setDraft('');
@@ -207,7 +207,8 @@ export function Transcript(props: {
     input.current?.focus();
   };
   const onComposerKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!menuOpen) return;
+    // An input method's keys (Enter commits what it composed) are its own.
+    if (!menuOpen || event.nativeEvent.isComposing) return;
     const action = menuKey(event.key, active, menuItems, query);
     if (action.kind === 'none' || action.kind === 'send') return;
     event.preventDefault();

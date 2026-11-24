@@ -134,7 +134,11 @@ type Agent = {
   // from the whole list (slashCommands.ts).
   commands?: SlashCommand[];
   // The turn that runs a slash command the user typed, until its result.
-  commandTurn?: { local: boolean };
+  // followed: a message went after it, so its result isn't the last.
+  commandTurn?: { local: boolean; followed?: boolean };
+  // Its background tasks still running (shell commands, helpers), as the
+  // session last listed them: one may start a turn of its own when it ends.
+  backgroundTasks: number;
 };
 
 export type ModeSettings = {
@@ -580,6 +584,7 @@ export class AgentManager extends EventEmitter {
       retired: false,
       modelSwitchSeq: 0,
       readDirs: [],
+      backgroundTasks: 0,
     };
     this.agents.set(id, agent);
     this.log(agent, `Task: ${task}`, options?.fromHuman ? 'you' : 'task');
@@ -634,8 +639,14 @@ export class AgentManager extends EventEmitter {
           // not answer for the user: in Manual every risky call comes here.
           // That also drops those files' deny and ask rules, so they are
           // handed back here (this tier keeps deny and ask rules).
+          //
+          // No inline shell ("!`cmd`") in a skill or custom command: Claude
+          // Code runs it before the model sees the prompt, so neither the
+          // folder guard nor an approval card sees it, and a project's
+          // commands are files an agent can write.
           managedSettings: {
             allowManagedPermissionRulesOnly: true,
+            disableSkillShellExecution: true,
             ...(deny.length || ask.length
               ? { permissions: { deny, ask } }
               : {}),
@@ -778,6 +789,8 @@ export class AgentManager extends EventEmitter {
       throw new Error(`No agent is running for ${id}.`);
     }
     this.push(agent, userMessage(text, fromHuman));
+    // Sent while a command runs: still working once the command is done.
+    if (agent.commandTurn) agent.commandTurn.followed = true;
     agent.view.status = 'working';
     if (!fromHuman) agent.view.lastOrder = Date.now();
     this.log(agent, `Follow-up: ${text}`, fromHuman ? 'you' : 'orchestrator');
@@ -786,8 +799,9 @@ export class AgentManager extends EventEmitter {
   // A slash command the user typed in the chat box for this agent: the only
   // way one reaches an agent (everything else goes as plain text, see
   // userMessage). Checked again here against the agent's own list as it is
-  // now and what the app allows (slashCommands.ts). Only while it's idle, so
-  // the result that comes next is the command's. Throws why not.
+  // now and what the app allows (slashCommands.ts). Only while it's idle,
+  // with no background task that could start a turn of its own, so the
+  // result that comes next is the command's. Throws why not.
   runCommand(id: string, name: string, args: string): void {
     const agent = this.live(id);
     const who = agent.view.name;
@@ -800,7 +814,11 @@ export class AgentManager extends EventEmitter {
       agent.view.helpers?.some((h) => h.status === 'working')
     )
       throw new Error(`${who} is still working. Run /${name} when it's done.`);
-    const found = resolveCommand(agent.commands, 'agent', name);
+    if (agent.backgroundTasks > 0)
+      throw new Error(
+        `${who} still has a background task running. Run /${name} when it's done.`,
+      );
+    const found = resolveCommand(agent.commands, 'agent', name, args);
     if ('error' in found) throw new Error(found.error);
     const line = commandLine(found.name, args);
     agent.commandTurn = { local: found.local };
@@ -1236,6 +1254,13 @@ export class AgentManager extends EventEmitter {
       this.changed();
     } else if (
       message.type === 'system' &&
+      message.subtype === 'background_tasks_changed'
+    ) {
+      // The whole set of live background tasks: it replaces ours. Ambient
+      // ones are housekeeping, not the agent's work.
+      agent.backgroundTasks = message.tasks.filter((t) => !t.ambient).length;
+    } else if (
+      message.type === 'system' &&
       message.subtype === 'compact_boundary'
     ) {
       // /compact, or Claude Code's own when the conversation got long.
@@ -1252,7 +1277,7 @@ export class AgentManager extends EventEmitter {
       agent.deniedTools.clear();
       const command = agent.commandTurn;
       agent.commandTurn = undefined;
-      if (command?.local) return this.commandDone(agent, message);
+      if (command?.local) return this.commandDone(agent, message, command);
       if (message.subtype === 'success' && !message.is_error) {
         view.status = 'idle';
         agent.idleSince = Date.now();
@@ -1280,9 +1305,17 @@ export class AgentManager extends EventEmitter {
   // isn't the agent's work: its output already shows as the agent's line
   // (or a note), the card keeps its last result, and nothing is reported up
   // or read out. The session goes on, even after a failed one.
-  private commandDone(agent: Agent, message: SDKResultMessage): void {
-    agent.view.status = 'idle';
-    agent.idleSince = Date.now();
+  private commandDone(
+    agent: Agent,
+    message: SDKResultMessage,
+    command: { followed?: boolean },
+  ): void {
+    // A message sent after the command keeps it working, until that
+    // message's own result.
+    if (!command.followed) {
+      agent.view.status = 'idle';
+      agent.idleSince = Date.now();
+    }
     if (message.subtype === 'success' && !message.is_error) this.changed();
     else
       this.log(

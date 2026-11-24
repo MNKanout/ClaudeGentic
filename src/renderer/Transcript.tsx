@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   EFFORT_LABEL,
   findModelOption,
@@ -11,12 +11,21 @@ import type {
   AgentView,
   EffortLevel,
   ModelOption,
+  SlashCommandView,
   TranscriptEntry,
 } from '../shared/types';
 import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, MicOffIcon, WaveformIcon, XIcon } from './icons';
 import { Dropdown } from './Dropdown';
 import { RecordingWave } from './RecordingWave';
+import {
+  SlashMenu,
+  filterCommands,
+  menuHint,
+  menuKey,
+  menuQuery,
+  parseCommand,
+} from './slashMenu';
 
 const INHERIT = '';
 
@@ -93,10 +102,21 @@ export function Transcript(props: {
   orchestratorEffort?: EffortLevel;
   defaultAgentModel?: string;
   defaultAgentEffort?: EffortLevel;
+  // The slash commands main lets the chat box run here (none: no agent
+  // runs for the target, or they aren't listed yet).
+  commands?: SlashCommandView[];
   onSend: (text: string) => void;
+  // "/name args" typed in the box; without it, it's sent as text.
+  onCommand?: (name: string, args: string) => void;
   onClearTarget?: () => void;
 }) {
   const [draft, setDraft] = useState('');
+  // The slash menu: the highlighted command, and the draft Escape closed
+  // it for (it opens again once the draft changes).
+  const [menuActive, setMenuActive] = useState(0);
+  const [menuClosedFor, setMenuClosedFor] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+  const menuId = useId();
   const list = useRef<HTMLDivElement>(null);
   // Follow new lines only while the user is at the bottom: scrolling up to
   // read stays put.
@@ -135,7 +155,9 @@ export function Transcript(props: {
     event.preventDefault();
     if (!draft.trim() || targetStopped) return;
     following.current = true;
-    props.onSend(draft);
+    const command = props.onCommand && parseCommand(draft);
+    if (command) props.onCommand!(command.name, command.args);
+    else props.onSend(draft);
     setDraft('');
   };
 
@@ -151,6 +173,54 @@ export function Transcript(props: {
   // Talking to an agent that has stopped: read-only, like an archived
   // session. Clear the target to talk to the orchestrator again.
   const targetStopped = props.readOnly === true;
+
+  // The slash menu, while a command's name is being typed.
+  const query =
+    props.onCommand && !targetStopped ? menuQuery(draft) : undefined;
+  const menuOpen = query !== undefined && menuClosedFor !== draft;
+  const menuItems = menuOpen ? filterCommands(props.commands ?? [], query) : [];
+  const active = Math.min(menuActive, Math.max(0, menuItems.length - 1));
+  const runningAgent =
+    agent && agent.status !== 'stopped' && agent.status !== 'error'
+      ? agent
+      : undefined;
+  const hint = menuOpen
+    ? menuHint({
+        commands: props.commands,
+        matches: menuItems.length,
+        query,
+        target: props.target,
+        agent: runningAgent && {
+          name: runningAgent.name,
+          status: runningAgent.status,
+          helpersWorking: runningAgent.helpers?.some(
+            (h) => h.status === 'working',
+          ),
+        },
+      })
+    : undefined;
+  const pickCommand = (index: number) => {
+    const command = menuItems[index];
+    if (!command) return;
+    setDraft(`/${command.name} `);
+    setMenuActive(0);
+    input.current?.focus();
+  };
+  const onComposerKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!menuOpen) return;
+    const action = menuKey(event.key, active, menuItems, query);
+    if (action.kind === 'none' || action.kind === 'send') return;
+    event.preventDefault();
+    if (action.kind === 'move') setMenuActive(action.index);
+    else if (action.kind === 'pick') pickCommand(action.index);
+    else setMenuClosedFor(draft);
+  };
+  useEffect(() => {
+    if (menuOpen)
+      document
+        .getElementById(`${menuId}-${active}`)
+        ?.scrollIntoView?.({ block: 'nearest' });
+  }, [menuOpen, active, menuId]);
   const activeModels = withCurrentModel(
     props.availableModels,
     agent ? agent.model : props.orchestratorModel,
@@ -496,9 +566,31 @@ export function Transcript(props: {
           </div>
         </div>
         <form className="composer-form" onSubmit={submit}>
+          {menuOpen && (
+            <SlashMenu
+              id={menuId}
+              items={menuItems}
+              active={active}
+              hint={hint}
+              onPick={pickCommand}
+              onHover={setMenuActive}
+            />
+          )}
           <input
+            ref={input}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setMenuActive(0);
+            }}
+            onKeyDown={onComposerKey}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={menuOpen && menuItems.length > 0}
+            aria-controls={menuOpen && menuItems.length ? menuId : undefined}
+            aria-activedescendant={
+              menuOpen && menuItems.length ? `${menuId}-${active}` : undefined
+            }
             placeholder={
               targetStopped
                 ? `${props.target} has stopped. Clear the target to talk to the orchestrator.`

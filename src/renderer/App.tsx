@@ -446,7 +446,9 @@ export function App() {
         orchestratorEffort={state.orchestratorEffort}
         defaultAgentModel={state.settings.agentModel}
         defaultAgentEffort={state.settings.agentEffort}
+        commands={state.commands}
         onSend={(text) => window.api.send(text)}
+        onCommand={(name, args) => window.api.runCommand(name, args)}
         onClearTarget={() => window.api.setTarget(undefined)}
       />
     </div>

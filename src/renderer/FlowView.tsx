@@ -14,9 +14,10 @@ import { Avatar, avatarState } from './Avatar';
 // one lead (mini boss) per project or chat, and each lead's helpers. A link
 // lights up with dots moving down when work is handed down, and up when a
 // result comes back; an agent at work glows. A click on a lead (or one of
-// its helpers) talks to it and shows its card (mode, model, approvals, stop)
-// beside the Flow; a stopped lead can't be talked to, but its card still
-// shows, with Start again. A click on the main boss goes Home.
+// its helpers) only shows its card (mode, model, approvals, stop) beside the
+// Flow: the chat moves to it only with the card's Talk to it, so a click to
+// answer an approval or look at its settings never starts a conversation. A
+// click on the main boss offers to talk to it the same way.
 
 // How long a hand-off or a report keeps its link moving.
 const PULSE_MS = 6000;
@@ -228,11 +229,13 @@ export function FlowView({
     if (picks > 0) panelRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [picks]);
 
-  // A click on a node: a lead (a helper picks its lead), or Home.
+  // A click on a node shows a lead's card (a helper picks its lead), or
+  // the main boss's; it never changes whom the chat talks to.
+  const [bossPicked, setBossPicked] = useState(false);
   const pick = (agentId: string | undefined) => {
     setViewedId(agentId);
-    if (agentId) setPicks((n) => n + 1);
-    onTarget(agentId ? { agent: agentId } : undefined);
+    setBossPicked(!agentId);
+    setPicks((n) => n + 1);
   };
 
   return (
@@ -302,7 +305,7 @@ export function FlowView({
             picks={null}
             onPick={pick}
             testId="flow-node-boss"
-            label="Main boss: go Home"
+            label="Main boss: show how to talk to it"
           >
             <Avatar
               id="orchestrator"
@@ -337,7 +340,7 @@ export function FlowView({
               picks={lead.id}
               onPick={pick}
               testId={`flow-node-${lead.id}`}
-              label={`Talk to ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}`}
+              label={`Show ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}`}
             >
               <Avatar
                 id={lead.id}
@@ -428,14 +431,32 @@ export function FlowView({
         </svg>
       </div>
 
-      {leads.length > 0 && (
+      {(leads.length > 0 || bossPicked) && (
         <section
           ref={panelRef}
           className="flow-panel"
           aria-label="The picked lead"
           data-testid="flow-panel"
         >
-          {picked ? (
+          {bossPicked && !picked ? (
+            <div className="flow-boss-panel" data-testid="flow-boss-panel">
+              <p className="flow-note">
+                The main boss (the orchestrator) hands work to the leads.
+              </p>
+              {atHome ? (
+                <p className="flow-note">You're talking to it.</p>
+              ) : (
+                <button
+                  type="button"
+                  className="target-toggle"
+                  onClick={() => onTarget(undefined)}
+                  data-testid="talk-to-boss"
+                >
+                  Talk to the main boss
+                </button>
+              )}
+            </div>
+          ) : picked ? (
             <>
               {(picked.helpers?.length ?? 0) > 0 && (
                 <p className="flow-note">

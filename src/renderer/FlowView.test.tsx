@@ -201,7 +201,7 @@ describe('the Flow view', () => {
       /<span class="flow-mode flow-mode--bypass" data-testid="flow-mode-jobs">Bypass<\/span>/,
     );
     expect(html).toMatch(
-      /aria-label="Talk to Billingy, the lead of billing. Mode: Auto"[^>]*data-testid="flow-node-billing"/,
+      /aria-label="Show Billingy, the lead of billing. Mode: Auto"[^>]*data-testid="flow-node-billing"/,
     );
     // The buttons are reachable: the tree is a group, not a picture.
     expect(html).toMatch(/<svg class="flow-svg"[^>]*role="group"/);
@@ -269,12 +269,14 @@ describe('the picked lead’s card in the Flow', () => {
     expect(panel(html)).not.toContain('data-testid="target"');
     expect(panel(html)).not.toContain('title="Talking to this agent');
     expect(panel(html)).not.toContain('title="Click to talk');
-    // On the cards grid, the same card still toggles.
+    // On the cards grid only its button toggles: a click on the card
+    // itself no longer talks to it, so it has no hint saying so.
     const grid = renderToStaticMarkup(
       <AgentCard agent={agent('jobs')} targeted availableModels={[]} />,
     );
     expect(grid).toContain('data-testid="target"');
-    expect(grid).toContain('Click to go back to the orchestrator.');
+    expect(grid).not.toContain('Click to go back to the orchestrator.');
+    expect(grid).not.toContain('title="Click to talk');
   });
 
   it('lets the card start talking to its lead, when the chat talks to it only through its project', () => {

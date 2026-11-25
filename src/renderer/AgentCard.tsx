@@ -37,11 +37,6 @@ const INHERIT = 'inherit';
 const time = (t: number) =>
   new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-// Clicks on the card's own controls, near Allow and Deny, and text
-// selections don't target it.
-const CONTROLS =
-  'button, select, option, label, input, textarea, a, pre, .approval, .confirm, .card-drawer';
-
 function statusLabel(status: AgentStatus, hasResult: boolean): string {
   switch (status) {
     case 'starting':
@@ -75,9 +70,8 @@ export function AgentCard({
   defaultEffort?: EffortLevel;
   defaultShowControls?: boolean;
   defaultShowLogs?: boolean;
-  // The card sits beside the Flow, whose nodes pick who you talk to. There a
-  // stray click on the card (its mode chip, its task) must never send the
-  // chat back Home, so the card itself can only start talking to its agent.
+  // The card sits beside the Flow. There its Talk to it button only starts
+  // talking to its agent, never stops (that would send the chat Home).
   inFlow?: boolean;
 }) {
   // Bypass waiting for the confirm step: chosen, or as the default the card
@@ -100,15 +94,11 @@ export function AgentCard({
         : agent.id
       : undefined;
 
-  // A click on the card talks to this agent; another click stops.
+  // Only its Talk to it button talks to this agent (another press stops):
+  // a click anywhere else on the card, to answer an approval or look at its
+  // settings, must never move the chat.
   const toggleTarget = () =>
     window.api.setTarget(targeted ? undefined : { agent: agent.id });
-  const onCardClick = (event: React.MouseEvent) => {
-    if (stopped || inFlow) return;
-    if ((event.target as Element).closest(CONTROLS)) return;
-    if (window.getSelection()?.toString()) return;
-    toggleTarget();
-  };
 
   const choose = (value: string) => {
     if (value === 'bypass') return setConfirmBypass('bypass');
@@ -185,17 +175,12 @@ export function AgentCard({
         hasApproval ? ' needs-approval' : ''
       }${stopped ? ' stopped' : ''}`}
       data-testid={`card-${agent.id}`}
-      onClick={onCardClick}
       title={
         stopped && agent.restored
           ? 'Kept from before the app restarted. Write to its chat to go on.'
           : stopped
             ? 'This agent has stopped. Start it again to give it more work.'
-            : inFlow
-              ? undefined
-              : targeted
-                ? 'Talking to this agent. Click to go back to the orchestrator.'
-                : 'Click to talk to this agent directly.'
+            : undefined
       }
     >
       <header className="card-header">

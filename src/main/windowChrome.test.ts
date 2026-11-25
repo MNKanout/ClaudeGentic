@@ -71,8 +71,11 @@ describe('the page side of the top bar', () => {
     for (const what of [
       'button',
       'input',
-      ', a,',
+      'a,',
+      'label',
       "[role='tab']",
+      "[role='radio']",
+      '.segmented',
       "[role='menu']",
       "[role='listbox']",
       '.dropdown',

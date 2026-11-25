@@ -287,8 +287,24 @@ code {
 /* What's clickable in the bar stays clickable. Menus and lists that open
    over the bar too: the system decides where a drag starts before the page
    sees the click, so anything over a drag area must say it isn't one. */
-.blended-bar .top-bar :is(button, input, select, textarea, a, [role='tab']),
-.blended-bar :is([role='menu'], [role='listbox'], .dropdown, .slash-menu) {
+.blended-bar
+  .top-bar
+  :is(
+    button,
+    input,
+    select,
+    textarea,
+    a,
+    label,
+    summary,
+    [role='button'],
+    [role='tab'],
+    [role='radio'],
+    [role='switch'],
+    [role='checkbox']
+  ),
+.blended-bar
+  :is([role='menu'], [role='listbox'], .dropdown, .segmented, .slash-menu) {
   -webkit-app-region: no-drag;
 }
 

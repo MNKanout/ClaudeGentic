@@ -576,7 +576,8 @@ describe('AgentManager, modes', () => {
     });
     sessions[0].fail(new Error('gone'));
     await tick();
-    manager.start('billing', '/dev/billing', 'again');
+    // Start again on its card.
+    manager.restart('billing', '/dev/billing');
     expect(sessions[1].options.permissionMode).toBe('acceptEdits');
     // Clearing the override goes back to the default.
     manager.setAgentMode('billing', undefined, 'click');
@@ -1342,11 +1343,11 @@ describe('AgentManager, QA round 1', () => {
     await tick();
     manager.start('vo-sandbox', '/dev/vo-sandbox', 'again');
     expect(sessions[1].options.permissionMode).toBe('default');
-    // Other overrides stay.
+    // Other overrides stay for Start again on its card.
     manager.setAgentMode('vo-sandbox', 'acceptEdits', 'click');
     sessions[1].close();
     await tick();
-    manager.start('vo-sandbox', '/dev/vo-sandbox', 'third');
+    manager.restart('vo-sandbox', '/dev/vo-sandbox');
     expect(sessions[2].options.permissionMode).toBe('acceptEdits');
   });
 
@@ -3402,6 +3403,131 @@ describe('AgentManager: the default mode for new agents', () => {
     expect(manager.get('billing')).toMatchObject({
       mode: 'auto',
       modeSource: 'global',
+    });
+  });
+});
+
+// A mode set for one lead (on its card, by voice, or by "everything to
+// Manual") was for that lead: the next lead of the project starts in the
+// default mode. Start again on a stopped card keeps it.
+describe('AgentManager: a new lead does not inherit an old mode', () => {
+  it('a mode the global switch wrote does not outlive a looser Settings choice', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+    });
+    manager.start('jobagento', '/dev/jobagento', 'task');
+    manager.setAgentMode('jobagento', 'auto', 'click');
+    manager.setGlobalMode('manual');
+    manager.setGlobalMode('auto');
+    // The running lead keeps what it was brought down to.
+    expect(manager.modeOf('jobagento')).toEqual({
+      mode: 'manual',
+      source: 'agent',
+    });
+    manager.stopAgent('jobagento');
+    manager.start('jobagento', '/dev/jobagento', 'next task');
+    expect(sessions[1].options.permissionMode).toBe('auto');
+    expect(manager.get('jobagento')).toMatchObject({
+      mode: 'auto',
+      modeSource: 'global',
+    });
+  });
+
+  it("an old lead's own mode does not carry into the next lead", () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: { web: 'acceptEdits' },
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    manager.setAgentMode('billing', 'manual', 'voice');
+    manager.setAgentMode('web', 'auto', 'click');
+    manager.stopAgent('billing');
+    manager.stopAgent('web');
+    manager.start('billing', '/dev/billing', 'again');
+    manager.start('web', '/dev/web', 'again');
+    expect(sessions[2].options.permissionMode).toBe('auto');
+    expect(manager.get('billing')!.modeSource).toBe('global');
+    // The project's own mode, not the old click.
+    expect(sessions[3].options.permissionMode).toBe('acceptEdits');
+    expect(manager.get('web')!.modeSource).toBe('project');
+  });
+
+  it('Start again on a stopped card keeps its own mode', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'manual', 'voice');
+    manager.stopAgent('billing');
+    manager.restart('billing', '/dev/billing');
+    expect(sessions[1].options.permissionMode).toBe('default');
+    expect(manager.get('billing')).toMatchObject({
+      mode: 'manual',
+      modeSource: 'agent',
+    });
+  });
+});
+
+// The lead's Accept edits decides a looser helper's edits only once the
+// session has reached it: while the switch is in flight (it may fail), the
+// user decides.
+describe('AgentManager: a helper during a switch to Accept edits', () => {
+  function started() {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const session = sessions[0];
+    const ask = (input: Record<string, unknown>) =>
+      session.options.canUseTool!('Write', input, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        agentID: 'h1',
+        decisionReason: LEAD_DECIDES,
+      } as never);
+    return { manager, session, ask };
+  }
+
+  it('asks while the switch is in flight, and keeps asking when it fails', async () => {
+    const { manager, session, ask } = started();
+    let release = () => {};
+    session.modeGate = new Promise((resolve) => (release = resolve));
+    session.modeFailure = new Error('refused');
+    manager.setAgentMode('billing', 'acceptEdits', 'click');
+    void ask({ file_path: '/dev/billing/src/a.ts' });
+    await tick();
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    release();
+    await tick();
+    expect(manager.modeOf('billing')).toEqual({
+      mode: 'manual',
+      source: 'agent',
+    });
+    void ask({ file_path: '/dev/billing/src/b.ts' });
+    await tick();
+    expect(manager.get('billing')!.approvals).toHaveLength(2);
+    expect(
+      texts(manager, 'billing').some((t) => t.startsWith('Allowed under')),
+    ).toBe(false);
+  });
+
+  it('decides under Accept edits once the switch is done', async () => {
+    const { manager, ask } = started();
+    manager.setAgentMode('billing', 'acceptEdits', 'click');
+    await tick();
+    const input = { file_path: '/dev/billing/src/a.ts' };
+    expect(await ask(input)).toEqual({
+      behavior: 'allow',
+      updatedInput: input,
     });
   });
 });

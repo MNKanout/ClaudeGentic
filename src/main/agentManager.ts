@@ -118,6 +118,9 @@ type Agent = {
   // replaced. The session may report any mode up to this one (a mode change
   // can still be in flight); anything looser was not the app's doing.
   allowedRank: number;
+  // The mode the session last reached: its start mode, then each switch
+  // once it is done. The card's mode changes at the click, before that.
+  confirmedMode: Mode;
   // Resolves true once the session's login is confirmed as the Max plan:
   // nothing is sent to it before.
   ready: Promise<boolean>;
@@ -557,9 +560,25 @@ export class AgentManager extends EventEmitter {
     // A click on Bypass was for that agent: a new one in the project starts
     // without it (the config file can still give the project Bypass).
     if (this.overrides.get(id) === 'bypass') this.overrides.delete(id);
+    const defaultMode = this.defaultModeOf(project);
+    // A new lead (not Start again on a stopped card) starts in the default
+    // mode, the one chosen in Settings unless its project has one: a mode
+    // set for the lead before it, on its card, by voice or by "everything
+    // to Manual", was for that lead. One exception keeps "everything to
+    // Manual" true: a project the config file makes looser than the global
+    // mode keeps the stricter mode it was brought down to.
+    const left = this.overrides.get(id);
+    if (
+      left &&
+      options?.reuseId === undefined &&
+      !(
+        isLooser(defaultMode.mode, left) &&
+        isLooser(defaultMode.mode, this.globalMode)
+      )
+    )
+      this.overrides.delete(id);
 
     const ownMode = this.overrides.get(id);
-    const defaultMode = this.defaultModeOf(project);
     const { mode, source } = ownMode
       ? { mode: ownMode, source: 'agent' as const }
       : defaultMode;
@@ -597,6 +616,7 @@ export class AgentManager extends EventEmitter {
       deniedTools: new Set(),
       pending: new Map(),
       allowedRank: sdkRank(SDK_MODE[mode]),
+      confirmedMode: mode,
       ready: Promise.resolve(false),
       idleSince: 0,
       retired: false,
@@ -765,8 +785,8 @@ export class AgentManager extends EventEmitter {
 
   // Start a stopped agent again under the same id, with its first task, in
   // `cwd` (the caller resolves its folder in the current workspace, which may
-  // have changed). Its own model and effort carry over; a Bypass click does
-  // not. Goes through the agent limit like any start.
+  // have changed). Its own mode, model and effort carry over; a Bypass click
+  // does not. Goes through the agent limit like any start.
   restart(id: string, cwd: string): void {
     const agent = this.byId(id);
     if (!agent) throw new Error(`No agent for ${id}.`);
@@ -996,7 +1016,8 @@ export class AgentManager extends EventEmitter {
   // Under Accept edits a file edit inside the agent's folder goes ahead (not
   // in a hidden file or folder, see editsInside); everything else is the
   // user's to answer, as under Manual. So is a call one of the user's own
-  // ask rules matched. Returns undefined when the user decides.
+  // ask rules matched, and one made while a switch to Accept edits is still
+  // in flight (it may yet fail). Returns undefined when the user decides.
   private underLeadMode(
     agent: Agent,
     toolName: string,
@@ -1008,6 +1029,7 @@ export class AgentManager extends EventEmitter {
       request.decisionReason !== LEAD_DECIDES ||
       request.matchedAskRule ||
       agent.view.mode !== 'acceptEdits' ||
+      agent.confirmedMode !== 'acceptEdits' ||
       !EDIT_TOOLS.has(toolName) ||
       !editsInside(input, agent.cwd)
     )
@@ -1124,6 +1146,7 @@ export class AgentManager extends EventEmitter {
     this.log(agent, `Mode: ${MODE_LABEL[mode]}`);
     agent.session.setPermissionMode(target).then(
       () => {
+        agent.confirmedMode = mode;
         if (agent.view.mode === mode) agent.allowedRank = sdkRank(target);
       },
       (err: unknown) => {

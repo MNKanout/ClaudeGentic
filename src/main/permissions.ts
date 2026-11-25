@@ -696,8 +696,12 @@ const MODE_WORDS: [RegExp, Mode][] = [
   [/^(by|bye|bi) ?pass$/, 'bypass'],
 ];
 
-function modeWord(said: string): Mode | undefined {
-  const words = said.replace(/^the /, '').replace(/ mode$/, '');
+// everyday: a looser form, where "automatic" alone is an ordinary word
+// ("make billing automatic"): there it counts only as "automatic mode".
+function modeWord(said: string, everyday = false): Mode | undefined {
+  const bare = said.replace(/^the /, '');
+  if (everyday && bare === 'automatic') return undefined;
+  const words = bare.replace(/ mode$/, '');
   return MODE_WORDS.find(([pattern]) => pattern.test(words))?.[1];
 }
 
@@ -718,11 +722,14 @@ function withoutPoliteWords(words: string): string {
 }
 
 // The agent whose made-up name the user said ("Atlas"), if exactly one has
-// it. `names`: each agent's name, to its id.
+// it. `names`: each agent's name, to its id. A name never takes "the" on
+// its own: "the banner" is a thing, "the Banner agent" is the agent.
 function matchName(
   spoken: string,
   names: Record<string, string>,
 ): string | undefined {
+  if (spoken.startsWith('the ') && !/ agents?( back)?$/.test(spoken))
+    return undefined;
   const entries = Object.entries(names);
   const found = new Set(
     nameForms(spoken).flatMap((form) => {
@@ -765,14 +772,14 @@ const VERBS = new Set(['switch', 'set', 'put', 'change', 'turn', 'move']);
 const TO = new Set(['to', 'into', 'in', 'on', 'onto']);
 
 // A mode command: the whole turn, and short. "switch <name> to <mode>" (or
-// set, put, change, turn, move), "make <name> <mode>", "use <mode> for
-// <name>", "<mode> for <name>", "<name> in <mode>"; polite words around it
-// are fine ("can you put Atlas in auto mode please"). The name is a
-// project's or chat's, an agent's made-up name, or everything. Only the
-// first form, a verb then the name, counts with a name that matches no
-// agent (target undefined, so the app says so); the others are ordinary
-// enough that such a turn is the orchestrator's. Returns undefined for
-// anything that isn't a mode command.
+// set, put, change, turn, move; "from <mode>" may come before the "to"),
+// "make <name> <mode>", "use <mode> for <name>", "<mode> for <name>",
+// "<name> in <mode>"; polite words around it are fine ("can you put Atlas
+// in auto mode please"). The name is a project's or chat's, an agent's
+// made-up name, or everything. Only the first form, a verb then the name,
+// counts with a name that matches no agent (target undefined, so the app
+// says so); the others are ordinary enough that such a turn is the
+// orchestrator's. Returns undefined for anything that isn't a mode command.
 export function parseModeCommand(
   text: string,
   projects: string[],
@@ -787,30 +794,37 @@ export function parseModeCommand(
     for (let i = 2; i < words.length - 1; i++) {
       if (!TO.has(words[i])) continue;
       const mode = modeWord(said(i + 1));
-      if (mode)
-        return {
-          mode,
-          ...(matchTarget(said(1, i), projects, names) ?? {
-            target: undefined,
-          }),
-        };
+      if (!mode) continue;
+      // "switch Atlas from manual to auto": the mode it is in now is not
+      // part of the name.
+      const from = words.indexOf('from', 2);
+      const end =
+        from > 0 && from < i && modeWord(said(from + 1, i)) ? from : i;
+      return {
+        mode,
+        ...(matchTarget(said(1, end), projects, names) ?? {
+          target: undefined,
+        }),
+      };
     }
 
-  // [who, mode] as each looser form would split the turn, in order.
-  const readings: [string, string][] = [];
+  // [who, mode, everyday] as each looser form would split the turn, in
+  // order. everyday: see modeWord.
+  const readings: [string, string, boolean][] = [];
   for (let i = 1; i < words.length; i++) {
-    if (words[0] === 'make' && i >= 2) readings.push([said(1, i), said(i)]);
+    if (words[0] === 'make' && i >= 2)
+      readings.push([said(1, i), said(i), true]);
     if (
       words[0] === 'use' &&
       i >= 2 &&
       (words[i] === 'for' || words[i] === 'on')
     )
-      readings.push([said(i + 1), said(1, i)]);
-    if (words[i] === 'for') readings.push([said(i + 1), said(0, i)]);
-    if (TO.has(words[i])) readings.push([said(0, i), said(i + 1)]);
+      readings.push([said(i + 1), said(1, i), false]);
+    if (words[i] === 'for') readings.push([said(i + 1), said(0, i), true]);
+    if (TO.has(words[i])) readings.push([said(0, i), said(i + 1), true]);
   }
-  for (const [who, how] of readings) {
-    const mode = who && how ? modeWord(how) : undefined;
+  for (const [who, how, everyday] of readings) {
+    const mode = who && how ? modeWord(how, everyday) : undefined;
     const target = mode && matchTarget(who, projects, names);
     if (mode && target) return { mode, ...target };
   }

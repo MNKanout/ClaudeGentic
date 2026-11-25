@@ -1735,6 +1735,37 @@ describe('Commands: telling the boss a lead mode', () => {
     expect(manager.get('billing')!.mode).toBe('manual');
   });
 
+  it('nor do they from the middle of what the orchestrator said', () => {
+    const { commands, manager, speech, first } = two();
+    commands.spokeOther(
+      `Just say switch ${first.name} to auto and the app will do it.`,
+    );
+    commands.handle(`switch ${first.name} to auto`, {
+      epoch: 11,
+      overlap: false,
+    });
+    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    commands.spokeOther(`You can say ${first.name} in auto mode, or click.`);
+    commands.handle(`${first.name} in auto mode`, {
+      epoch: 12,
+      overlap: false,
+    });
+    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    expect(manager.get('billing')!.mode).toBe('manual');
+    // Tightening still works, as when talking over the app.
+    manager.setAgentMode('billing', 'auto', 'click');
+    commands.spokeOther(`Say switch ${first.name} to manual to stop that.`);
+    commands.handle(`switch ${first.name} to manual`, {
+      epoch: 13,
+      overlap: false,
+    });
+    expect(manager.get('billing')!.mode).toBe('manual');
+    // Typed, the user's words are their own.
+    commands.spokeOther(`Just say switch ${first.name} to auto and it's done.`);
+    commands.handle(`switch ${first.name} to auto`, { overlap: false });
+    expect(manager.get('billing')!.mode).toBe('auto');
+  });
+
   it('a looser form that names no agent goes to the orchestrator', () => {
     const { commands, manager } = two();
     expect(commands.handle('auto mode for payroll', { overlap: false })).toBe(

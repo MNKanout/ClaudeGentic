@@ -1414,8 +1414,64 @@ describe('parseModeCommand: more ways to say it', () => {
     ['switch billing to bye pass', { target: 'billing', mode: 'bypass' }],
     // The verb first says so when the name matches no one.
     ['switch payroll to odo', { target: undefined, mode: 'auto' }],
+    // The mode it is in now is not part of the name.
+    ['switch Atlas from manual to auto', atlas],
+    [
+      'set billing from accept edits to manual mode',
+      { target: 'billing', mode: 'manual' },
+    ],
+    ['make Atlas automatic mode', atlas],
   ])('%s', (text, expected) => {
     expect(parseModeCommand(text, projects, names)).toEqual(expected);
+  });
+
+  // Made-up names that are ordinary nouns, and "automatic", in everyday
+  // requests: not a switch to Auto.
+  describe('everyday requests that only look like one', () => {
+    const nouns = {
+      Banner: 'web',
+      Echo: 'billing',
+      Flash: 'jobagento',
+      Ribbon: 'web#2',
+      Beacon: 'billing#2',
+    };
+    const agents = ['billing', 'web', 'jobagento'];
+
+    it.each([
+      'make billing automatic',
+      'make the banner automatic',
+      'make the web automatic',
+      'the banner on auto',
+      'the echo in auto mode',
+      'auto mode for the ribbon',
+      'billing to automatic',
+    ])('%s is not a mode command', (text) => {
+      expect(parseModeCommand(text, agents, nouns)).toBeUndefined();
+    });
+
+    // A verb first is a command, but "the <noun>" names no agent, so the
+    // app switches nothing (as it always did for an unknown name).
+    it.each([
+      'change the banner to automatic',
+      'set the beacon to automatic',
+      'put the echo on auto',
+    ])('%s switches no one', (text) => {
+      expect(parseModeCommand(text, agents, nouns)).toEqual({
+        target: undefined,
+        mode: 'auto',
+      });
+    });
+
+    it('a name still counts on its own, or as "the <name> agent"', () => {
+      expect(parseModeCommand('put Echo on auto', agents, nouns)).toEqual({
+        target: 'billing',
+        mode: 'auto',
+        byName: true,
+      });
+      expect(
+        parseModeCommand('set the Banner agent to manual', agents, nouns),
+      ).toEqual({ target: 'web', mode: 'manual', byName: true });
+    });
   });
 
   it.each([

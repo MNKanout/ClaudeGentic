@@ -237,7 +237,11 @@ export class Commands {
     );
     const command = parseModeCommand(text, agents, names);
     if (command) {
-      this.onMode(command, turn);
+      // The orchestrator may give the words to say in the middle of a
+      // sentence: heard back from anywhere in a recent line, they count
+      // like talking over the app (they can tighten, never loosen).
+      const echoed = given.epoch !== undefined && this.saidInside(text);
+      this.onMode(command, echoed ? { ...turn, overlap: true } : turn);
       return true;
     }
     if (
@@ -522,6 +526,29 @@ export class Commands {
       if (time - r.time >= ECHO_MS) return false;
       const words = r.words.split(' ');
       return words.some((_, i) => words.slice(i).join('') === said);
+    });
+  }
+
+  // True if the turn is a run of whole words anywhere in something the app
+  // said lately ("Just say switch Atlas to auto and…"), spaces not
+  // counting. Only for mode commands: every approval prompt has "yes" in
+  // the middle, so an answer is checked against how lines end (isEcho).
+  private saidInside(text: string): boolean {
+    const said = normalise(text).replace(/ /g, '');
+    const time = this.now();
+    if (!said) return false;
+    return this.recent.some((r) => {
+      if (time - r.time >= ECHO_MS) return false;
+      const words = r.words.split(' ');
+      return words.some((_, i) => {
+        let run = '';
+        for (const word of words.slice(i)) {
+          run += word;
+          if (run === said) return true;
+          if (run.length >= said.length) return false;
+        }
+        return false;
+      });
     });
   }
 }

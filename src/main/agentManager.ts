@@ -49,6 +49,7 @@ import {
   editsInside,
   isOwnToolOutput,
   leavesDir,
+  readAllowRules,
   readsInside,
   settingsRules,
   touchesDir,
@@ -778,6 +779,9 @@ export class AgentManager extends EventEmitter {
     // servers, and read-only access to their own folders.
     const run = this.plugins();
     agent.readDirs = run.readDirs;
+    // So a shell command may name those folders without the read block
+    // asking in every mode (readAllowRules). None without a plugin.
+    const allow = readAllowRules(run.readDirs);
     const session = this.queryFn({
       prompt: queue,
       options: {
@@ -821,7 +825,14 @@ export class AgentManager extends EventEmitter {
         managedSettings: {
           allowManagedPermissionRulesOnly: true,
           disableSkillShellExecution: true,
-          ...(deny.length || ask.length ? { permissions: { deny, ask } } : {}),
+          ...(deny.length || ask.length || allow.length
+            ? {
+                permissions: {
+                  ...(deny.length || ask.length ? { deny, ask } : {}),
+                  ...(allow.length ? { allow } : {}),
+                },
+              }
+            : {}),
         },
         // Locked inside `cwd`: file tools and shell commands alike.
         ...boundaryOptions(

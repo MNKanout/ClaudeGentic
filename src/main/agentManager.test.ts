@@ -1423,6 +1423,61 @@ describe('AgentManager, review: the protected folder', () => {
     expect(await denies('Read', { file_path: '/etc/hosts' })).toBe(true);
   });
 
+  // Claude Code's read block asks, in every mode Bypass included, about a
+  // shell command that hands a plugin's own file to a program
+  // ("<data>/venv/bin/python" "<plugin>/scripts/build_html.py") unless a
+  // Read allow rule covers it. Only the managed tier's rules count here.
+  it("gives an agent running a plugin Read rules for the plugin's folders, and others none", () => {
+    const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
+    const data = '/Users/me/.voice-orchestrator/claude/plugins/data/job-inline';
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+      protectedDir: '/Users/me/.voice-orchestrator',
+      rules: () => ({ deny: ['Read(/x/.env)'], ask: [] }),
+      billing: () => undefined,
+      plugins: () => ({
+        plugins: [],
+        mcpServers: {},
+        readDirs: [plugin, data],
+        remote: [],
+      }),
+    }).start('billing', '/Users/me/dev/billing', 'task');
+    const managed = sessions[0].options.managedSettings!;
+    expect(managed.allowManagedPermissionRulesOnly).toBe(true);
+    expect(managed.permissions?.deny).toEqual(['Read(/x/.env)']);
+    const allow = managed.permissions?.allow ?? [];
+    for (const dir of [plugin, data, '/Library/Developer/CommandLineTools'])
+      expect(allow).toEqual(
+        expect.arrayContaining([`Read(/${dir})`, `Read(/${dir}/**)`]),
+      );
+    // Only reads: nothing that runs, writes or reaches the home folder.
+    expect(allow.every((r) => r.startsWith('Read(//'))).toBe(true);
+    expect(allow).not.toContain('Read(//Users/me/**)');
+    // The same folders are exempt from the read block.
+    expect(
+      (
+        sessions[0].options.settings as {
+          permissions: { blockReadsExemptPaths: string[] };
+        }
+      ).permissions.blockReadsExemptPaths,
+    ).toEqual(expect.arrayContaining([plugin, data]));
+
+    // Without an allowed plugin: no allow rule.
+    const other = fakeQuery();
+    new AgentManager(other.queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    }).start('billing', '/Users/me/dev/billing', 'task');
+    expect(other.sessions[0].options.managedSettings).toEqual({
+      allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
+    });
+  });
+
   it('loads no plugins or tool servers unless the user allowed some', () => {
     const { queryFn, sessions } = fakeQuery();
     new AgentManager(queryFn, {

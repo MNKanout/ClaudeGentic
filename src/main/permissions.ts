@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Options, PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import type { Mode } from '../shared/types';
-import { configDir, expandHome } from './config';
+import { configDir, expandHome, oldConfigDir } from './config';
 
 export const SDK_MODE: Record<Mode, PermissionMode> = {
   manual: 'default',
@@ -428,7 +428,8 @@ export function isOwnToolOutput(
 
 // Why a folder can't be the workspace (undefined: it can). Agents could reach
 // everything in it, so it may not be the home folder or hold it, and it may
-// not hold, or be inside, the app's own folder or Claude Code's.
+// not hold, or be inside, the app's own folder (also its folder from before
+// the rename, which may still hold the old login) or Claude Code's.
 export function checkWorkspace(
   dir: string,
   home = os.homedir(),
@@ -447,6 +448,7 @@ export function checkWorkspace(
     return 'Pick a smaller folder, such as ~/dev: this one holds your whole home folder.';
   for (const off of [
     appDir,
+    oldConfigDir(home),
     path.join(home, '.claude'),
     path.join(home, '.gemini'),
   ]) {

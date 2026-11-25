@@ -152,7 +152,7 @@ export type ProjectInfo = {
   path: string;
   missing?: boolean;
   // A chat: not a folder the user added but one the app made for it, in
-  // ~/.claude/voice-orchestrator, for a plugin (its id) or none.
+  // ~/.claude/claudegentic, for a plugin (its id) or none.
   chat?: true;
   plugin?: string;
 };
@@ -229,7 +229,7 @@ export type AppState = {
   // running agent's, or Home's. None: no agent runs for it, or its commands
   // aren't listed yet.
   commands?: SlashCommandView[];
-  // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
+  // A problem with ~/.claudegentic/config.json (the defaults are used).
   configError?: string;
   // How full the orchestrator's context is (0 to 100), as of its last turn.
   homeContext?: number;

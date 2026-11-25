@@ -435,7 +435,7 @@ export function Sidebar({
           <span className="brand-mark" aria-hidden="true">
             <WaveformIcon size={16} />
           </span>
-          <span className="brand-title">Voice Orchestrator</span>
+          <span className="brand-title">ClaudeGentic</span>
         </div>
         <div className="brand-provider">
           <span className="provider-chip">Claude</span>

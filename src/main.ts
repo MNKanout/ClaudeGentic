@@ -10,7 +10,8 @@ import {
   shell,
   systemPreferences,
 } from 'electron';
-import { realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 import {
@@ -38,6 +39,7 @@ import {
   type QueryFn,
   type ThreadStore,
 } from './main/agentManager';
+import { moveToNewName } from './main/appRename';
 import { checkClaudeAuth, signInClaude, signOutClaude } from './main/auth';
 import { Commands } from './main/commands';
 import {
@@ -130,6 +132,27 @@ if (TEST_AUDIO) {
 }
 // One switch: a second disable-features would replace the first.
 app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
+
+// Automated tests get a fresh Electron data folder of their own, so they
+// never touch the user's (it must be set before the app is ready).
+if (TEST_MODE)
+  app.setPath(
+    'userData',
+    mkdtempSync(path.join(os.tmpdir(), 'claudegentic-test-')),
+  );
+// The app was renamed: move its folders from the old name, once, before
+// anything below reads them (appRename.ts). Never in automated tests. A
+// problem never stops the app: it starts with the new folders.
+try {
+  moveToNewName({
+    home: os.homedir(),
+    appData: app.getPath('appData'),
+    userData: app.getPath('userData'),
+    testMode: TEST_MODE,
+  });
+} catch (err) {
+  console.warn(`Could not move the app's folders to its new name: ${err}`);
+}
 
 // Read at startup. The Settings panel saves its changes back; most other
 // fields take effect when the app restarts. Automated tests may point at
@@ -1290,7 +1313,7 @@ const createWindow = () => {
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
-    title: 'Voice Orchestrator',
+    title: 'ClaudeGentic',
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0c16' : '#f6f6fc',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

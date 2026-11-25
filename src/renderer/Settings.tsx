@@ -182,8 +182,8 @@ export function Settings({
               </div>
             </div>
             <p className="setting-help">
-              Uses its own Claude sign-in inside ~/.voice-orchestrator, separate
-              from your global Claude login.
+              Uses its own Claude sign-in inside ~/.claudegentic, separate from
+              your global Claude login.
             </p>
           </div>
         </div>

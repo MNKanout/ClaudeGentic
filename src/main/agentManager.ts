@@ -279,7 +279,7 @@ const CANCELLED_MESSAGE = 'The request was cancelled.';
 const NO_QUESTIONS_MESSAGE =
   "The user can't answer questions here. Make a sensible choice and continue, or say in your reply what you need from them.";
 const PROTECTED_MESSAGE =
-  "The voice orchestrator's own settings are off limits to agents.";
+  "ClaudeGentic's own settings are off limits to agents.";
 const OUTSIDE_MESSAGE =
   "That is outside this agent's folder. Agents can only read and change files in the folder they were started in.";
 // Not a no: the request waited under a stricter mode, so the agent makes the
@@ -1909,7 +1909,7 @@ export function settleWaiting(activity: ActivityEntry[]): ActivityEntry[] {
 // its report to the user; it hands parts to its own helpers (Claude Code's
 // sub agents), whose full results come back to it.
 export function leadBrief(project: string): string {
-  return `You are the lead agent for "${project}" in Voice Orchestrator, a voice app. The user talks to a main orchestrator, which hands work to one lead per project or chat: you. Messages come from the user directly, or from the orchestrator on their behalf.
+  return `You are the lead agent for "${project}" in ClaudeGentic, a voice app. The user talks to a main orchestrator, which hands work to one lead per project or chat: you. Messages come from the user directly, or from the orchestrator on their behalf.
 - For work that splits into independent parts, or needs a fresh context, hand those parts to helpers with the Agent tool. They work in this same folder, and their full results come back to you. Do small or tightly linked work yourself.
 - When you finish a piece of work (not a quick answer), end your reply with a short report in plain words:
   Findings: what you found or did, the important parts only.

@@ -40,9 +40,9 @@ const JOBAGENTO = {
 };
 
 describe('where chats live', () => {
-  it('is ~/.claude/voice-orchestrator, one name to change', () => {
+  it('is ~/.claude/claudegentic, one name to change', () => {
     setChatsRootForTests(undefined);
-    expect(chatsRoot('/Users/me')).toBe('/Users/me/.claude/voice-orchestrator');
+    expect(chatsRoot('/Users/me')).toBe('/Users/me/.claude/claudegentic');
   });
 
   it('names a chat folder with lower-case letters, digits and dashes only', () => {

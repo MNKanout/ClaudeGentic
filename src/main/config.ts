@@ -1,4 +1,4 @@
-// The config file, ~/.voice-orchestrator/config.json. It sets the startup
+// The config file, ~/.claudegentic/config.json. It sets the startup
 // permission mode, per-project modes, the orchestrator's model, the workspace
 // (the folder agents work in, and the only one they can reach), how many
 // agents may run at once, and the speech voice. It is
@@ -258,6 +258,13 @@ export function applyModelUpdate(update: SettingsUpdate): Partial<Config> {
 export const DEFAULT_CONFIG: Config = ConfigSchema.parse({});
 
 export function configDir(home = os.homedir()): string {
+  return path.join(home, '.claudegentic');
+}
+
+// The app's folder from when it was called Voice Orchestrator. Startup moves
+// it to configDir (appRename.ts); if that failed it may still be there, with
+// the old login in it, so it stays off limits to agents too.
+export function oldConfigDir(home = os.homedir()): string {
   return path.join(home, '.voice-orchestrator');
 }
 

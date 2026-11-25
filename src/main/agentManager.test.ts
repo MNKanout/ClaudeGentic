@@ -793,18 +793,15 @@ describe('AgentManager, approvals', () => {
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: {},
-      protectedDir: '/Users/me/.voice-orchestrator',
+      protectedDir: '/Users/me/.claudegentic',
     });
     const announced: unknown[] = [];
     manager.on('approval', (...args) => announced.push(args));
     manager.start('billing', '/dev/billing', 'task');
     for (const [tool, input] of [
-      ['Write', { file_path: '/Users/me/.voice-orchestrator/config.json' }],
-      [
-        'Edit',
-        { file_path: '/Users/me/dev/../.voice-orchestrator/config.json' },
-      ],
-      ['Bash', { command: 'echo {} > ~/.voice-orchestrator/config.json' }],
+      ['Write', { file_path: '/Users/me/.claudegentic/config.json' }],
+      ['Edit', { file_path: '/Users/me/dev/../.claudegentic/config.json' }],
+      ['Bash', { command: 'echo {} > ~/.claudegentic/config.json' }],
     ] as const) {
       expect((await ask(sessions[0], tool, input)).behavior).toBe('deny');
     }
@@ -819,7 +816,7 @@ describe('AgentManager, approvals', () => {
         { signal: new AbortController().signal },
       );
     expect(
-      await run('Write', { file_path: '/Users/me/.voice-orchestrator/x' }),
+      await run('Write', { file_path: '/Users/me/.claudegentic/x' }),
     ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
     expect(await run('Write', { file_path: '/dev/billing/x' })).toEqual({});
     expect(await run('Bash', { command: 'ls' })).toEqual({});
@@ -1244,7 +1241,7 @@ describe('AgentManager: a request that stops waiting', () => {
 });
 
 describe('AgentManager, review: the protected folder', () => {
-  const dir = '/Users/me/.voice-orchestrator';
+  const dir = '/Users/me/.claudegentic';
   function guarded(cwd = '/Users/me/dev/billing') {
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn, {
@@ -1284,16 +1281,16 @@ describe('AgentManager, review: the protected folder', () => {
     // A look-alike name inside the agent's own folder is fine.
     expect(
       await hookDenies('Write', {
-        file_path: '/Users/me/dev/billing/.voice-orchestrator2/x',
+        file_path: '/Users/me/dev/billing/.claudegentic2/x',
       }),
     ).toBe(false);
   });
 
-  // macOS disks ignore case: ~/.Voice-Orchestrator/config.json is the
+  // macOS disks ignore case: ~/.ClaudeGentic/config.json is the
   // config file.
   it('refuses a differently cased path to the folder', async () => {
     const { ask, hookDenies } = guarded();
-    const file = '/Users/me/.Voice-Orchestrator/config.json';
+    const file = '/Users/me/.ClaudeGentic/config.json';
     expect(await hookDenies('Write', { file_path: file })).toBe(true);
     expect(await hookDenies('Bash', { command: `echo {} > ${file}` })).toBe(
       true,
@@ -1306,7 +1303,7 @@ describe('AgentManager, review: the protected folder', () => {
     const { hookDenies } = guarded();
     expect(
       await hookDenies('Edit', {
-        file_path: '../../.voice-orchestrator/config.json',
+        file_path: '../../.claudegentic/config.json',
       }),
     ).toBe(true);
     const home = os.homedir();
@@ -1314,7 +1311,7 @@ describe('AgentManager, review: the protected folder', () => {
     new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: {},
-      protectedDir: path.join(home, '.voice-orchestrator'),
+      protectedDir: path.join(home, '.claudegentic'),
     }).start('billing', path.join(home, 'dev', 'billing'), 'task');
     const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
     expect(
@@ -1323,7 +1320,7 @@ describe('AgentManager, review: the protected folder', () => {
           {
             hook_event_name: 'PreToolUse',
             tool_name: 'Write',
-            tool_input: { file_path: '~/.voice-orchestrator/config.json' },
+            tool_input: { file_path: '~/.claudegentic/config.json' },
           } as never,
           't',
           { signal: new AbortController().signal },
@@ -1332,7 +1329,7 @@ describe('AgentManager, review: the protected folder', () => {
     ).toContain('"deny"');
     expect(
       await hookDenies('Edit', {
-        file_path: '../../.voice-orchestrator/config.json',
+        file_path: '../../.claudegentic/config.json',
       }),
     ).toBe(true);
   });
@@ -1342,7 +1339,7 @@ describe('AgentManager, review: the protected folder', () => {
   // run from, and nothing else there.
   it('loads allowed plugins, and lets their folders be read but nothing else outside', async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'vo-plugin-guard-'));
-    const dir = path.join(home, '.voice-orchestrator');
+    const dir = path.join(home, '.claudegentic');
     const cwd = path.join(home, 'dev', 'billing');
     const plugin = path.join(home, '.claude/plugins/cache/shop/job/1.0.0');
     const data = `${dir}/claude/plugins/data/job-inline`;
@@ -1438,7 +1435,7 @@ describe('AgentManager, review: the protected folder', () => {
   // A symlink inside the project that points at the folder is followed.
   it('refuses a write through a symlink to the folder', async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'vo-guard-'));
-    const protectedDir = path.join(home, '.voice-orchestrator');
+    const protectedDir = path.join(home, '.claudegentic');
     const project = path.join(home, 'dev', 'billing');
     mkdirSync(protectedDir);
     mkdirSync(project, { recursive: true });
@@ -1828,14 +1825,14 @@ describe('AgentManager, round 2: the hook during mode switches', () => {
     const home = '/Users/me';
     new AgentManager(queryFn, {
       ...plain(),
-      protectedDir: `${home}/.voice-orchestrator`,
+      protectedDir: `${home}/.claudegentic`,
     }).start('billing', `${home}/dev/billing`, 'task');
     const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
     const result = await hook(
       {
         hook_event_name: 'PreToolUse',
         tool_name: 'Write',
-        tool_input: { file_path: '../../../.voice-orchestrator/config.json' },
+        tool_input: { file_path: '../../../.claudegentic/config.json' },
         cwd: `${home}/dev/billing/src`,
       } as never,
       't',
@@ -2577,7 +2574,7 @@ describe('AgentManager, the folder lock', () => {
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: {},
-      protectedDir: '/Users/me/.voice-orchestrator',
+      protectedDir: '/Users/me/.claudegentic',
       rules: () => ({ deny: [], ask: [] }),
       billing: () => undefined,
     });
@@ -2603,7 +2600,7 @@ describe('AgentManager, the folder lock', () => {
       filesystem: { allowWrite: ['/Users/me/dev/billing'] },
     });
     expect(options.sandbox!.filesystem!.denyRead).toContain(
-      '/Users/me/.voice-orchestrator',
+      '/Users/me/.claudegentic',
     );
     expect(options.settings).toMatchObject({
       permissions: {
@@ -3117,7 +3114,7 @@ describe('AgentManager model and effort controls', () => {
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: { Billing: 'auto' },
-      protectedDir: '/Users/me/.voice-orchestrator',
+      protectedDir: '/Users/me/.claudegentic',
       maxAgents: () => 3,
       rules: () => ({ deny: [], ask: [] }),
       billing: (cwd) =>
@@ -3148,7 +3145,7 @@ describe('AgentManager model and effort controls', () => {
       {
         hook_event_name: 'PreToolUse',
         tool_name: 'Read',
-        tool_input: { file_path: '/Users/me/.voice-orchestrator/config.json' },
+        tool_input: { file_path: '/Users/me/.claudegentic/config.json' },
         cwd: '/dev/billing',
         permission_mode: 'bypassPermissions',
       } as never,
@@ -3347,7 +3344,7 @@ describe('AgentManager model and effort controls', () => {
 describe('AgentManager, reading its own saved tool output', () => {
   it('lets a Claude agent Read only its own session tool-results in the app folder', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'vo-own-output-'));
-    const appDir = path.join(root, '.voice-orchestrator');
+    const appDir = path.join(root, '.claudegentic');
     const claudeDir = path.join(appDir, 'claude');
     const own = path.join(claudeDir, 'projects', '-dev-billing', 'sess-1');
     const other = path.join(claudeDir, 'projects', '-dev-website', 'sess-2');
@@ -3621,7 +3618,7 @@ describe('AgentManager, a chat keeps its history', () => {
     // The app runs agents with its own Claude folder, so ~/.claude is
     // outside like any other folder. The paths are only named, never made.
     const root = mkdtempSync(path.join(os.tmpdir(), 'vo-history-guard-'));
-    const chats = path.join(os.homedir(), '.claude', 'voice-orchestrator');
+    const chats = path.join(os.homedir(), '.claude', 'claudegentic');
     const cwd = path.join(chats, 'chat');
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn, {
@@ -4289,7 +4286,7 @@ describe('AgentManager, slash commands', () => {
 // .claude/agents files with a looser mode of its own: its calls are decided
 // under the lead's mode, and the lead is not stopped.
 describe('AgentManager: helpers in a looser mode of their own', () => {
-  const appDir = '/Users/me/.voice-orchestrator';
+  const appDir = '/Users/me/.claudegentic';
   function started(globalMode: 'manual' | 'acceptEdits' | 'auto' = 'manual') {
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn, {

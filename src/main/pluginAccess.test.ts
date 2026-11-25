@@ -91,7 +91,7 @@ function setup() {
       ],
     },
   });
-  const configDir = path.join(home, '.voice-orchestrator/claude');
+  const configDir = path.join(home, '.claudegentic/claude');
   return { home, root, configDir };
 }
 
@@ -243,8 +243,8 @@ describe('what an agent loads for allowed plugins', () => {
   });
 
   it('keeps the data folder where Claude Code puts it for the app', () => {
-    expect(pluginDataDir('job', '/Users/me/.voice-orchestrator/claude')).toBe(
-      '/Users/me/.voice-orchestrator/claude/plugins/data/job-inline',
+    expect(pluginDataDir('job', '/Users/me/.claudegentic/claude')).toBe(
+      '/Users/me/.claudegentic/claude/plugins/data/job-inline',
     );
   });
 

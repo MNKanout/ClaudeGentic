@@ -2,8 +2,8 @@
 // such as JobAgento or anything else. Each chat still gets a folder of its
 // own, made by the app, and its agents are locked in it like in a project:
 //
-//   ~/.claude/voice-orchestrator/<plugin name>   (JobAgento: .../jobagento)
-//   ~/.claude/voice-orchestrator/chat, chat-2…   (a chat without a plugin)
+//   ~/.claude/claudegentic/<plugin name>   (JobAgento: .../jobagento)
+//   ~/.claude/claudegentic/chat, chat-2…   (a chat without a plugin)
 //
 // Only the app makes these folders, and only exactly one level inside that
 // one: a user-added project may still never be in or around ~/.claude
@@ -15,11 +15,14 @@ import type { ProjectSetting } from './projects';
 
 // The folder all chats live in, inside ~/.claude. One name, here only, so
 // it can be renamed with the app.
-export const CHATS_FOLDER = 'voice-orchestrator';
+export const CHATS_FOLDER = 'claudegentic';
+// Its name from when the app was called Voice Orchestrator: startup moves
+// that folder to the new name once (appRename.ts).
+export const OLD_CHATS_FOLDER = 'voice-orchestrator';
 
 let root: string | undefined;
 
-// Where chats live: ~/.claude/voice-orchestrator (automated tests use their
+// Where chats live: ~/.claude/claudegentic (automated tests use their
 // own folder).
 export function chatsRoot(home = os.homedir()): string {
   return root ?? path.join(home, '.claude', CHATS_FOLDER);

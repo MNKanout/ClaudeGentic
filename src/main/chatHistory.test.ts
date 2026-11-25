@@ -31,7 +31,7 @@ const file = (slug: string) => path.join(base, HISTORY_FOLDER, `${slug}.json`);
 
 beforeEach(() => {
   const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vo-hist-')));
-  base = path.join(home, 'voice-orchestrator');
+  base = path.join(home, 'claudegentic');
   mkdirSync(path.join(base, 'chat'), { recursive: true });
   history = new ChatHistory(() => base);
 });
@@ -244,14 +244,12 @@ describe('parseThread (a kept file is data, checked line by line)', () => {
 
 describe('chatSlugOf', () => {
   it('names only a folder exactly one level inside the chats folder', () => {
+    expect(chatSlugOf('/c/claudegentic/chat-2', '/c/claudegentic')).toBe(
+      'chat-2',
+    );
     expect(
-      chatSlugOf('/c/voice-orchestrator/chat-2', '/c/voice-orchestrator'),
-    ).toBe('chat-2');
-    expect(
-      chatSlugOf('/c/voice-orchestrator/.history', '/c/voice-orchestrator'),
+      chatSlugOf('/c/claudegentic/.history', '/c/claudegentic'),
     ).toBeUndefined();
-    expect(
-      chatSlugOf('/c/elsewhere/chat', '/c/voice-orchestrator'),
-    ).toBeUndefined();
+    expect(chatSlugOf('/c/elsewhere/chat', '/c/claudegentic')).toBeUndefined();
   });
 });

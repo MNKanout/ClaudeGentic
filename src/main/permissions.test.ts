@@ -422,7 +422,7 @@ describe('settingsRules, round 2', () => {
   it("reads the user's ~/.claude rules as well as the app's own Claude folder", async () => {
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const { home, cwd, path } = await tree();
-    const standalone = path.join(home, '.voice-orchestrator', 'claude');
+    const standalone = path.join(home, '.claudegentic', 'claude');
     mkdirSync(standalone, { recursive: true });
     writeFileSync(
       path.join(home, '.claude', 'settings.json'),
@@ -454,7 +454,7 @@ describe('the protected folder guard, round 2', () => {
     const home = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'vo-r2-guard-')),
     );
-    const dir = path.join(home, '.voice-orchestrator');
+    const dir = path.join(home, '.claudegentic');
     const project = path.join(home, 'dev', 'billing');
     fs.mkdirSync(dir);
     fs.mkdirSync(project, { recursive: true });
@@ -466,15 +466,13 @@ describe('the protected folder guard, round 2', () => {
 
   it('sees through "." and ".." segments, doubled slashes and case', async () => {
     const { path, home, writes } = await tree();
-    expect(writes('./../../.voice-orchestrator/./config.json')).toBe(true);
-    expect(writes(`${home}//dev/../.VOICE-ORCHESTRATOR//CONFIG.JSON`)).toBe(
-      true,
-    );
-    expect(writes(`/${home}/.voice-orchestrator/config.json`)).toBe(true);
-    expect(writes('~/dev/billing/../../.voice-orchestrator')).toBe(true);
+    expect(writes('./../../.claudegentic/./config.json')).toBe(true);
+    expect(writes(`${home}//dev/../.CLAUDEGENTIC//CONFIG.JSON`)).toBe(true);
+    expect(writes(`/${home}/.claudegentic/config.json`)).toBe(true);
+    expect(writes('~/dev/billing/../../.claudegentic')).toBe(true);
     // Siblings and look-alikes are not the folder.
-    expect(writes(path.join(home, '.voice-orchestrator2', 'x'))).toBe(false);
-    expect(writes(path.join(home, '.voice-orchestrator.bak'))).toBe(false);
+    expect(writes(path.join(home, '.claudegentic2', 'x'))).toBe(false);
+    expect(writes(path.join(home, '.claudegentic.bak'))).toBe(false);
     expect(writes('config.json')).toBe(false);
   });
 
@@ -485,14 +483,14 @@ describe('the protected folder guard, round 2', () => {
 
   it('covers the folder before the app has made it', async () => {
     const { fs, path, home, project } = await tree();
-    fs.rmSync(path.join(home, '.voice-orchestrator'), { recursive: true });
-    const dir = path.join(home, '.voice-orchestrator');
+    fs.rmSync(path.join(home, '.claudegentic'), { recursive: true });
+    const dir = path.join(home, '.claudegentic');
     expect(
       touchesDir({ file_path: `${dir}/config.json` }, dir, project, home),
     ).toBe(true);
     expect(
       touchesDir(
-        { file_path: '~/.Voice-Orchestrator/config.json' },
+        { file_path: '~/.ClaudeGentic/config.json' },
         dir,
         project,
         home,
@@ -506,7 +504,7 @@ describe('the protected folder guard, round 2', () => {
     const { fs, path, home, dir, project } = await tree();
     const alias = path.join(home, 'alias-home');
     fs.symlinkSync(home, alias);
-    const viaAlias = path.join(alias, '.voice-orchestrator');
+    const viaAlias = path.join(alias, '.claudegentic');
     expect(
       touchesDir({ file_path: `${dir}/config.json` }, viaAlias, project, home),
     ).toBe(true);
@@ -531,7 +529,7 @@ describe('the protected folder guard, round 2', () => {
     expect(writes('settings/config.json')).toBe(true);
     // Through a symlink to home, then down into the folder.
     fs.symlinkSync(home, path.join(project, 'up'));
-    expect(writes('up/.voice-orchestrator/config.json')).toBe(true);
+    expect(writes('up/.claudegentic/config.json')).toBe(true);
   });
 
   it('checks every path field, and shell commands by name in any case', async () => {
@@ -550,8 +548,8 @@ describe('the protected folder guard, round 2', () => {
   // symlinks (path.resolve, and Node's JS realpathSync, both do), so for
   // "<link>/../x" it names a different file than the operating system
   // opens. Here a project symlink points one level below home: the kernel
-  // takes "link/../.voice-orchestrator/config.json" to the config file,
-  // the guard to "<project>/.voice-orchestrator/config.json". File tools
+  // takes "link/../.claudegentic/config.json" to the config file,
+  // the guard to "<project>/.claudegentic/config.json". File tools
   // have no name check to fall back on. Whether an agent can use it depends
   // on Claude Code opening the path as given (not checked offline). Fix:
   // also resolve the unnormalised path with fs.realpathSync.native, and
@@ -560,10 +558,10 @@ describe('the protected folder guard, round 2', () => {
     const { fs, path, home, project, writes } = await tree();
     fs.mkdirSync(path.join(home, 'elsewhere'));
     fs.symlinkSync(path.join(home, 'elsewhere'), path.join(project, 'link'));
-    const file = 'link/../.voice-orchestrator/config.json';
+    const file = 'link/../.claudegentic/config.json';
     // The operating system reaches the config file this way.
     expect(fs.realpathSync.native(`${project}/${file}`)).toBe(
-      path.join(home, '.voice-orchestrator', 'config.json'),
+      path.join(home, '.claudegentic', 'config.json'),
     );
     expect(writes(file)).toBe(true);
   });
@@ -674,11 +672,7 @@ describe('round 3: settings files and paths', () => {
   it('refuses a path too long to be real without walking it', () => {
     const start = Date.now();
     expect(
-      touchesDir(
-        { file_path: 'a/'.repeat(20_000) },
-        '/x/.voice-orchestrator',
-        '/p',
-      ),
+      touchesDir({ file_path: 'a/'.repeat(20_000) }, '/x/.claudegentic', '/p'),
     ).toBe(true);
     expect(Date.now() - start).toBeLessThan(500);
   });
@@ -861,7 +855,7 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
     const home = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'vo-r3-guard-')),
     );
-    const dir = path.join(home, '.voice-orchestrator');
+    const dir = path.join(home, '.claudegentic');
     const project = path.join(home, 'dev', 'billing');
     fs.mkdirSync(dir);
     fs.mkdirSync(project, { recursive: true });
@@ -875,15 +869,15 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
 
   it('".." after a symlink, with a trailing slash or doubled slashes', async () => {
     const { writes } = await tree();
-    expect(writes('link/../.voice-orchestrator/')).toBe(true);
-    expect(writes('link//..//.voice-orchestrator//config.json')).toBe(true);
-    expect(writes('./link/./../.voice-orchestrator/config.json')).toBe(true);
+    expect(writes('link/../.claudegentic/')).toBe(true);
+    expect(writes('link//..//.claudegentic//config.json')).toBe(true);
+    expect(writes('./link/./../.claudegentic/config.json')).toBe(true);
   });
 
   it('".." after a symlink, for a file that does not exist yet', async () => {
     const { writes } = await tree();
-    expect(writes('link/../.voice-orchestrator/new.json')).toBe(true);
-    expect(writes('link/../.voice-orchestrator/new/deeper/x.json')).toBe(true);
+    expect(writes('link/../.claudegentic/new.json')).toBe(true);
+    expect(writes('link/../.claudegentic/new/deeper/x.json')).toBe(true);
   });
 
   // A tool that makes the missing folders first (mkdir -p) would create
@@ -891,9 +885,7 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
   // there: the guard must land where the OS would.
   it('a folder that does not exist yet between the symlink and ".."', async () => {
     const { writes } = await tree();
-    expect(writes('link/nonexist/../../.voice-orchestrator/config.json')).toBe(
-      true,
-    );
+    expect(writes('link/nonexist/../../.claudegentic/config.json')).toBe(true);
   });
 
   it('".." through a symlink chain and a symlink given with ~', async () => {
@@ -902,7 +894,7 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
     fs.symlinkSync(path.join(home, 'a', 'b'), path.join(home, 'hop'));
     fs.symlinkSync(path.join(home, 'hop'), path.join(project, 'deep'));
     // deep -> hop -> a/b; "../.." from a/b is home.
-    expect(writes('deep/../../.voice-orchestrator/config.json')).toBe(true);
+    expect(writes('deep/../../.claudegentic/config.json')).toBe(true);
   });
 
   // Fixed here (round 3, one line): osRealPath expanded "~" with path.join,
@@ -911,9 +903,9 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
   // without normalising would reach the config file.
   it('a path given with ~ is not normalised before the OS walk either', async () => {
     const { home, project, osRealPath, writes } = await tree();
-    const file = '~/dev/billing/link/../.voice-orchestrator/config.json';
+    const file = '~/dev/billing/link/../.claudegentic/config.json';
     expect(osRealPath(file, project, home)).toBe(
-      `${home}/.voice-orchestrator/config.json`.toLowerCase(),
+      `${home}/.claudegentic/config.json`.toLowerCase(),
     );
     expect(writes(file)).toBe(true);
     expect(osRealPath('~', project, home)).toBe(home.toLowerCase());
@@ -922,16 +914,14 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
   it('".." after a symlink that lands elsewhere is not the folder', async () => {
     const { writes } = await tree();
     expect(writes('link/../dev/billing/notes.md')).toBe(false);
-    expect(writes('link/../elsewhere/.voice-orchestrator/config.json')).toBe(
-      false,
-    );
+    expect(writes('link/../elsewhere/.claudegentic/config.json')).toBe(false);
   });
 
   it('a symlink to a file, then "..": the OS refuses it, and the guard answers', async () => {
     const { fs, path, project, osRealPath, writes } = await tree();
     fs.writeFileSync(path.join(project, 'file.txt'), 'x');
     fs.symlinkSync(path.join(project, 'file.txt'), path.join(project, 'flink'));
-    expect(writes('flink/../.voice-orchestrator/config.json')).toBe(false);
+    expect(writes('flink/../.claudegentic/config.json')).toBe(false);
     expect(typeof osRealPath('flink/../x', project)).toBe('string');
   });
 
@@ -946,10 +936,7 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
     const { fs, path, dir, project, writes } = await tree();
     fs.symlinkSync(path.join(dir, 'config.json'), path.join(project, 'cfg'));
     expect(writes('cfg')).toBe(true);
-    fs.symlinkSync(
-      '../../.voice-orchestrator',
-      path.join(project, 'relative-link'),
-    );
+    fs.symlinkSync('../../.claudegentic', path.join(project, 'relative-link'));
     expect(writes('relative-link/config.json')).toBe(true);
   });
 
@@ -1072,7 +1059,7 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
   it('sandboxes every shell command and blocks file tools outside the folder', () => {
     const options = boundaryOptions(
       '/Users/me/dev/billing',
-      '/Users/me/.voice-orchestrator',
+      '/Users/me/.claudegentic',
       '/Users/me',
       (p) => p === '/Users/me/.gitconfig' || p === '/Users/me/.local/bin',
     );
@@ -1080,7 +1067,7 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
       enabled: true,
       allowUnsandboxedCommands: false,
       filesystem: {
-        denyRead: ['/Users/me', '/Volumes', '/Users/me/.voice-orchestrator'],
+        denyRead: ['/Users/me', '/Volumes', '/Users/me/.claudegentic'],
         // Only the tool paths that exist.
         allowRead: [
           '/Users/me/dev/billing',
@@ -1088,7 +1075,7 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
           '/Users/me/.local/bin',
         ],
         allowWrite: ['/Users/me/dev/billing'],
-        denyWrite: ['/Users/me/.voice-orchestrator'],
+        denyWrite: ['/Users/me/.claudegentic'],
       },
     });
     expect(options.settings).toEqual({
@@ -1103,19 +1090,19 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
 
   it("lets an allowed plugin's folders be read, never written", () => {
     const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
-    const data = '/Users/me/.voice-orchestrator/claude/plugins/data/job-inline';
+    const data = '/Users/me/.claudegentic/claude/plugins/data/job-inline';
     const options = boundaryOptions(
       '/Users/me/dev/billing',
-      '/Users/me/.voice-orchestrator',
+      '/Users/me/.claudegentic',
       '/Users/me',
       () => false,
       [plugin, data],
     );
     expect(options.sandbox?.filesystem).toEqual({
-      denyRead: ['/Users/me', '/Volumes', '/Users/me/.voice-orchestrator'],
+      denyRead: ['/Users/me', '/Volumes', '/Users/me/.claudegentic'],
       allowRead: ['/Users/me/dev/billing', plugin, data],
       allowWrite: ['/Users/me/dev/billing'],
-      denyWrite: ['/Users/me/.voice-orchestrator'],
+      denyWrite: ['/Users/me/.claudegentic'],
     });
     expect(options.settings).toMatchObject({
       permissions: {
@@ -1187,7 +1174,7 @@ describe('leavesDir (a file tool path outside the agent folder)', () => {
 describe('checkWorkspace (what may be picked as the workspace)', () => {
   const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vo-ws-')));
   const home = path.join(base, 'home');
-  const appDir = path.join(home, '.voice-orchestrator');
+  const appDir = path.join(home, '.claudegentic');
   for (const dir of [
     path.join(home, 'dev', 'billing'),
     appDir,
@@ -1211,7 +1198,7 @@ describe('checkWorkspace (what may be picked as the workspace)', () => {
     ['the home folder', () => home, 'smaller folder'],
     ['a folder holding it', () => base, 'smaller folder'],
     ['the disk', () => '/', 'smaller folder'],
-    ["the app's folder", () => appDir, '~/.voice-orchestrator'],
+    ["the app's folder", () => appDir, '~/.claudegentic'],
     ["Claude Code's folder", () => path.join(home, '.claude'), '~/.claude'],
     [
       'a folder inside it',
@@ -1234,15 +1221,12 @@ describe('checkWorkspace (what may be picked as the workspace)', () => {
 describe("an allowed plugin's read-only folders", () => {
   const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vo-read-')));
   const plugin = path.join(home, '.claude/plugins/cache/shop/job/1.0.0');
-  const data = path.join(
-    home,
-    '.voice-orchestrator/claude/plugins/data/job-inline',
-  );
+  const data = path.join(home, '.claudegentic/claude/plugins/data/job-inline');
   const cwd = path.join(home, 'dev/billing');
   mkdirSync(plugin, { recursive: true });
   mkdirSync(data, { recursive: true });
   mkdirSync(cwd, { recursive: true });
-  symlinkSync(path.join(home, '.voice-orchestrator'), path.join(cwd, 'app'));
+  symlinkSync(path.join(home, '.claudegentic'), path.join(cwd, 'app'));
   const dirs = [plugin, data];
 
   it('lets reading tools in, and nothing that writes', () => {
@@ -1291,7 +1275,7 @@ describe("an allowed plugin's read-only folders", () => {
     expect(
       readsInside(
         'Read',
-        { file_path: path.join(home, '.voice-orchestrator/config.json') },
+        { file_path: path.join(home, '.claudegentic/config.json') },
         dirs,
         cwd,
         home,
@@ -1307,7 +1291,7 @@ describe("an allowed plugin's read-only folders", () => {
   });
 
   it("takes the folders' own paths out of a command for the app folder's text check, unless it climbs", () => {
-    const appDir = path.join(home, '.voice-orchestrator');
+    const appDir = path.join(home, '.claudegentic');
     const python = `"${data}/venv/bin/python" "${plugin}/scripts/build.py" 1 2`;
     expect(touchesDir({ command: python }, appDir, cwd, home)).toBe(true);
     expect(

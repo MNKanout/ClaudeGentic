@@ -11,12 +11,12 @@ export function Login({ auth }: { auth: AuthState }) {
           <span className="login-mark" aria-hidden="true">
             <WaveformIcon size={20} />
           </span>
-          <span className="login-eyebrow">Voice Orchestrator</span>
+          <span className="login-eyebrow">ClaudeGentic</span>
         </div>
         <h1 id="login-title">Sign in with your Claude subscription</h1>
         <p className="login-copy">
-          Voice Orchestrator runs coding agents with its own Claude sign-in. It
-          never uses paid API keys and never changes your global Claude login.
+          ClaudeGentic runs coding agents with its own Claude sign-in. It never
+          uses paid API keys and never changes your global Claude login.
         </p>
 
         {auth.status === 'checking' && (

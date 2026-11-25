@@ -760,6 +760,12 @@ describe('AgentManager, modes', () => {
     );
     release();
     await tick();
+    // Nor for Plan mode: the agent planning, back to Auto after.
+    status(sessions[0], 'plan');
+    await tick();
+    expect(texts(manager, 'billing').some((t) => t.includes('is off'))).toBe(
+      false,
+    );
   });
 
   it('never sends Bypass again by itself', async () => {
@@ -771,9 +777,11 @@ describe('AgentManager, modes', () => {
     manager.start('billing', '/dev/billing', 'task');
     status(sessions[0], 'default');
     await tick();
-    expect(
-      texts(manager, 'billing').some((t) => t.startsWith('Bypass is off')),
-    ).toBe(true);
+    const off = texts(manager, 'billing').find((t) =>
+      t.startsWith('Bypass is off'),
+    );
+    expect(off).toContain('Start it again');
+    expect(off).not.toContain('Pick Bypass');
     manager.setGlobalMode('auto');
     await tick();
     expect(sessions[0].modes).toEqual([]);

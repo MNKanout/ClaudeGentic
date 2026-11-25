@@ -761,6 +761,10 @@ export class AgentManager extends EventEmitter {
     agent.begun = false;
     agent.early = [];
     agent.allowedRank = sdkRank(SDK_MODE[mode]);
+    // A new session starts in exactly this mode (a resume that failed
+    // brings one): nothing dropped yet.
+    agent.confirmedMode = mode;
+    agent.droppedTo = undefined;
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
       this.ask(
@@ -1662,7 +1666,8 @@ export class AgentManager extends EventEmitter {
   // report the mode it is leaving.
   private noteStricter(agent: Agent, reported: PermissionMode): void {
     const { mode } = agent.view;
-    if (agent.confirmedMode !== mode) return;
+    // Plan mode is the agent planning, and it returns to the mode before.
+    if (agent.confirmedMode !== mode || reported === 'plan') return;
     if (sdkRank(reported) >= sdkRank(SDK_MODE[mode])) {
       agent.droppedTo = undefined;
       return;
@@ -1675,9 +1680,15 @@ export class AgentManager extends EventEmitter {
       MODES.find((m) => sdkRank(SDK_MODE[m]) === sdkRank(reported)) ?? 'manual';
     if (isLooser(agent.strictestSince, dropped)) agent.strictestSince = dropped;
     const model = agent.view.activeModel ?? agent.view.model;
+    // Bypass is never sent again by itself (applyMode), so a new start is
+    // the way back to it.
+    const back =
+      mode === 'bypass'
+        ? 'Start it again to use Bypass.'
+        : `Pick ${MODE_LABEL[mode]} again to turn it back on.`;
     this.log(
       agent,
-      `${MODE_LABEL[mode]} is off: the session switched to ${sdkLabel(reported)}${model ? ` (${model} may not run ${MODE_LABEL[mode]})` : ''}. Pick ${MODE_LABEL[mode]} again to turn it back on.`,
+      `${MODE_LABEL[mode]} is off: the session switched to ${sdkLabel(reported)}${model ? ` (${model} may not run ${MODE_LABEL[mode]})` : ''}. ${back}`,
     );
   }
 

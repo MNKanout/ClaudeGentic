@@ -1167,16 +1167,29 @@ button.nav-empty:hover {
 
 .card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
+/* Name, role and project on one line; when the card is narrow, the badges
+   on the right drop to the next line instead of covering them. */
 .card-identity {
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.card-identity .card-name {
+  white-space: nowrap;
+}
+
+.card-identity .project-chip {
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .project-chip {
@@ -1206,6 +1219,7 @@ button.nav-empty:hover {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .status {

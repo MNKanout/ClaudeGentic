@@ -1,39 +1,46 @@
 import { describe, expect, it } from 'vitest';
-import { ITEMS, NAMES, itemFor, nameCandidates } from '../shared/agentLook';
+import { NAMES } from '../shared/agentLook';
 import { AgentManager } from './agentManager';
 import { normalise, parseAnswer, parseModeCommand } from './permissions';
 import { fakeQuery } from './testing';
 
-const ALL = ITEMS.flatMap((item) => NAMES[item]);
-
 describe('agent names', () => {
-  it('are all different, and none is a word the app listens for', () => {
-    expect(new Set(ALL.map((n) => normalise(n))).size).toBe(ALL.length);
+  it('are 100, all different, and none is a word the app listens for', () => {
+    expect(NAMES).toHaveLength(100);
+    expect(new Set(NAMES.map((n) => normalise(n))).size).toBe(NAMES.length);
     const agents = ['billing', 'web'];
-    for (const name of ALL) {
+    for (const name of NAMES) {
       expect(parseAnswer(name, agents), name).toBeUndefined();
       expect(parseModeCommand(name, agents), name).toBeUndefined();
     }
   });
 
-  it("start with the bot's own names, then every other", () => {
-    for (const id of ['billing', 'billing#2', 'web', 'api']) {
-      const candidates = nameCandidates(id);
-      expect(NAMES[itemFor(id)]).toContain(candidates[0]);
-      expect(new Set(candidates)).toEqual(new Set(ALL));
-    }
-  });
-
-  it('gives each agent its own name, matching its bot', () => {
+  it('go out in turn from where the run starts', () => {
     const { queryFn } = fakeQuery();
-    const manager = new AgentManager(queryFn);
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      nameStart: 98,
+    });
     manager.start('billing', '/dev/billing', 'one');
     manager.start('billing', '/dev/billing', 'two', { newAgent: true });
     manager.start('web', '/dev/web', 'three');
-    const names = manager.list().map((a) => a.name);
-    expect(new Set(names).size).toBe(3);
-    // The first agent always gets the first of its bot's names.
-    expect(manager.get('billing')!.name).toBe(nameCandidates('billing')[0]);
+    expect(manager.list().map((a) => a.name)).toEqual([
+      NAMES[98],
+      NAMES[99],
+      NAMES[0],
+    ]);
+  });
+
+  it("don't always give the first agent the same name", () => {
+    const first = new Set<string>();
+    for (let i = 0; i < 20; i++) {
+      const { queryFn } = fakeQuery();
+      const manager = new AgentManager(queryFn);
+      manager.start('billing', '/dev/billing', 'one');
+      first.add(manager.get('billing')!.name);
+    }
+    expect(first.size).toBeGreaterThan(1);
   });
 
   it('keeps an agent its name when it starts again', () => {
@@ -46,17 +53,16 @@ describe('agent names', () => {
     expect(manager.get('billing')!.name).toBe(name);
   });
 
-  it('never gives a name twice, even when the bots look alike', () => {
+  it('never gives a name twice, numbering them past the 100', () => {
     const { queryFn } = fakeQuery();
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: {},
-      maxAgents: () => 100,
+      maxAgents: () => 200,
     });
-    for (let i = 0; i < 40; i++) manager.start(`p${i}`, `/dev/p${i}`, 'task');
+    for (let i = 0; i < 104; i++) manager.start(`p${i}`, `/dev/p${i}`, 'task');
     const names = manager.list().map((a) => a.name);
-    expect(new Set(names).size).toBe(40);
-    // Past the 32 made-up names, a number tells them apart.
-    expect(names.filter((n) => / \d+$/.test(n))).toHaveLength(8);
+    expect(new Set(names).size).toBe(104);
+    expect(names.filter((n) => / \d+$/.test(n))).toHaveLength(4);
   });
 });

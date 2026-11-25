@@ -32,7 +32,7 @@ import type {
   ModelOption,
   SlashCommandView,
 } from '../shared/types';
-import { nameCandidates } from '../shared/agentLook';
+import { NAMES } from '../shared/agentLook';
 import type { RawModelInfo } from '../shared/models';
 import {
   MODE_LABEL,
@@ -203,6 +203,8 @@ export type ModeSettings = {
   // How many agents may run at once. Read at every start, so a change in
   // Settings applies to the next agent.
   maxAgents?: () => number;
+  // Where in the name pool this run starts (tests fix it; else random).
+  nameStart?: number;
   // Default model and effort for newly started agents. Read at every start.
   agentModel?: () => string | undefined;
   agentEffort?: () => EffortLevel | undefined;
@@ -293,6 +295,8 @@ export class AgentManager extends EventEmitter {
   private overrides = new Map<string, Mode>();
   // Each agent id's made-up name, kept for the session (a restart keeps it).
   private names = new Map<string, string>();
+  // The next name in the pool to hand out.
+  private nameCursor: number;
   private modelOverrides = new Map<string, string>();
   private effortOverrides = new Map<string, EffortLevel>();
   private protectedDir?: string;
@@ -343,6 +347,8 @@ export class AgentManager extends EventEmitter {
     this.supportedEfforts = settings.supportedEfforts;
     this.plugins = settings.plugins ?? (() => NO_PLUGINS);
     this.history = settings.history ?? (() => undefined);
+    this.nameCursor =
+      settings.nameStart ?? Math.floor(Math.random() * NAMES.length);
   }
 
   private compatibleEffort(
@@ -386,16 +392,21 @@ export class AgentManager extends EventEmitter {
     );
   }
 
-  // The name agent `id` goes by: the one it had, or the first of its
-  // look's names (then any other) that no other agent has had.
+  // The name agent `id` goes by: the one it had, or the pool's next name
+  // that no other agent has had (numbered once all 100 are taken).
   private nameFor(id: string): string {
     const had = this.names.get(id);
     if (had) return had;
     const taken = new Set(this.names.values());
-    const candidates = nameCandidates(id);
-    let name = candidates.find((n) => !taken.has(n));
+    let name: string | undefined;
+    for (let i = 0; i < NAMES.length && !name; i++) {
+      const next = NAMES[this.nameCursor % NAMES.length];
+      this.nameCursor = (this.nameCursor + 1) % NAMES.length;
+      if (!taken.has(next)) name = next;
+    }
+    const first = NAMES[this.nameCursor % NAMES.length];
     for (let n = 2; !name; n++) {
-      const numbered = `${candidates[0]} ${n}`;
+      const numbered = `${first} ${n}`;
       if (!taken.has(numbered)) name = numbered;
     }
     this.names.set(id, name);
@@ -973,13 +984,11 @@ export class AgentManager extends EventEmitter {
     return forgotten;
   }
 
-  // The made-up name a chat's lead had, if it is one of its own (its look's
-  // names, or the first one numbered) and no other agent goes by it.
+  // The made-up name a chat's lead had, if it is one of the pool's (maybe
+  // numbered) and no other agent goes by it.
   private adoptName(id: string, name: string | undefined): void {
     if (!name || this.names.has(id)) return;
-    const candidates = nameCandidates(id);
-    const numbered = name.replace(/ \d{1,3}$/, '');
-    if (!candidates.includes(name) && numbered !== candidates[0]) return;
+    if (!NAMES.includes(name.replace(/ \d{1,3}$/, ''))) return;
     if ([...this.names.values()].includes(name)) return;
     this.names.set(id, name);
   }

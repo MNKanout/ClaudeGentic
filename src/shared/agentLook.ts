@@ -1,7 +1,6 @@
 // What makes each agent recognisable, shared by the window (its voxel bot)
 // and the main process (its name): a hash of the agent's id picks one
-// signature item, and the name comes from that item, so the bot with a
-// propeller is called something like Whirly and the one with a leaf Sprout.
+// signature item for its bot, and its name comes from a pool of 100.
 
 export const ITEMS = [
   'antenna',
@@ -15,18 +14,112 @@ export const ITEMS = [
 ] as const;
 export type Item = (typeof ITEMS)[number] | 'crown';
 
-// Made-up names that go with each item. None is a word the app listens for
-// (yes, no, allow, deny, stop…), and none sounds like another.
-export const NAMES: Record<(typeof ITEMS)[number], readonly string[]> = {
-  antenna: ['Ping', 'Beacon', 'Radar', 'Sparky'],
-  cap: ['Scout', 'Skipper', 'Rookie', 'Buddy'],
-  headphones: ['Echo', 'Tempo', 'Remix', 'Riff'],
-  visor: ['Blaze', 'Dash', 'Comet', 'Flash'],
-  propeller: ['Whirly', 'Rotor', 'Breeze', 'Zephyr'],
-  leaf: ['Sprout', 'Fern', 'Clover', 'Juniper'],
-  flag: ['Rally', 'Banner', 'Marco', 'Atlas'],
-  bow: ['Ribbon', 'Poppy', 'Bijou', 'Daisy'],
-};
+// The names agents go by: made up, friendly, none a word the app listens
+// for (yes, no, allow, deny, stop, a mode…) and none like another. The app
+// hands them out in turn from a random place each run, so the first agent
+// isn't called the same thing every time.
+export const NAMES: readonly string[] = [
+  'Ping',
+  'Beacon',
+  'Radar',
+  'Sparky',
+  'Scout',
+  'Skipper',
+  'Rookie',
+  'Buddy',
+  'Echo',
+  'Tempo',
+  'Remix',
+  'Riff',
+  'Blaze',
+  'Dash',
+  'Comet',
+  'Flash',
+  'Whirly',
+  'Rotor',
+  'Breeze',
+  'Zephyr',
+  'Sprout',
+  'Fern',
+  'Clover',
+  'Juniper',
+  'Rally',
+  'Banner',
+  'Marco',
+  'Atlas',
+  'Ribbon',
+  'Poppy',
+  'Bijou',
+  'Daisy',
+  'Pixel',
+  'Nova',
+  'Orbit',
+  'Pebble',
+  'Mochi',
+  'Biscuit',
+  'Noodle',
+  'Pickle',
+  'Waffle',
+  'Sprocket',
+  'Gizmo',
+  'Widget',
+  'Bolt',
+  'Ziggy',
+  'Zippy',
+  'Nimbus',
+  'Cosmo',
+  'Astro',
+  'Rocket',
+  'Taffy',
+  'Maple',
+  'Hazel',
+  'Willow',
+  'Aspen',
+  'Cedar',
+  'Birch',
+  'Olive',
+  'Basil',
+  'Pepper',
+  'Ginger',
+  'Nutmeg',
+  'Cocoa',
+  'Mango',
+  'Kiwi',
+  'Plum',
+  'Berry',
+  'Lemon',
+  'Coral',
+  'Indigo',
+  'Saffron',
+  'Marble',
+  'Domino',
+  'Puzzle',
+  'Kazoo',
+  'Banjo',
+  'Bongo',
+  'Cello',
+  'Piccolo',
+  'Tango',
+  'Salsa',
+  'Rumba',
+  'Polka',
+  'Disco',
+  'Yoyo',
+  'Pogo',
+  'Jigsaw',
+  'Lantern',
+  'Compass',
+  'Anchor',
+  'Harbor',
+  'Meadow',
+  'Glacier',
+  'Canyon',
+  'Summit',
+  'Pancake',
+  'Muffin',
+  'Truffle',
+  'Sundae',
+];
 
 // FNV-1a: small, stable across runs and machines.
 export function hash(text: string): number {
@@ -41,15 +134,4 @@ export function hash(text: string): number {
 // The signature item an agent id always gets.
 export function itemFor(id: string): (typeof ITEMS)[number] {
   return ITEMS[(hash(id) >>> 8) % ITEMS.length];
-}
-
-// The names an agent may get, best first: its item's names (starting at one
-// its id picks), then every other name, for when those are taken.
-export function nameCandidates(id: string): string[] {
-  const item = itemFor(id);
-  const own = NAMES[item];
-  const start = (hash(id) >>> 16) % own.length;
-  const first = [...own.slice(start), ...own.slice(0, start)];
-  const rest = ITEMS.filter((i) => i !== item).flatMap((i) => NAMES[i]);
-  return [...first, ...rest];
 }

@@ -11,7 +11,7 @@ import {
   settleWaiting,
 } from './agentManager';
 import type { EffortLevel } from '../shared/types';
-import { nameCandidates } from '../shared/agentLook';
+import { NAMES } from '../shared/agentLook';
 import type { KeptThread } from './chatHistory';
 import { FakeSession, fakeQuery, tick } from './testing';
 
@@ -3564,8 +3564,8 @@ describe('AgentManager, a chat keeps its history', () => {
 
   it('keeps the name a restored lead had', () => {
     const { queryFn } = fakeQuery();
-    // Not its first name: another agent had that one at the time.
-    const name = nameCandidates('Chat')[2];
+    // Any name from the pool, whatever this run would hand out first.
+    const name = NAMES[7];
     const manager = new AgentManager(
       queryFn,
       settings(store({ ...saved(), name })),

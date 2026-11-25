@@ -111,7 +111,18 @@ export function supportedEffortsFor(
 
 export function modelDisplayName(models: ModelOption[], id?: string): string {
   if (!id) return 'Default';
-  return findModelOption(models, id)?.name ?? id;
+  return findModelOption(models, id)?.name ?? readableModelId(id);
+}
+
+// A full model id the list doesn't name, read the way people say it:
+// "claude-opus-5-5" is "Opus 5.5", "claude-fable-5-2[1m]" "Fable 5.2 (1M)".
+export function readableModelId(id: string): string {
+  const match =
+    /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i.exec(id);
+  if (!match) return id;
+  const [, family, major, minor, long] = match;
+  const name = family.charAt(0).toUpperCase() + family.slice(1).toLowerCase();
+  return `${name} ${major}${minor ? `.${minor}` : ''}${long ? ' (1M)' : ''}`;
 }
 
 export function withCurrentModel(

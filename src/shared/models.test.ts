@@ -80,6 +80,11 @@ describe('models helpers', () => {
     ).toBe('gemini-3.8-flash');
     expect(modelDisplayName(CLAUDE_FALLBACK_MODELS, undefined)).toBe('Default');
     expect(modelDisplayName(CLAUDE_FALLBACK_MODELS, 'sonnet')).toBe('Sonnet');
+    // A full id the list doesn't have, as people say it.
+    expect(modelDisplayName([], 'claude-opus-5-5')).toBe('Opus 5.5');
+    expect(modelDisplayName([], 'claude-fable-5-2[1m]')).toBe('Fable 5.2 (1M)');
+    expect(modelDisplayName([], 'claude-haiku-5-5-20261001')).toBe('Haiku 5.5');
+    expect(modelDisplayName([], 'some-other-model')).toBe('some-other-model');
     expect(
       withCurrentModel(CLAUDE_FALLBACK_MODELS, 'claude-custom-1').at(-1),
     ).toEqual({

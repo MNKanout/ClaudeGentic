@@ -182,7 +182,7 @@ describe('the sidebar', () => {
           { name: 'billing', path: '/Users/me/dev/billing' },
           {
             name: 'JobAgento',
-            path: '/Users/me/.claude/voice-orchestrator/jobagento',
+            path: '/Users/me/.claude/claudegentic/jobagento',
             chat: true,
             plugin: 'jobagento@jobagento',
           },

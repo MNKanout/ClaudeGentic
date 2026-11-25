@@ -1,7 +1,7 @@
 // Each chat's history, kept so it outlasts its lead's session and the app:
 // the thread the chat pane shows, and the Claude session to pick up again.
 //
-//   ~/.claude/voice-orchestrator/.history/<chat folder name>.json
+//   ~/.claude/claudegentic/.history/<chat folder name>.json
 //
 // With the chats, as the user asked, but never inside a chat's own folder:
 // that folder is its agent's workspace, so an agent (or a tool call a web

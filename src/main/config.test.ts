@@ -347,8 +347,8 @@ describe('files from the version with Google agents', () => {
   });
 
   it('keeps the Claude login folder inside the app folder', () => {
-    expect(claudeDataDir('/Users/me/.voice-orchestrator')).toBe(
-      '/Users/me/.voice-orchestrator/claude',
+    expect(claudeDataDir('/Users/me/.claudegentic')).toBe(
+      '/Users/me/.claudegentic/claude',
     );
   });
 });
@@ -480,7 +480,7 @@ describe('linkUserClaudeMd', () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'vo-claudemd-'));
     mkdirSync(path.join(home, '.claude'));
     const source = path.join(home, '.claude', 'CLAUDE.md');
-    const claudeDir = path.join(home, '.voice-orchestrator', 'claude');
+    const claudeDir = path.join(home, '.claudegentic', 'claude');
     const link = path.join(claudeDir, 'CLAUDE.md');
     return { home, source, claudeDir, link };
   }

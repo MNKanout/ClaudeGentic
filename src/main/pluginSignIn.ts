@@ -122,13 +122,13 @@ export class SignInStore {
 export class NeedsSignIn extends Error {
   constructor(server: string) {
     super(
-      `Not signed in to ${server}. The user can sign in from the Plugins view in the Voice Orchestrator app.`,
+      `Not signed in to ${server}. The user can sign in from the Plugins view in the ClaudeGentic app.`,
     );
     this.name = 'NeedsSignIn';
   }
 }
 
-const CLIENT_NAME = 'Voice Orchestrator';
+const CLIENT_NAME = 'ClaudeGentic';
 
 // The login of one server, as the MCP library uses it. Without
 // `interactive` (agents' connections) it only uses and refreshes a saved
@@ -280,7 +280,7 @@ async function callbackServer(expected: string): Promise<{
       code
         ? PAGE(
             'Signed in',
-            'You can close this tab and go back to Voice Orchestrator.',
+            'You can close this tab and go back to ClaudeGentic.',
           )
         : PAGE('Sign-in stopped', 'You can close this tab.'),
     );

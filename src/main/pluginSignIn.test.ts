@@ -263,7 +263,7 @@ describe('signing in to a plugin’s online server', () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual([SIGN_IN_TOOL]);
     expect(tools[0].description).toContain(
-      'sign in from the Plugins view in the Voice Orchestrator app',
+      'sign in from the Plugins view in the ClaudeGentic app',
     );
     const result = await client.callTool({ name: SIGN_IN_TOOL, arguments: {} });
     expect(result.isError).toBe(true);
@@ -322,5 +322,34 @@ describe('signing in to a plugin’s online server', () => {
         tokens: { access_token: 'x', token_type: 'bearer' },
       }),
     ).toThrow("keychain isn't available");
+  });
+
+  // The keychain key follows the app's name, so a sign-in kept before the
+  // app was renamed can't be read any more: signed out, quietly, once.
+  it('treats a sign-in it can no longer decrypt as signed out', () => {
+    const file = path.join(dir, 'old.json');
+    new SignInStore(file, cipher).update(KEY, remote.url, {
+      tokens: { access_token: 'old', token_type: 'bearer' },
+    });
+    let reads = 0;
+    const renamed = new SignInStore(file, {
+      ...cipher,
+      decrypt: () => {
+        reads += 1;
+        throw new Error('Error while decrypting the ciphertext');
+      },
+    });
+    for (let i = 0; i < 3; i++) {
+      expect(renamed.signedIn(KEY, remote.url)).toBe(false);
+      expect(renamed.get(KEY, remote.url)).toBeUndefined();
+    }
+    expect(reads).toBe(1);
+    // Signing in again replaces the old file.
+    renamed.update(KEY, remote.url, {
+      tokens: { access_token: 'new', token_type: 'bearer' },
+    });
+    expect(
+      new SignInStore(file, cipher).get(KEY, remote.url)?.tokens?.access_token,
+    ).toBe('new');
   });
 });

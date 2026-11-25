@@ -1,9 +1,9 @@
 {
-  "name": "voice-orchestrator",
-  "productName": "Voice Orchestrator",
+  "name": "claudegentic",
+  "productName": "ClaudeGentic",
   "version": "1.0.0",
   "private": true,
-  "description": "Personal voice orchestrator for Claude Code agents",
+  "description": "Personal voice app for Claude Code agents",
   "keywords": [],
   "license": "UNLICENSED",
   "author": {

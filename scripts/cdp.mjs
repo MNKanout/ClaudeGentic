@@ -1,4 +1,4 @@
-// Evaluate a JS expression in the Voice Orchestrator window over the Chrome
+// Evaluate a JS expression in the ClaudeGentic window over the Chrome
 // DevTools Protocol. Usage: node scripts/cdp.mjs '<expression>'
 const port = 9333;
 const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();

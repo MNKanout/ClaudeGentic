@@ -65,7 +65,7 @@ export async function connectRemote(
           authProvider: login,
           requestInit,
         });
-  const client = new Client({ name: 'voice-orchestrator', version: '1.0.0' });
+  const client = new Client({ name: 'claudegentic', version: '1.0.0' });
   await client.connect(transport);
   return client;
 }

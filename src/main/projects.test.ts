@@ -66,8 +66,8 @@ describe('projectList', () => {
 describe('checkProjectFolder', () => {
   it('refuses the home folder, a folder holding it, the app and Claude folders, and duplicates', () => {
     const home = tempDir('vo-home-');
-    const appDir = path.join(home, '.voice-orchestrator');
-    for (const dir of ['dev/billing', '.voice-orchestrator/claude', '.claude'])
+    const appDir = path.join(home, '.claudegentic');
+    for (const dir of ['dev/billing', '.claudegentic/claude', '.claude'])
       mkdirSync(path.join(home, dir), { recursive: true });
     const billing = path.join(home, 'dev/billing');
     symlinkSync(billing, path.join(home, 'billing-link'));
@@ -85,6 +85,21 @@ describe('checkProjectFolder', () => {
     expect(
       checkProjectFolder(path.join(home, '.claude'), [], home, appDir),
     ).toContain('Agents may not work in or around');
+    // Both chats folders, the new one and the one from before the rename.
+    for (const chats of ['claudegentic', 'voice-orchestrator']) {
+      const dir = path.join(home, '.claude', chats);
+      mkdirSync(dir);
+      expect(checkProjectFolder(dir, [], home, appDir)).toContain(
+        'Agents may not work in or around ~/.claude',
+      );
+    }
+    // The app's folder from before the rename, if it couldn't be moved.
+    const oldApp = path.join(home, '.voice-orchestrator');
+    mkdirSync(path.join(oldApp, 'claude'), { recursive: true });
+    for (const dir of [oldApp, path.join(oldApp, 'claude')])
+      expect(checkProjectFolder(dir, [], home, appDir)).toContain(
+        'Agents may not work in or around ~/.voice-orchestrator',
+      );
     expect(
       checkProjectFolder(path.join(home, 'nope'), [], home, appDir),
     ).toContain('does not exist');

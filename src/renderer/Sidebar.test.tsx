@@ -226,7 +226,7 @@ describe('the top of the sidebar', () => {
     );
     // The bar holds only the name, so it keeps one height across the window.
     expect(html).toMatch(
-      /<div class="sidebar-brand top-bar"><div class="brand-row">[\s\S]*?Voice Orchestrator<\/span><\/div><\/div><div class="brand-provider">/,
+      /<div class="sidebar-brand top-bar"><div class="brand-row">[\s\S]*?ClaudeGentic<\/span><\/div><\/div><div class="brand-provider">/,
     );
     expect(html).toContain('<span class="plan-chip">Max</span>');
   });

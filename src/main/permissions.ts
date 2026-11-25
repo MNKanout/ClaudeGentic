@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Options, PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import type { Mode } from '../shared/types';
-import { configDir, expandHome } from './config';
+import { configDir, expandHome, oldConfigDir } from './config';
 
 export const SDK_MODE: Record<Mode, PermissionMode> = {
   manual: 'default',
@@ -357,14 +357,14 @@ export const HOME_TOOL_PATHS = [
 // (readAllowRules), where the app's other rules are.
 export function boundaryOptions(
   cwd: string,
-  protectedDir?: string,
+  protectedDir?: string | string[],
   home = os.homedir(),
   exists: (p: string) => boolean = existsSync,
   readDirs: string[] = [],
   resolve: (p: string) => string[] = realSpellings,
 ): Pick<Options, 'sandbox' | 'settings'> {
   const tools = HOME_TOOL_PATHS.map((p) => path.join(home, p)).filter(exists);
-  const protectedPaths = protectedDir ? [protectedDir] : [];
+  const protectedPaths = [protectedDir ?? []].flat();
   return {
     sandbox: {
       enabled: true,
@@ -519,7 +519,8 @@ export function isOwnToolOutput(
 
 // Why a folder can't be the workspace (undefined: it can). Agents could reach
 // everything in it, so it may not be the home folder or hold it, and it may
-// not hold, or be inside, the app's own folder or Claude Code's.
+// not hold, or be inside, the app's own folder (also its folder from before
+// the rename, which may still hold the old login) or Claude Code's.
 export function checkWorkspace(
   dir: string,
   home = os.homedir(),
@@ -538,6 +539,7 @@ export function checkWorkspace(
     return 'Pick a smaller folder, such as ~/dev: this one holds your whole home folder.';
   for (const off of [
     appDir,
+    oldConfigDir(home),
     path.join(home, '.claude'),
     path.join(home, '.gemini'),
   ]) {

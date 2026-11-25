@@ -10,7 +10,8 @@ import {
   shell,
   systemPreferences,
 } from 'electron';
-import { realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 import {
@@ -38,6 +39,7 @@ import {
   type QueryFn,
   type ThreadStore,
 } from './main/agentManager';
+import { moveToNewName } from './main/appRename';
 import { checkClaudeAuth, signInClaude, signOutClaude } from './main/auth';
 import { Commands } from './main/commands';
 import {
@@ -50,6 +52,7 @@ import {
   configPath,
   loadConfig,
   modelConfig,
+  oldConfigDir,
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
@@ -136,10 +139,43 @@ if (TEST_AUDIO) {
 // One switch: a second disable-features would replace the first.
 app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 
+// Automated tests get a fresh folder of their own for everything the app
+// keeps: Electron's data (it must be set before the app is ready), and the
+// config and chats unless the test gives its own. They never write into the
+// user's real folders: a config made at ~/.claudegentic by a test run would
+// also stop the real one from ever moving there (appRename.ts never merges).
+const TEST_DIR = TEST_MODE
+  ? realpathSync(mkdtempSync(path.join(os.tmpdir(), 'claudegentic-test-')))
+  : undefined;
+if (TEST_DIR) {
+  const userData = path.join(TEST_DIR, 'user-data');
+  mkdirSync(userData);
+  app.setPath('userData', userData);
+  setChatsRootForTests(
+    process.env.VO_TEST_CHATS || path.join(TEST_DIR, 'chats'),
+  );
+}
+// The app was renamed: move its folders from the old name, once, before
+// anything below reads them (appRename.ts). Never in automated tests. A
+// problem never stops the app: it starts with the new folders.
+try {
+  moveToNewName({
+    home: os.homedir(),
+    appData: app.getPath('appData'),
+    userData: app.getPath('userData'),
+    testMode: TEST_MODE,
+  });
+} catch (err) {
+  console.warn(`Could not move the app's folders to its new name: ${err}`);
+}
+
 // Read at startup. The Settings panel saves its changes back; most other
 // fields take effect when the app restarts. Automated tests may point at
 // their own config file.
-const CONFIG_FILE = (TEST_MODE && process.env.VO_TEST_CONFIG) || configPath();
+const CONFIG_FILE = TEST_DIR
+  ? process.env.VO_TEST_CONFIG ||
+    path.join(TEST_DIR, '.claudegentic', 'config.json')
+  : configPath();
 const APP_DIR = path.dirname(CONFIG_FILE);
 const CLAUDE_DIR = claudeDataDir(APP_DIR);
 // The Claude folder agents and the orchestrator run with. Automated tests
@@ -162,9 +198,6 @@ let configError = loaded.error;
 // The projects the user added, and the chats (folders the app made);
 // agents only ever work inside one of them.
 const projects = () => projectList(config.projects);
-// Automated tests keep their chats in a folder of their own.
-if (TEST_MODE && process.env.VO_TEST_CHATS)
-  setChatsRootForTests(process.env.VO_TEST_CHATS);
 // Each chat's history, kept with the chats (chatHistory.ts). An automated
 // test without a chats folder of its own keeps none.
 const chatHistory =
@@ -427,8 +460,12 @@ async function startCore(): Promise<void> {
     limits: planLimits,
     globalMode: config.defaultPermissionMode,
     projectModes,
-    // Agents may not touch the app folder (config and the Claude login).
-    protectedDir: APP_DIR,
+    // Agents may not touch the app folder (config and the Claude login), nor
+    // its folder from before the rename while that is still there: one that
+    // couldn't be moved may still hold the old config, login and sign-ins.
+    protectedDir: existsSync(oldConfigDir())
+      ? [APP_DIR, oldConfigDir()]
+      : APP_DIR,
     claudeConfigDir: RUN_CLAUDE_DIR,
     maxAgents: () => config.maxAgents,
     agentModel,
@@ -1306,7 +1343,7 @@ const createWindow = () => {
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
-    title: 'Voice Orchestrator',
+    title: 'ClaudeGentic',
     // On a Mac, no title bar of its own: the app's top bar takes its place.
     ...windowChrome(process.platform, config.uiScale),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0c16' : '#f6f6fc',

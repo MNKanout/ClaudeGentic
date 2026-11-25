@@ -205,8 +205,9 @@ export type ModeSettings = {
   globalMode: Mode;
   // Per-project modes from the config file.
   projectModes: Record<string, Mode>;
-  // Agents may never touch this folder (it holds the config file).
-  protectedDir?: string;
+  // Agents may never touch this folder (it holds the config file), or these
+  // folders (also the app's folder from before its rename).
+  protectedDir?: string | string[];
   // Isolated Claude config directory (CLAUDE_CONFIG_DIR) for standalone login.
   claudeConfigDir?: string;
   // The deny and ask rules from Claude's settings for an agent in `cwd`.
@@ -294,7 +295,7 @@ const CANCELLED_MESSAGE = 'The request was cancelled.';
 const NO_QUESTIONS_MESSAGE =
   "The user can't answer questions here. Make a sensible choice and continue, or say in your reply what you need from them.";
 const PROTECTED_MESSAGE =
-  "The voice orchestrator's own settings are off limits to agents.";
+  "ClaudeGentic's own settings are off limits to agents.";
 const OUTSIDE_MESSAGE =
   "That is outside this agent's folder. Agents can only read and change files in the folder they were started in.";
 // Not a no: the request waited under a stricter mode, so the agent makes the
@@ -319,7 +320,7 @@ export class AgentManager extends EventEmitter {
   private limits?: PlanLimits;
   private modelOverrides = new Map<string, string>();
   private effortOverrides = new Map<string, EffortLevel>();
-  private protectedDir?: string;
+  private protectedDirs: string[];
   private claudeConfigDir?: string;
   private leavesExemptDir: string | null | undefined;
   private rules: (cwd: string) => Rules;
@@ -350,7 +351,7 @@ export class AgentManager extends EventEmitter {
         mode,
       ]),
     );
-    this.protectedDir = settings.protectedDir;
+    this.protectedDirs = [settings.protectedDir ?? []].flat();
     this.claudeConfigDir = settings.claudeConfigDir;
     // With the app's own Claude folder, ~/.claude is outside like any other
     // folder; without it (tests), ~/.claude is left to the SDK's checks.
@@ -880,7 +881,7 @@ export class AgentManager extends EventEmitter {
         // Locked inside `cwd`: file tools and shell commands alike.
         ...boundaryOptions(
           cwd,
-          this.protectedDir,
+          this.protectedDirs,
           undefined,
           undefined,
           run.readDirs,
@@ -1429,13 +1430,13 @@ export class AgentManager extends EventEmitter {
     input: Record<string, unknown>,
     cwd: string,
   ): boolean {
-    if (!this.protectedDir) return false;
+    if (!this.protectedDirs.length) return false;
     if (readsInside(toolName, input, agent.readDirs, cwd)) return false;
     const checked =
       typeof input.command === 'string'
         ? { ...input, command: withoutReadDirs(input.command, agent.readDirs) }
         : input;
-    return touchesDir(checked, this.protectedDir, cwd);
+    return this.protectedDirs.some((dir) => touchesDir(checked, dir, cwd));
   }
 
   // A call of a helper that set its own looser mode (the guard sent it here
@@ -2085,7 +2086,7 @@ export function settleWaiting(activity: ActivityEntry[]): ActivityEntry[] {
 // its report to the user; it hands parts to its own helpers (Claude Code's
 // sub agents), whose full results come back to it.
 export function leadBrief(project: string): string {
-  return `You are the lead agent for "${project}" in Voice Orchestrator, a voice app. The user talks to a main orchestrator, which hands work to one lead per project or chat: you. Messages come from the user directly, or from the orchestrator on their behalf.
+  return `You are the lead agent for "${project}" in ClaudeGentic, a voice app. The user talks to a main orchestrator, which hands work to one lead per project or chat: you. Messages come from the user directly, or from the orchestrator on their behalf.
 - For work that splits into independent parts, or needs a fresh context, hand those parts to helpers with the Agent tool. They work in this same folder, and their full results come back to you. Do small or tightly linked work yourself.
 - When you finish a piece of work (not a quick answer), end your reply with a short report in plain words:
   Findings: what you found or did, the important parts only.

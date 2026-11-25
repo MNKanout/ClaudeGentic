@@ -1402,6 +1402,12 @@ describe('parseModeCommand: more ways to say it', () => {
       'set the jobagento chat to auto please',
       { target: 'jobagento', mode: 'auto' },
     ],
+    // The app and the boss call them leads, so the user does too.
+    [
+      'set the vo sandbox lead to auto please',
+      { target: 'vo-sandbox', mode: 'auto' },
+    ],
+    ['set the Atlas lead to auto', atlas],
     ['set billing to manuel', { target: 'billing', mode: 'manual' }],
     ['manual mode for everyone', { target: ALL, mode: 'manual' }],
     ['everything in manual mode', { target: ALL, mode: 'manual' }],

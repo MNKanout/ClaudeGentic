@@ -187,13 +187,15 @@ export function AgentCard({
       data-testid={`card-${agent.id}`}
       onClick={onCardClick}
       title={
-        stopped
-          ? 'This agent has stopped. Start it again to give it more work.'
-          : inFlow
-            ? undefined
-            : targeted
-              ? 'Talking to this agent. Click to go back to the orchestrator.'
-              : 'Click to talk to this agent directly.'
+        stopped && agent.restored
+          ? 'Kept from before the app restarted. Write to its chat to go on.'
+          : stopped
+            ? 'This agent has stopped. Start it again to give it more work.'
+            : inFlow
+              ? undefined
+              : targeted
+                ? 'Talking to this agent. Click to go back to the orchestrator.'
+                : 'Click to talk to this agent directly.'
       }
     >
       <header className="card-header">
@@ -316,7 +318,18 @@ export function AgentCard({
       ))}
 
       <footer className="card-footer">
-        {stopped ? (
+        {stopped && agent.restored ? (
+          // From before the app restarted: a message in its chat goes on
+          // with the conversation.
+          <button
+            type="button"
+            className="card-footer-btn"
+            onClick={() => window.api.setTarget({ project: agent.project })}
+            data-testid="open-chat"
+          >
+            <span>Open chat</span>
+          </button>
+        ) : stopped ? (
           <button
             type="button"
             className="card-footer-btn"

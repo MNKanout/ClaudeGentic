@@ -373,6 +373,30 @@ export function leavesDir(
   return false;
 }
 
+// True if a file tool's path names a file inside `dir` (however it is
+// spelled), and no part of it below `dir` is hidden: a hidden file or
+// folder (.git, .claude, .mcp.json…) is where settings and hooks live, which
+// even Accept edits leaves to the user.
+export function editsInside(
+  input: Record<string, unknown>,
+  dir: string,
+  home = os.homedir(),
+): boolean {
+  const file = input.file_path ?? input.notebook_path;
+  if (typeof file !== 'string' || leavesDir(input, dir, dir, home, null))
+    return false;
+  const target = realPath(dir, '/', home);
+  return [realPath(file, dir, home), osRealPath(file, dir, home)].every(
+    (resolved) => {
+      const relative = path.relative(target, resolved);
+      return (
+        relative !== '' &&
+        relative.split(path.sep).every((part) => !part.startsWith('.'))
+      );
+    },
+  );
+}
+
 // True if a Read is of the agent's own saved tool output: Claude Code saves
 // a long output in <claude folder>/projects/<folder>/<session id>/tool-results/
 // and has the agent read it back. Only that session's folder counts, so an
@@ -597,7 +621,8 @@ export function projectKey(name: string): string {
 
 // The ways a spoken name may be meant: "the billing agent back" may be
 // "billing", "the billing agent", "billing agent back"… ("back" in "switch
-// billing back to manual" is not part of the name).
+// billing back to manual" is not part of the name, nor "chat" in "the
+// jobagento chat").
 function nameForms(spoken: string): string[] {
   const forms = new Set<string>();
   for (const the of [false, true])
@@ -606,7 +631,7 @@ function nameForms(spoken: string): string[] {
         let name = spoken;
         if (the) name = name.replace(/^the /, '');
         if (back) name = name.replace(/ back$/, '');
-        if (agent) name = name.replace(/ (agent|agents|project)$/, '');
+        if (agent) name = name.replace(/ (agent|agents|project|chat)$/, '');
         forms.add(name);
       }
   return [...forms];
@@ -649,41 +674,145 @@ export function parseAnswer(
   return { allow: named[1] === 'allow' || named[1] === 'approve', project };
 }
 
-export type ModeCommand =
-  | { target: string; mode: Mode }
-  | { target: undefined; mode: Mode };
+// `target` is a project (every running agent of it), ALL for everything, or
+// undefined when the name matches no agent. `byName`: it was one agent's
+// made-up name ("Atlas"), so it means that agent only.
+export type ModeCommand = {
+  target: string | undefined;
+  mode: Mode;
+  byName?: boolean;
+};
 
+// How each mode is said, with the spellings speech-to-text gives it ("odo",
+// "oto", "audo" and "otto" are how it often writes "auto"). "the" before it
+// and "mode" after it may be left out.
 const MODE_WORDS: [RegExp, Mode][] = [
-  [/^manual( mode)?$/, 'manual'],
-  [/^(accept|except|expect)(ing)? (all )?edits?( mode)?$/, 'acceptEdits'],
-  [/^(auto|automatic|otto)( mode)?$/, 'auto'],
-  [/^by ?pass( mode)?$/, 'bypass'],
+  [/^(manual|manuel|manually)$/, 'manual'],
+  [
+    /^(accept|accepts|accepted|except|expect)(ing)? (all )?(edit|edits|its|it's)$/,
+    'acceptEdits',
+  ],
+  [/^(auto|automatic|otto|odo|oto|audo)$/, 'auto'],
+  [/^(by|bye|bi) ?pass$/, 'bypass'],
 ];
+
+function modeWord(said: string): Mode | undefined {
+  const words = said.replace(/^the /, '').replace(/ mode$/, '');
+  return MODE_WORDS.find(([pattern]) => pattern.test(words))?.[1];
+}
 
 export const ALL = '*';
 
-// "switch <project> to <mode>", "set everything to <mode> mode". The whole
-// turn must be the command, and short. `target` is the project, ALL for
-// everything, or undefined when the name matches no agent. Returns undefined
-// for anything that isn't a mode command.
-export function parseModeCommand(
-  text: string,
+// Polite words around a command ("can you…", "…now"; "please" and "thanks"
+// are already gone, see normalise). They don't count towards its length.
+const LEAD_IN =
+  /^(hey|hi|ok|okay|so|now|just|can you|could you|would you|will you)( |$)/;
+const TRAIL = /( |^)(now|right now|for me)$/;
+
+function withoutPoliteWords(words: string): string {
+  for (let text = words; ; ) {
+    const next = text.replace(LEAD_IN, '').replace(TRAIL, '').trim();
+    if (next === text) return text;
+    text = next;
+  }
+}
+
+// The agent whose made-up name the user said ("Atlas"), if exactly one has
+// it. `names`: each agent's name, to its id.
+function matchName(
+  spoken: string,
+  names: Record<string, string>,
+): string | undefined {
+  const entries = Object.entries(names);
+  const found = new Set(
+    nameForms(spoken).flatMap((form) => {
+      const key = projectKey(form);
+      const ids = key
+        ? entries
+            .filter(([name]) => projectKey(name) === key)
+            .map(([, id]) => id)
+        : [];
+      return ids.length === 1 ? ids : [];
+    }),
+  );
+  return found.size === 1 ? [...found][0] : undefined;
+}
+
+// Who a spoken name means: everything, a project or chat, or one agent by
+// its name. A name that could be a project and another agent's name means
+// no one: never a guess.
+function matchTarget(
+  spoken: string,
   projects: string[],
-): ModeCommand | undefined {
-  const words = normalise(text);
-  if (words.split(' ').length > 10) return undefined;
-  const match =
-    /^(switch|set|put|change|turn) (.+?) (to|into|in|on) (.+)$/.exec(words);
-  if (!match) return undefined;
-  const mode = MODE_WORDS.find(([pattern]) => pattern.test(match[4]))?.[1];
-  if (!mode) return undefined;
+  names: Record<string, string>,
+): Pick<ModeCommand, 'target' | 'byName'> | undefined {
   // "switch everything back to manual"
-  const who = match[2];
   if (
-    nameForms(who).some((name) =>
+    nameForms(spoken).some((name) =>
       /^(everything|all|all agents|every agent|everyone|everybody)$/.test(name),
     )
   )
-    return { target: ALL, mode };
-  return { target: matchProject(who, projects), mode };
+    return { target: ALL };
+  const project = matchProject(spoken, projects);
+  const named = matchName(spoken, names);
+  if (project && named && project !== named) return undefined;
+  if (project) return { target: project };
+  if (named) return { target: named, byName: true };
+  return undefined;
+}
+
+const VERBS = new Set(['switch', 'set', 'put', 'change', 'turn', 'move']);
+const TO = new Set(['to', 'into', 'in', 'on', 'onto']);
+
+// A mode command: the whole turn, and short. "switch <name> to <mode>" (or
+// set, put, change, turn, move), "make <name> <mode>", "use <mode> for
+// <name>", "<mode> for <name>", "<name> in <mode>"; polite words around it
+// are fine ("can you put Atlas in auto mode please"). The name is a
+// project's or chat's, an agent's made-up name, or everything. Only the
+// first form, a verb then the name, counts with a name that matches no
+// agent (target undefined, so the app says so); the others are ordinary
+// enough that such a turn is the orchestrator's. Returns undefined for
+// anything that isn't a mode command.
+export function parseModeCommand(
+  text: string,
+  projects: string[],
+  names: Record<string, string> = {},
+): ModeCommand | undefined {
+  const words = withoutPoliteWords(normalise(text)).split(' ');
+  if (words.length < 2 || words.length > 10) return undefined;
+  const said = (from: number, to = words.length) =>
+    words.slice(from, to).join(' ');
+
+  if (VERBS.has(words[0]))
+    for (let i = 2; i < words.length - 1; i++) {
+      if (!TO.has(words[i])) continue;
+      const mode = modeWord(said(i + 1));
+      if (mode)
+        return {
+          mode,
+          ...(matchTarget(said(1, i), projects, names) ?? {
+            target: undefined,
+          }),
+        };
+    }
+
+  // [who, mode] as each looser form would split the turn, in order.
+  const readings: [string, string][] = [];
+  for (let i = 1; i < words.length; i++) {
+    if (words[0] === 'make' && i >= 2) readings.push([said(1, i), said(i)]);
+    if (
+      words[0] === 'use' &&
+      i >= 2 &&
+      (words[i] === 'for' || words[i] === 'on')
+    )
+      readings.push([said(i + 1), said(1, i)]);
+    if (words[i] === 'for') readings.push([said(i + 1), said(0, i)]);
+    if (TO.has(words[i])) readings.push([said(0, i), said(i + 1)]);
+  }
+  for (const [who, how] of readings) {
+    const mode = who && how ? modeWord(how) : undefined;
+    const target = mode && matchTarget(who, projects, names);
+    if (mode && target) return { mode, ...target };
+  }
+  return undefined;
 }

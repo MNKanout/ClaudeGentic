@@ -227,10 +227,15 @@ export class Commands {
       given.epoch !== undefined && this.isEcho(text)
         ? { ...given, overlap: true }
         : given;
-    const agents = this.manager.list().map((agent) => agent.id);
+    const list = this.manager.list();
+    const agents = list.map((agent) => agent.id);
     const answer = parseAnswer(text, agents);
     if (answer) return this.onAnswer(answer, turn);
-    const command = parseModeCommand(text, agents);
+    // A mode command may name an agent by its made-up name ("Atlas").
+    const names = Object.fromEntries(
+      list.filter((agent) => agent.name).map((agent) => [agent.name, agent.id]),
+    );
+    const command = parseModeCommand(text, agents, names);
     if (command) {
       this.onMode(command, turn);
       return true;
@@ -334,19 +339,22 @@ export class Commands {
       return;
     }
 
-    // "billing 2" is one agent; "billing" is every running agent of the
-    // project. A stopped agent's mode is not changed.
+    // "billing 2" and "Atlas" (an agent's name) are one agent; "billing" is
+    // every running agent of the project. A stopped agent's mode is not
+    // changed. Its helpers follow it (Claude Code switches them too).
     const list = this.manager.list();
     const running = (a: AgentView) =>
       a.status !== 'stopped' && a.status !== 'error';
     const matched = list.find((a) => a.id === target);
     const targets =
-      matched && matched.id !== matched.project
+      matched && (command.byName || matched.id !== matched.project)
         ? [matched].filter(running).map((a) => a.id)
         : list
             .filter((a) => a.project === target && running(a))
             .map((a) => a.id);
-    if (!targets.length) return this.reply(LINES.stoppedAgent(target));
+    // Said back the way the user named it.
+    const said = command.byName && matched ? matched.name : target;
+    if (!targets.length) return this.reply(LINES.stoppedAgent(said));
 
     if (
       turn.overlap &&
@@ -357,7 +365,7 @@ export class Commands {
     for (const id of targets) {
       this.manager.setAgentMode(id, mode, 'voice');
     }
-    this.reply(LINES.modeSet(target, mode));
+    this.reply(LINES.modeSet(said, mode));
   }
 
   private waiting(id: string): ApprovalView[] {

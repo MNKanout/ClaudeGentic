@@ -21,7 +21,7 @@ import { cueFor, playCue } from './cues';
 import { voiceShortcut } from './shortcuts';
 import { PanelLeftIcon, PanelRightIcon, SparkleIcon } from './icons';
 import { PanelResizer, usePanelWidth, useWindowWidth } from './PanelResizer';
-import { maxWidth, shownWidths } from './panelWidths';
+import { dragMax, shownWidths } from './panelWidths';
 import { usePersistentFlag } from './usePersistentFlag';
 import { type MicStatus, VoiceClient } from './voiceClient';
 
@@ -265,13 +265,14 @@ export function App() {
           }`
         : `${visibleAgents.length} subagent${visibleAgents.length === 1 ? '' : 's'} · idle`;
 
-  const shown = shownWidths({
+  const panelState = {
     sidebar: sidebarWidth,
     chat: chatWidth,
     sidebarFolded,
     chatFolded,
     windowWidth,
-  });
+  };
+  const shown = shownWidths(panelState);
   // Folded panels are 0 here too, so these never undo the folding.
   const panelWidths = {
     '--sidebar-w': `${shown.sidebar}px`,
@@ -307,7 +308,7 @@ export function App() {
           panel="sidebar"
           label="Resize the sidebar"
           width={shown.sidebar}
-          max={maxWidth('sidebar', shown.chat, windowWidth)}
+          max={dragMax('sidebar', panelState)}
           onResize={setSidebarWidth}
           onReset={() => setSidebarWidth(undefined, true)}
         />
@@ -491,7 +492,7 @@ export function App() {
           panel="chat"
           label="Resize the chat"
           width={shown.chat}
-          max={maxWidth('chat', shown.sidebar, windowWidth)}
+          max={dragMax('chat', panelState)}
           onResize={setChatWidth}
           onReset={() => setChatWidth(undefined, true)}
         />

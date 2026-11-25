@@ -268,14 +268,16 @@ code {
 
 /* The lines between the panels, to drag. Out of the grid: each sits on its
    panel's edge, with a wider hit area than the thin line it shows. Under
-   dropdown menus (z-index 50), over the code editor. */
+   dropdown menus (z-index 50), over the code editor. The hit area reaches
+   only rightwards from the border: scrollbars sit on the right edge of the
+   sidebar and of the middle (the code editor's too), just left of each
+   border, and grabbing one should scroll, not resize. */
 .panel-resizer {
   position: absolute;
   top: 0;
   bottom: 0;
   z-index: 30;
   width: 9px;
-  transform: translateX(-50%);
   cursor: col-resize;
   touch-action: none;
   outline: none;
@@ -294,9 +296,8 @@ code {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
+  left: 0;
   width: 2px;
-  transform: translateX(-50%);
   background: var(--accent);
   opacity: 0;
   transition: opacity var(--transition);

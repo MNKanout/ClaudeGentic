@@ -72,14 +72,18 @@ export function PanelResizer({
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
-    const moved = event.clientX - d.startX;
-    if (moved !== 0) d.moved = true;
-    d.last = dragWidth(panel, d.startWidth, moved, max);
-    onResize(d.last, false);
+    const next = dragWidth(panel, d.startWidth, event.clientX - d.startX, max);
+    // Only a real change touches your pick: pushing against the limit
+    // leaves it alone.
+    if (next === d.last) return;
+    d.last = next;
+    d.moved = true;
+    onResize(next, false);
   };
 
-  // A plain click (no move) changes nothing, so it can't make a width the
-  // window squeezed into your pick.
+  // A plain click, or a drag that never moved the line (say one pushed
+  // against the limit), changes nothing, so it can't make a width the window
+  // squeezed into your pick.
   const endDrag = () => {
     const d = drag.current;
     if (!d) return;
@@ -97,7 +101,9 @@ export function PanelResizer({
           : 0;
     if (!step) return;
     event.preventDefault();
-    onResize(dragWidth(panel, width, step, max), true);
+    // A key press that can't move the line keeps your pick as it is.
+    const next = dragWidth(panel, width, step, max);
+    if (next !== width) onResize(next, true);
   };
 
   return (

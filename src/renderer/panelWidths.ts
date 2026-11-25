@@ -81,6 +81,21 @@ export function maxWidth(
   return Math.max(min, Math.min(max, windowWidth - otherShown - MIDDLE_MIN));
 }
 
+// The widest a panel can be dragged in this layout. The chat gives way
+// first, so the sidebar's limit counts only the room the chat must keep (its
+// minimum), not the width it shows now: measured against the shown width,
+// the limit would drop each time a narrower sidebar let the chat grow back,
+// and you couldn't drag the sidebar back to where you started. The sidebar
+// gives way only once the chat is at its minimum, so the chat's limit can
+// use the sidebar as shown.
+export function dragMax(panel: Panel, state: PanelState): number {
+  if (panel === 'sidebar') {
+    const chatKeeps = state.chatFolded ? 0 : PANEL_LIMITS.chat.min;
+    return maxWidth('sidebar', chatKeeps, state.windowWidth);
+  }
+  return maxWidth('chat', shownWidths(state).sidebar, state.windowWidth);
+}
+
 // The width while dragging: the sidebar's line moves with the pointer, the
 // chat's line too, so dragging it left makes the chat wider.
 export function dragWidth(

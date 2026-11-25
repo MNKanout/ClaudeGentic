@@ -3,6 +3,7 @@ import {
   MIDDLE_MIN,
   clampWidth,
   defaultWidth,
+  dragMax,
   dragWidth,
   maxWidth,
   parseWidth,
@@ -96,6 +97,47 @@ describe('panel widths', () => {
     expect(maxWidth('chat', 236, 1200)).toBe(544);
     // No room at all: still the panel's minimum, never less.
     expect(maxWidth('chat', 420, 700)).toBe(300);
+  });
+
+  it('lets the sidebar be dragged back after narrowing it while the chat is squeezed', () => {
+    // Your chat of 640 is squeezed to 1280 - 236 - 420 = 624.
+    const start = { ...open, chat: 640, windowWidth: 1280 };
+    expect(shownWidths(start)).toEqual({ sidebar: 236, chat: 624 });
+    const limit = dragMax('sidebar', start);
+    expect(limit).toBeGreaterThanOrEqual(236);
+    // Narrowed to 200, the chat grows back to 640, but the limit holds, so
+    // the same drag can go back to 236 and past it.
+    const narrowed = { ...start, sidebar: 200 };
+    expect(shownWidths(narrowed).chat).toBe(640);
+    expect(dragMax('sidebar', narrowed)).toBe(limit);
+    expect(dragWidth('sidebar', 200, 36, dragMax('sidebar', narrowed))).toBe(
+      236,
+    );
+    // Wider than that squeezes the chat, never the middle.
+    const wide = { ...start, sidebar: limit };
+    const shown = shownWidths(wide);
+    expect(shown.sidebar).toBe(limit);
+    expect(1280 - shown.sidebar - shown.chat).toBeGreaterThanOrEqual(
+      MIDDLE_MIN,
+    );
+  });
+
+  it('keeps room only for the chat’s minimum when limiting the sidebar', () => {
+    // 1100 - 300 - 420 = 380, whatever width the chat shows.
+    expect(dragMax('sidebar', { ...open, chat: 340, windowWidth: 1100 })).toBe(
+      380,
+    );
+    // A folded chat keeps no room: the sidebar's own 420 is the limit.
+    expect(
+      dragMax('sidebar', {
+        ...open,
+        chatFolded: true,
+        chat: 640,
+        windowWidth: 1000,
+      }),
+    ).toBe(420);
+    // The chat's limit uses the sidebar as shown: 1200 - 236 - 420 = 544.
+    expect(dragMax('chat', { ...open, windowWidth: 1200 })).toBe(544);
   });
 
   it('moves the sidebar with the pointer, and the chat against it', () => {

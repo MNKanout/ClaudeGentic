@@ -228,7 +228,7 @@ export function resolveCommand(
   const word = args.split(/\s+/).find((w) => refused?.has(w.toLowerCase()));
   if (word)
     return {
-      error: `/${typed} can't take ${word} in this app: it would reach outside the agent's folder.`,
+      error: `/${typed} can't take ${word} in this app. Run it without ultra, --post, --comment or --fix: the cloud review and posting to the PR go past the app's checks.`,
     };
   return found;
 }

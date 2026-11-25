@@ -272,13 +272,13 @@ export const HOME_TOOL_PATHS = [
 // plugin's folder and data folder, pluginAccess.ts).
 export function boundaryOptions(
   cwd: string,
-  protectedDir?: string,
+  protectedDir?: string | string[],
   home = os.homedir(),
   exists: (p: string) => boolean = existsSync,
   readDirs: string[] = [],
 ): Pick<Options, 'sandbox' | 'settings'> {
   const tools = HOME_TOOL_PATHS.map((p) => path.join(home, p)).filter(exists);
-  const protectedPaths = protectedDir ? [protectedDir] : [];
+  const protectedPaths = [protectedDir ?? []].flat();
   return {
     sandbox: {
       enabled: true,

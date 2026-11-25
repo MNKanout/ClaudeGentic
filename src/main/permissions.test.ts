@@ -1088,6 +1088,24 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
     });
   });
 
+  it('denies every protected folder it is given', () => {
+    const options = boundaryOptions(
+      '/Users/me/dev/billing',
+      ['/Users/me/.claudegentic', '/Users/me/.voice-orchestrator'],
+      '/Users/me',
+      () => false,
+    );
+    expect(options.sandbox?.filesystem).toMatchObject({
+      denyRead: [
+        '/Users/me',
+        '/Volumes',
+        '/Users/me/.claudegentic',
+        '/Users/me/.voice-orchestrator',
+      ],
+      denyWrite: ['/Users/me/.claudegentic', '/Users/me/.voice-orchestrator'],
+    });
+  });
+
   it("lets an allowed plugin's folders be read, never written", () => {
     const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
     const data = '/Users/me/.claudegentic/claude/plugins/data/job-inline';

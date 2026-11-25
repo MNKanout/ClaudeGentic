@@ -193,8 +193,9 @@ export type ModeSettings = {
   globalMode: Mode;
   // Per-project modes from the config file.
   projectModes: Record<string, Mode>;
-  // Agents may never touch this folder (it holds the config file).
-  protectedDir?: string;
+  // Agents may never touch this folder (it holds the config file), or these
+  // folders (also the app's folder from before its rename).
+  protectedDir?: string | string[];
   // Isolated Claude config directory (CLAUDE_CONFIG_DIR) for standalone login.
   claudeConfigDir?: string;
   // The deny and ask rules from Claude's settings for an agent in `cwd`.
@@ -304,7 +305,7 @@ export class AgentManager extends EventEmitter {
   private limits?: PlanLimits;
   private modelOverrides = new Map<string, string>();
   private effortOverrides = new Map<string, EffortLevel>();
-  private protectedDir?: string;
+  private protectedDirs: string[];
   private claudeConfigDir?: string;
   private leavesExemptDir: string | null | undefined;
   private rules: (cwd: string) => Rules;
@@ -334,7 +335,7 @@ export class AgentManager extends EventEmitter {
         mode,
       ]),
     );
-    this.protectedDir = settings.protectedDir;
+    this.protectedDirs = [settings.protectedDir ?? []].flat();
     this.claudeConfigDir = settings.claudeConfigDir;
     // With the app's own Claude folder, ~/.claude is outside like any other
     // folder; without it (tests), ~/.claude is left to the SDK's checks.
@@ -826,7 +827,7 @@ export class AgentManager extends EventEmitter {
         // Locked inside `cwd`: file tools and shell commands alike.
         ...boundaryOptions(
           cwd,
-          this.protectedDir,
+          this.protectedDirs,
           undefined,
           undefined,
           run.readDirs,
@@ -1369,13 +1370,13 @@ export class AgentManager extends EventEmitter {
     input: Record<string, unknown>,
     cwd: string,
   ): boolean {
-    if (!this.protectedDir) return false;
+    if (!this.protectedDirs.length) return false;
     if (readsInside(toolName, input, agent.readDirs, cwd)) return false;
     const checked =
       typeof input.command === 'string'
         ? { ...input, command: withoutReadDirs(input.command, agent.readDirs) }
         : input;
-    return touchesDir(checked, this.protectedDir, cwd);
+    return this.protectedDirs.some((dir) => touchesDir(checked, dir, cwd));
   }
 
   // A call of a helper that set its own looser mode (the guard sent it here

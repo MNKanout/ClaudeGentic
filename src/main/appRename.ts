@@ -23,6 +23,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   symlinkSync,
   unlinkSync,
@@ -64,8 +65,14 @@ export function moveToNewName(options: RenameOptions): void {
     moveFolder(path.join(appData, OLD_USER_DATA_FOLDER), userData, log);
 
   const claudeDir = claudeDataDir(newApp);
-  rewriteChatPaths(path.join(newApp, 'config.json'), oldChats, newChats, log);
-  moveClaudeSessions(claudeDir, oldChats, newChats, log);
+  // Only once the chats really are in the new folder: if the old one is
+  // still there (it couldn't move, or a new one was there already), the
+  // chats' paths and conversations keep naming it. Pointing them at a new
+  // folder that holds other chats would open the wrong one.
+  if (gone(oldChats)) {
+    rewriteChatPaths(path.join(newApp, 'config.json'), oldChats, newChats, log);
+    moveClaudeSessions(claudeDir, oldChats, newChats, log);
+  }
   repointLink(
     path.join(claudeDir, 'CLAUDE.md'),
     [
@@ -179,12 +186,29 @@ export function moveClaudeSessions(
     return; // no chats
   }
   const projects = path.join(claudeDir, 'projects');
+  // Agents run in the chat folder's real path (chatFolder), so Claude Code
+  // named the folder after that, and ~/.claude may be a link (to a dotfiles
+  // folder, say). Both chats folders sit in it: each spelling of their
+  // place is tried, and one with nothing there moves nothing.
+  const parent = path.dirname(newRoot);
+  const pairs: [string, string][] = [[oldRoot, newRoot]];
+  try {
+    const real = realpathSync(parent);
+    if (real !== parent && path.dirname(oldRoot) === parent)
+      pairs.push([
+        path.join(real, path.basename(oldRoot)),
+        path.join(real, path.basename(newRoot)),
+      ]);
+  } catch {
+    // Not there: only the path as given.
+  }
   for (const slug of slugs)
-    moveFolder(
-      path.join(projects, claudeProjectName(path.join(oldRoot, slug))),
-      path.join(projects, claudeProjectName(path.join(newRoot, slug))),
-      log,
-    );
+    for (const [from, to] of pairs)
+      moveFolder(
+        path.join(projects, claudeProjectName(path.join(from, slug))),
+        path.join(projects, claudeProjectName(path.join(to, slug))),
+        log,
+      );
 }
 
 export function claudeProjectName(dir: string): string {
@@ -231,6 +255,16 @@ function movedPath(
   if (value.startsWith(`${from}${path.sep}`))
     return `${to}${value.slice(from.length)}`;
   return undefined;
+}
+
+// Nothing at `p` (a folder that can't be checked counts as there).
+function gone(p: string): boolean {
+  try {
+    lstatSync(p);
+    return false;
+  } catch (err) {
+    return code(err) === 'ENOENT';
+  }
 }
 
 function code(err: unknown): string | undefined {

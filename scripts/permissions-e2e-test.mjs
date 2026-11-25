@@ -86,16 +86,14 @@ const click = (selector) =>
 const exists = (selector) =>
   evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
 // The Agents view as cards (the Flow is the default): the card's approvals
-// and Controls are checked below. Returns the view the user had saved, which
-// the end of the run puts back (the test app shares the real profile).
+// and Controls are checked below. The test app has a fresh profile of its
+// own, so nothing of the user's is changed.
 const showCards = () =>
   evaluate(`(async () => {
-    const saved = localStorage.getItem('vo-agents-cards');
     document.querySelector('[data-testid="view-agents"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
     document.querySelector('[data-testid="agents-as-cards"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
-    return saved;
   })()`);
 
 function appProcessesLeft() {
@@ -163,7 +161,6 @@ const wav = makeWav(work, [
   8,
 ]);
 const stopApp = startApp(work, wav.file, { VO_TEST_CONFIG: config });
-let savedView;
 try {
   await waitFor(
     'the voice connection',
@@ -203,7 +200,7 @@ try {
     (wav.starts[3].atSecs - 2) * 1000 - (Date.now() - started),
   );
   checks.agentStartsInManual = card(s).mode === 'manual';
-  savedView = await showCards();
+  await showCards();
   checks.approvalOnCard =
     (await exists('[data-testid="approval"]')) &&
     (
@@ -310,12 +307,6 @@ try {
 } catch (err) {
   report.error = String(err);
 } finally {
-  if (savedView !== undefined)
-    await evaluate(
-      savedView === null
-        ? `localStorage.removeItem('vo-agents-cards')`
-        : `localStorage.setItem('vo-agents-cards', ${JSON.stringify(savedView)})`,
-    ).catch(() => {});
   stopApp();
   for (const file of FILES) rmSync(file, { force: true });
 }

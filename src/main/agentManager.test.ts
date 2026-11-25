@@ -1334,6 +1334,45 @@ describe('AgentManager, review: the protected folder', () => {
     ).toBe(true);
   });
 
+  // The app's folder from before the rename may still hold the old config
+  // and login (if it couldn't be moved): it is refused like the new one.
+  it('refuses every protected folder it is given', async () => {
+    const home = os.homedir();
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: [
+        path.join(home, '.claudegentic'),
+        path.join(home, '.voice-orchestrator'),
+      ],
+    }).start('billing', path.join(home, 'dev', 'billing'), 'task');
+    const options = sessions[0].options;
+    expect(options.sandbox?.filesystem?.denyWrite).toEqual([
+      path.join(home, '.claudegentic'),
+      path.join(home, '.voice-orchestrator'),
+    ]);
+    const hook = options.hooks!.PreToolUse![0].hooks[0];
+    for (const file of [
+      '~/.claudegentic/config.json',
+      '~/.voice-orchestrator/sign-ins.json',
+    ])
+      expect(
+        JSON.stringify(
+          await hook(
+            {
+              hook_event_name: 'PreToolUse',
+              tool_name: 'Read',
+              tool_input: { file_path: file },
+            } as never,
+            't',
+            { signal: new AbortController().signal },
+          ),
+        ),
+        file,
+      ).toContain("ClaudeGentic's own settings");
+  });
+
   // With the app's own Claude folder (as in the real app), an allowed
   // plugin's data folder sits inside the app folder: it may be read and
   // run from, and nothing else there.

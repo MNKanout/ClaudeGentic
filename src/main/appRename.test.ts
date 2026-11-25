@@ -237,12 +237,47 @@ describe('moving the app to its new name', () => {
     expect(existsSync(path.join(oldChats(), 'jobagento', 'notes.md'))).toBe(
       true,
     );
-    // The rest moved, and the chat names the new place.
+    // The rest moved; the chat still names the folder it is in.
     expect(existsSync(path.join(newApp(), 'config.json'))).toBe(true);
     const config = JSON.parse(
       readFileSync(path.join(newApp(), 'config.json'), 'utf8'),
     );
-    expect(config.projects[1].path).toBe(path.join(newChats(), 'jobagento'));
+    expect(config.projects[1].path).toBe(path.join(oldChats(), 'jobagento'));
+  });
+
+  // A chats folder at the new name that holds other chats (one a test run
+  // made, say) must not take over the old chats' paths or conversations.
+  it('leaves the chats pointing at the old folder while it is still there', () => {
+    oldInstall();
+    mkdirSync(path.join(newChats(), 'jobagento'), { recursive: true });
+    run();
+    expect(existsSync(path.join(oldChats(), 'jobagento', 'notes.md'))).toBe(
+      true,
+    );
+    const config = JSON.parse(
+      readFileSync(path.join(newApp(), 'config.json'), 'utf8'),
+    );
+    expect(config.projects[1].path).toBe(path.join(oldChats(), 'jobagento'));
+    expect(readdirSync(path.join(newApp(), 'claude', 'projects'))).toEqual([
+      claudeProjectName(path.join(oldChats(), 'jobagento')),
+    ]);
+  });
+
+  // Agents run in a chat's real path, so with ~/.claude a link Claude Code
+  // named the conversations' folder after where the link leads.
+  it('moves the conversations named after the real chats folder', () => {
+    const real = at('dotfiles', 'claude');
+    mkdirSync(real, { recursive: true });
+    symlinkSync(real, at('.claude'));
+    oldInstall();
+    const projects = path.join(oldApp(), 'claude', 'projects');
+    rmSync(projects, { recursive: true });
+    const oldReal = path.join(real, 'voice-orchestrator', 'jobagento');
+    write(path.join(projects, claudeProjectName(oldReal), 'abc.jsonl'), '{}\n');
+    run();
+    expect(readdirSync(path.join(newApp(), 'claude', 'projects'))).toEqual([
+      claudeProjectName(path.join(real, 'claudegentic', 'jobagento')),
+    ]);
   });
 
   it('heals a chat path a crash left behind after the move', () => {

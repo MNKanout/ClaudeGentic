@@ -8,6 +8,7 @@ import {
   helperFlow,
   leadFlow,
   nextViewed,
+  moreLabel,
   shownHelpers,
 } from './FlowView';
 
@@ -71,20 +72,43 @@ describe('the links of the Flow', () => {
     ).toBe('idle');
   });
 
-  it('shows the working helpers first, then the latest that ended, a few at most', () => {
-    const lead = agent('a', {
+  const six = () =>
+    agent('a', {
       helpers: [
-        helper('1', { status: 'done' }),
+        helper('1', { status: 'done', endedAt: NOW - 60_000 }),
         helper('2'),
-        helper('3', { status: 'failed' }),
-        helper('4', { status: 'done' }),
+        helper('3', { status: 'failed', endedAt: NOW - 60_000 }),
+        helper('4', { status: 'done', endedAt: NOW - 60_000 }),
         helper('5'),
-        helper('6', { status: 'done' }),
+        helper('6', { status: 'done', endedAt: NOW - 60_000 }),
       ],
     });
-    const { shown, more } = shownHelpers(lead);
-    expect(shown.map((h) => h.id)).toEqual(['2', '5', '6', '4']);
-    expect(more).toBe(2);
+
+  it('shows only the latest working helper, the rest (and the finished) folded away', () => {
+    const { shown, more, finished } = shownHelpers(six(), false, NOW);
+    expect(shown.map((h) => h.id)).toEqual(['5']);
+    expect(more).toBe(5);
+    expect(finished).toBe(4);
+    expect(moreLabel(more, finished)).toBe('+5 more (4 finished)');
+  });
+
+  it('shows them all when unfolded, working ones first', () => {
+    const { shown, more } = shownHelpers(six(), true, NOW);
+    expect(shown.map((h) => h.id)).toEqual(['5', '2', '6', '4', '3', '1']);
+    expect(more).toBe(0);
+  });
+
+  it('archives a finished helper once its report has gone up', () => {
+    const just = agent('a', {
+      helpers: [helper('1', { status: 'done', endedAt: NOW - 1000 })],
+    });
+    expect(shownHelpers(just, false, NOW).shown.map((h) => h.id)).toEqual([
+      '1',
+    ]);
+    const later = shownHelpers(just, false, NOW + 60_000);
+    expect(later.shown).toEqual([]);
+    expect(later.more).toBe(1);
+    expect(moreLabel(later.more, later.finished)).toBe('+1 more (1 finished)');
   });
 });
 
@@ -462,5 +486,41 @@ describe('the lead whose card the Flow shows, after the chat target changed', ()
 
   it('drops the card for a project with no lead yet', () => {
     expect(nextViewed('jobs', agents, { project: 'nope' })).toBeUndefined();
+  });
+});
+
+describe('a card’s helpers', () => {
+  it('shows only the latest working helper, the rest behind a toggle', () => {
+    const html = renderToStaticMarkup(
+      <AgentCard
+        agent={agent('billing', {
+          helpers: [
+            helper('1', { status: 'done', endedAt: NOW - 60_000 }),
+            helper('2', { description: 'Check the tests' }),
+            helper('3', { description: 'Read the invoices', lastTool: 'Read' }),
+          ],
+        })}
+        targeted={false}
+        availableModels={[]}
+      />,
+    );
+    expect(html).toContain('Read the invoices');
+    expect(html).not.toContain('Check the tests');
+    expect(html).toMatch(
+      /data-testid="toggle-helpers">\+2 more \(1 finished\)/,
+    );
+  });
+
+  it('says how many finished when none works', () => {
+    const html = renderToStaticMarkup(
+      <AgentCard
+        agent={agent('billing', {
+          helpers: [helper('1', { status: 'done', endedAt: 1 })],
+        })}
+        targeted={false}
+        availableModels={[]}
+      />,
+    );
+    expect(html).toMatch(/data-testid="toggle-helpers">1 finished helper</);
   });
 });

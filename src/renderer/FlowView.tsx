@@ -9,6 +9,9 @@ import type {
 } from '../shared/types';
 import { modelDisplayName } from '../shared/models';
 import { AgentCard, MODE_NAME } from './AgentCard';
+import { PULSE_MS, moreLabel, shownHelpers } from './helperList';
+
+export { moreLabel, shownHelpers };
 import { Avatar, avatarState } from './Avatar';
 
 // The chain of command as a tree: you, the main boss (the orchestrator),
@@ -19,11 +22,6 @@ import { Avatar, avatarState } from './Avatar';
 // Flow: the chat moves to it only with the card's Talk to it, so a click to
 // answer an approval or look at its settings never starts a conversation. A
 // click on the main boss offers to talk to it the same way.
-
-// How long a hand-off or a report keeps its link moving.
-const PULSE_MS = 6000;
-// Helpers shown under a lead (the working ones first).
-const MAX_SHOWN = 4;
 
 const NODE_W = 172;
 const NODE_H = 58;
@@ -98,22 +96,6 @@ export function helperFlow(helper: HelperView, now: number): Flow {
   if (helper.status !== 'working')
     return recent(helper.endedAt, now) ? 'up' : 'idle';
   return recent(helper.startedAt, now) ? 'down' : 'active';
-}
-
-// The helpers shown under a lead: working ones, then the latest that ended.
-export function shownHelpers(agent: AgentView): {
-  shown: HelperView[];
-  more: number;
-} {
-  const all = agent.helpers ?? [];
-  const sorted = [
-    ...all.filter((h) => h.status === 'working'),
-    ...all.filter((h) => h.status !== 'working').reverse(),
-  ];
-  return {
-    shown: sorted.slice(0, MAX_SHOWN),
-    more: Math.max(0, sorted.length - MAX_SHOWN),
-  };
 }
 
 // The model a lead runs on: its own, else the default picked in Settings,
@@ -191,13 +173,29 @@ export function FlowView({
   const isChat = (name: string) =>
     Boolean(projects.find((p) => p.name === name)?.chat);
 
+  // The leads whose helpers are all shown ("+N more" pressed).
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
+  const toggleHelpers = (id: string) =>
+    setUnfolded((was) => {
+      const next = new Set(was);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
   const columns = Math.max(2, leads.length);
   const width = columns * COL;
   const center = width / 2;
-  const helpersPer = leads.map((lead) => shownHelpers(lead));
+  const helpersPer = leads.map((lead) =>
+    shownHelpers(lead, unfolded.has(lead.id), now),
+  );
+  // A row for the toggle, under a lead that has helpers out of sight (or
+  // all shown, to fold them again).
+  const hasToggle = (i: number) =>
+    helpersPer[i].more > 0 ||
+    (unfolded.has(leads[i].id) && helpersPer[i].shown.length > 1);
   const deepest = Math.max(
     0,
-    ...helpersPer.map((h) => h.shown.length + (h.more ? 1 : 0)),
+    ...helpersPer.map((h, i) => h.shown.length + (hasToggle(i) ? 1 : 0)),
   );
   const height =
     leads.length === 0
@@ -426,15 +424,25 @@ export function FlowView({
                   </span>
                 </Node>
               ))}
-              {helpersPer[i].more > 0 && (
-                <text
-                  className="flow-more"
-                  x={leadX(i) + HELPER_SHIFT}
-                  y={ROW.helper + helpersPer[i].shown.length * HELPER_STEP + 16}
-                  textAnchor="middle"
+              {hasToggle(i) && (
+                <foreignObject
+                  x={leadX(i) + HELPER_SHIFT - HELPER_W / 2}
+                  y={ROW.helper + helpersPer[i].shown.length * HELPER_STEP}
+                  width={HELPER_W}
+                  height={28}
                 >
-                  +{helpersPer[i].more} more
-                </text>
+                  <button
+                    type="button"
+                    className="flow-more-btn"
+                    onClick={() => toggleHelpers(lead.id)}
+                    aria-expanded={unfolded.has(lead.id)}
+                    data-testid={`flow-more-${lead.id}`}
+                  >
+                    {unfolded.has(lead.id)
+                      ? 'Show less'
+                      : moreLabel(helpersPer[i].more, helpersPer[i].finished)}
+                  </button>
+                </foreignObject>
               )}
             </g>
           ))}

@@ -12,9 +12,11 @@ import type {
   AgentStatus,
   AgentView,
   EffortLevel,
+  HelperView,
   Mode,
   ModelOption,
 } from '../shared/types';
+import { moreLabel, shownHelpers } from './helperList';
 import {
   AlertIcon,
   MessageIcon,
@@ -36,6 +38,13 @@ const INHERIT = 'inherit';
 
 const time = (t: number) =>
   new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+const HELPER_STATUS: Record<HelperView['status'], string> = {
+  working: 'Working',
+  done: 'Done',
+  failed: 'Failed',
+  stopped: 'Stopped',
+};
 
 function statusLabel(status: AgentStatus, hasResult: boolean): string {
   switch (status) {
@@ -81,6 +90,9 @@ export function AgentCard({
   >(false);
   const [showControls, setShowControls] = useState(defaultShowControls);
   const [showLogs, setShowLogs] = useState(defaultShowLogs);
+  // Its other (and finished) helpers, folded under the latest.
+  const [showHelpers, setShowHelpers] = useState(false);
+  const helpers = shownHelpers(agent, showHelpers);
 
   const hasApproval = agent.approvals.length > 0;
   const isRunning = agent.status === 'working' || agent.status === 'starting';
@@ -235,6 +247,41 @@ export function AgentCard({
         <p className="card-now" data-testid="agent-now" title={now}>
           {now}
         </p>
+      )}
+
+      {(agent.helpers?.length ?? 0) > 0 && (
+        <div className="card-helpers" data-testid="card-helpers">
+          {helpers.shown.map((helper) => (
+            <p
+              key={helper.id}
+              className={`card-helper card-helper--${helper.status}`}
+              title={helper.summary ?? helper.description}
+            >
+              <span className="card-helper-dot" aria-hidden="true" />
+              <span className="card-helper-text">{helper.description}</span>
+              <span className="card-helper-status">
+                {helper.status === 'working'
+                  ? (helper.lastTool ?? 'Working')
+                  : HELPER_STATUS[helper.status]}
+              </span>
+            </p>
+          ))}
+          {(helpers.more > 0 || (showHelpers && helpers.shown.length > 1)) && (
+            <button
+              type="button"
+              className="card-helpers-toggle"
+              onClick={() => setShowHelpers((v) => !v)}
+              aria-expanded={showHelpers}
+              data-testid="toggle-helpers"
+            >
+              {showHelpers
+                ? 'Show less'
+                : helpers.shown.length === 0
+                  ? `${helpers.more} finished helper${helpers.more === 1 ? '' : 's'}`
+                  : moreLabel(helpers.more, helpers.finished)}
+            </button>
+          )}
+        </div>
       )}
 
       {agent.error ? (

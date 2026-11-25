@@ -123,6 +123,27 @@ const BLOCKED = new Set([
   'upgrade',
 ]);
 
+// Claude Code's built-in prompts the app keeps from agents: Claude Code may
+// run git in the folder itself for them, outside the folder guard.
+const GIT_PROMPTS = new Set([
+  'init',
+  'code-review',
+  'review',
+  'security-review',
+  'simplify',
+]);
+
+// Whether an agent may load `skill` with its Skill tool. The model can call
+// a built-in prompt that way on its own (Skill "init"), so the guard checks
+// the same names the chat box refuses. A plugin's or the project's own skill
+// passes, unless it borrows one of those names (an agent can write those
+// files).
+export function skillRefused(skill: unknown): boolean {
+  if (typeof skill !== 'string') return false;
+  const name = skill.trim().replace(/^\//, '').toLowerCase();
+  return BLOCKED.has(name) || GIT_PROMPTS.has(name);
+}
+
 // A command name as Claude Code writes them: letters, digits, "-", "_",
 // "." and ":" (a plugin's "jobagento:find-and-apply"). Nothing else is
 // ever sent after a slash.

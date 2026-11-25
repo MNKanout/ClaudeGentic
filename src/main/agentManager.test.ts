@@ -818,6 +818,17 @@ describe('AgentManager, approvals', () => {
     ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
     expect(await run('Write', { file_path: '/dev/billing/x' })).toEqual({});
     expect(await run('Bash', { command: 'ls' })).toEqual({});
+    // The model can load a built-in prompt by itself with the Skill tool:
+    // the ones the chat box refuses are refused here too.
+    expect(await run('Skill', { skill: 'init' })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny' },
+    });
+    expect(await run('Skill', { skill: 'security-review' })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny' },
+    });
+    expect(await run('Skill', { skill: 'jobagento:find-and-apply' })).toEqual(
+      {},
+    );
   });
 });
 

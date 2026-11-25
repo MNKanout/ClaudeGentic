@@ -62,7 +62,7 @@ import {
   settingsFiles,
   userMessage,
 } from './sdk';
-import { resolveCommand, usableCommands } from './slashCommands';
+import { resolveCommand, skillRefused, usableCommands } from './slashCommands';
 
 export type QuerySession = AsyncIterable<SDKMessage> & {
   close(): void;
@@ -205,6 +205,8 @@ const PROTECTED_MESSAGE =
   "The voice orchestrator's own settings are off limits to agents.";
 const OUTSIDE_MESSAGE =
   "That is outside this agent's folder. Agents can only read and change files in the folder they were started in.";
+const SKILL_MESSAGE =
+  "That skill isn't available to agents in this app: it could reach past the agent's folder or change what it may do.";
 
 export class AgentManager extends EventEmitter {
   private agents = new Map<string, Agent>();
@@ -1049,6 +1051,8 @@ export class AgentManager extends EventEmitter {
       if (mode && this.tooLoose(agent, mode))
         return deny('The agent is in a mode the app did not set.');
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+      if (input.tool_name === 'Skill' && skillRefused(toolInput.skill))
+        return deny(SKILL_MESSAGE);
       if (this.ownToolOutput(agent, input.tool_name, toolInput)) return {};
       if (
         this.touchesProtected(

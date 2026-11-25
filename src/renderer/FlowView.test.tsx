@@ -201,10 +201,34 @@ describe('the Flow view', () => {
       /<span class="flow-mode flow-mode--bypass" data-testid="flow-mode-jobs">Bypass<\/span>/,
     );
     expect(html).toMatch(
-      /aria-label="Show Billingy, the lead of billing. Mode: Auto"[^>]*data-testid="flow-node-billing"/,
+      /aria-label="Show Billingy, the lead of billing. Mode: Auto. Model: [^"]+"[^>]*data-testid="flow-node-billing"/,
     );
     // The buttons are reachable: the tree is a group, not a picture.
     expect(html).toMatch(/<svg class="flow-svg"[^>]*role="group"/);
+  });
+
+  it('shows each lead’s model beside its mode: its own, else the default', () => {
+    const models = [
+      { id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: [] },
+      { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', efforts: [] },
+    ];
+    const html = renderToStaticMarkup(
+      <FlowView
+        agents={[
+          agent('billing', { model: 'claude-sonnet-5-5' }),
+          agent('jobs'),
+        ]}
+        projects={[]}
+        orchestratorBusy={false}
+        onTarget={() => {}}
+        availableModels={models}
+        defaultModel="claude-opus-5-5"
+        now={0}
+      />,
+    );
+    expect(html).toMatch(/data-testid="flow-model-billing">Sonnet 5.5<\/span>/);
+    expect(html).toMatch(/data-testid="flow-model-jobs">Opus 5.5<\/span>/);
+    expect(html).toContain('Model: Sonnet 5.5');
   });
 });
 

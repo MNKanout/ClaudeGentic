@@ -7,6 +7,7 @@ import type {
   ModelOption,
   ProjectInfo,
 } from '../shared/types';
+import { modelDisplayName } from '../shared/models';
 import { AgentCard, MODE_NAME } from './AgentCard';
 import { Avatar, avatarState } from './Avatar';
 
@@ -26,7 +27,7 @@ const MAX_SHOWN = 4;
 
 const NODE_W = 172;
 const NODE_H = 58;
-// Leads are taller: a third line shows their permission mode.
+// Leads are taller: a third line shows their permission mode and model.
 const LEAD_H = 72;
 // Helpers sit a little to the right of their lead, on a rail down its left.
 const HELPER_W = 148;
@@ -340,7 +341,7 @@ export function FlowView({
               picks={lead.id}
               onPick={pick}
               testId={`flow-node-${lead.id}`}
-              label={`Show ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}`}
+              label={`Show ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}. Model: ${modelDisplayName(availableModels, lead.model ?? defaultModel)}`}
             >
               <Avatar
                 id={lead.id}
@@ -364,11 +365,22 @@ export function FlowView({
                       ? 'Waiting for helpers'
                       : STATUS[lead.status]}
                 </span>
-                <span
-                  className={`flow-mode${lead.mode === 'bypass' ? ' flow-mode--bypass' : ''}`}
-                  data-testid={`flow-mode-${lead.id}`}
-                >
-                  {MODE_NAME[lead.mode]}
+                <span className="flow-meta">
+                  <span
+                    className={`flow-mode${lead.mode === 'bypass' ? ' flow-mode--bypass' : ''}`}
+                    data-testid={`flow-mode-${lead.id}`}
+                  >
+                    {MODE_NAME[lead.mode]}
+                  </span>
+                  <span
+                    className="flow-model"
+                    data-testid={`flow-model-${lead.id}`}
+                  >
+                    {modelDisplayName(
+                      availableModels,
+                      lead.model ?? defaultModel,
+                    )}
+                  </span>
                 </span>
               </span>
             </Node>

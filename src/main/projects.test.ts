@@ -13,9 +13,11 @@ import { AgentManager } from './agentManager';
 import {
   checkProjectFolder,
   codeViewRoot,
+  commandToTarget,
   findProject,
   projectList,
   sendToTarget,
+  targetAgent,
   userClaudeMd,
 } from './projects';
 import { fakeQuery, tick } from './testing';
@@ -188,6 +190,91 @@ describe('sendToTarget', () => {
     ).toContain('has stopped');
     expect(sendToTarget(manager, [], { project: 'billing' }, 'hi')).toContain(
       'no longer a project',
+    );
+    manager.closeAll();
+  });
+
+  it('sends a spoken or typed "/..." as the user\'s words, never as a command', async () => {
+    const { projects, manager, sessions } = setup();
+    sendToTarget(manager, projects, { project: 'billing' }, '/compact');
+    await tick();
+    expect(sessions[0].prompt[0]).toMatchObject({
+      message: { content: '/compact' },
+      origin: { kind: 'human' },
+      client_composed: true,
+    });
+    manager.closeAll();
+  });
+});
+
+describe('commandToTarget', () => {
+  function setup() {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    });
+    return { manager, sessions };
+  }
+  const COMPACT = [
+    { name: 'compact', description: '', argumentHint: '', builtin: true },
+  ];
+  const idle = (session: { emit(m: Record<string, unknown>): void }) =>
+    session.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'ok',
+    });
+
+  it("runs it in the picked project's lead, the same one the menu listed", async () => {
+    const { manager, sessions } = setup();
+    manager.start('billing', '/dev/billing', 'first');
+    manager.start('billing', '/dev/billing', 'second', { newAgent: true });
+    for (const s of sessions) s.commands = COMPACT;
+    idle(sessions[0]);
+    idle(sessions[1]);
+    await tick();
+    expect(targetAgent(manager, { project: 'billing' })?.id).toBe('billing#2');
+    expect(
+      commandToTarget(manager, { project: 'billing' }, 'compact', ''),
+    ).toBe(true);
+    expect(commandToTarget(manager, { agent: 'billing' }, 'compact', '')).toBe(
+      true,
+    );
+    await tick();
+    expect(sessions.map((s) => s.prompt.at(-1)!.message.content)).toEqual([
+      '/compact',
+      '/compact',
+    ]);
+    manager.closeAll();
+  });
+
+  it('never starts a lead with a command, and says why it did not run', async () => {
+    const { manager, sessions } = setup();
+    expect(
+      commandToTarget(manager, { project: 'billing' }, 'compact', ''),
+    ).toContain('Nothing runs in billing yet');
+    expect(sessions).toHaveLength(0);
+    manager.start('billing', '/dev/billing', 'first');
+    sessions[0].commands = COMPACT;
+    await tick();
+    expect(
+      commandToTarget(manager, { project: 'billing' }, 'compact', ''),
+    ).toMatch(/still working/);
+    idle(sessions[0]);
+    await tick();
+    expect(
+      commandToTarget(manager, { project: 'billing' }, 'config', ''),
+    ).toMatch(/no \/config/);
+    manager.stopAgent('billing');
+    expect(
+      commandToTarget(manager, { agent: 'billing' }, 'compact', ''),
+    ).toContain('has stopped');
+    expect(commandToTarget(manager, undefined, 'compact', '')).toContain(
+      'has stopped',
     );
     manager.closeAll();
   });

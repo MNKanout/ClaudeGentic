@@ -1838,6 +1838,83 @@ button.danger:hover:not(:disabled) {
   color: var(--text-muted);
 }
 
+/* The slash command menu: "/" at the start of the chat box lists the
+   commands, just above it. */
+.composer-form {
+  position: relative;
+}
+
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 50;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-elevated);
+  animation: dropdown-in-up 120ms ease-out;
+}
+
+.slash-menu-hint {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.slash-menu-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: calc(6 * 44px);
+  overflow-y: auto;
+}
+
+.slash-option {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.slash-option.active {
+  background: var(--bg-hover);
+}
+
+.slash-option-name {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.slash-option.active .slash-option-name {
+  color: var(--accent);
+}
+
+.slash-option-hint {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.slash-option-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slash-menu {
+    animation: none;
+  }
+}
+
 /* An agent's conversation in the chat pane. */
 .message.agent .message-bubble {
   border-color: var(--border-subtle);

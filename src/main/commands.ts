@@ -255,6 +255,14 @@ export class Commands {
     }
   }
 
+  // A turn of the user's that is no answer and goes nowhere near the
+  // orchestrator (a slash command typed in the chat box): like any turn, it
+  // uses up the next one, so a bare yes after it no longer answers the last
+  // prompt.
+  userTurn(): void {
+    this.lastPrompt = undefined;
+  }
+
   // The app said something else: a bare yes or no no longer answers the
   // last prompt (it might answer a question the orchestrator just asked).
   spokeOther(text?: string): void {

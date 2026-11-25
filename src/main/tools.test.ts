@@ -222,6 +222,24 @@ describe('orchestrator tools', () => {
     expect(sessions).toHaveLength(0);
   });
 
+  it("never runs the orchestrator's text as a slash command in a lead", async () => {
+    // A task or follow-up the model wrote that starts with "/" goes as
+    // plain text (client_composed), whatever it names.
+    await tools.startAgent({ project: 'billing', task: '/add-dir /' });
+    await tools.sendToAgent({ project: 'billing', message: '/config x=1' });
+    await tick();
+    expect(
+      sessions[0].prompt.map((m) => [
+        m.message.content,
+        m.origin,
+        (m as { client_composed?: true }).client_composed,
+      ]),
+    ).toEqual([
+      ['/add-dir /', undefined, true],
+      ['/config x=1', undefined, true],
+    ]);
+  });
+
   it('sends follow-ups only to agents that exist', async () => {
     expect(
       await tools.sendToAgent({ project: 'billing', message: 'hi' }),

@@ -112,6 +112,31 @@ type AgentsLike = {
   ): unknown;
 };
 
+// The running agent the chat box talks to for `target`: the picked agent,
+// or the picked project's lead (its latest running agent; on a tie, the one
+// started last). undefined: none runs.
+export function targetAgent(
+  agents: Pick<AgentsLike, 'list' | 'isRunning'>,
+  target: ChatTarget,
+): AgentView | undefined {
+  if ('agent' in target)
+    return agents.isRunning(target.agent)
+      ? agents.list().find((a) => a.id === target.agent)
+      : undefined;
+  return agents
+    .list()
+    .filter(
+      (a) =>
+        a.project === target.project &&
+        a.status !== 'stopped' &&
+        a.status !== 'error',
+    )
+    .reduce<AgentView | undefined>(
+      (latest, a) => (!latest || a.startedAt >= latest.startedAt ? a : latest),
+      undefined,
+    );
+}
+
 // The user's own words to the picked agent, or to the picked project: its
 // lead, started with the words as its task if it isn't running (through the
 // agent limit). Returns true, or the line to say instead.
@@ -128,17 +153,7 @@ export function sendToTarget(
     return true;
   }
   const name = target.project;
-  // The latest one (on a tie, the one started last).
-  const running = agents
-    .list()
-    .filter(
-      (a) =>
-        a.project === name && a.status !== 'stopped' && a.status !== 'error',
-    )
-    .reduce<AgentView | undefined>(
-      (latest, a) => (!latest || a.startedAt >= latest.startedAt ? a : latest),
-      undefined,
-    );
+  const running = targetAgent(agents, target);
   if (running) {
     agents.send(running.id, text, true);
     return true;
@@ -150,6 +165,32 @@ export function sendToTarget(
     agents.start(project.name, projectFolder(project), text, {
       fromHuman: true,
     });
+    return true;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
+// A slash command the user typed for the picked agent or project: only to
+// one that runs already (a command is no task to start a lead with), and
+// the same one the chat box's menu listed commands for. Returns true, or
+// the line to show instead.
+export function commandToTarget(
+  agents: Pick<AgentsLike, 'list' | 'isRunning'> & {
+    runCommand(id: string, name: string, args: string): void;
+  },
+  target: ChatTarget | undefined,
+  name: string,
+  args: string,
+): true | string {
+  if (!target) return LINES.notRunning('the agent');
+  const agent = targetAgent(agents, target);
+  if (!agent)
+    return 'agent' in target
+      ? LINES.notRunning(target.agent)
+      : `Nothing runs in ${target.project} yet. Send it a message first, then its commands work here.`;
+  try {
+    agents.runCommand(agent.id, name, args);
     return true;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);

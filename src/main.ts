@@ -23,6 +23,7 @@ import {
   type Mode,
   type ModelOption,
   type ProjectInfo,
+  type SlashCommandView,
   type TranscriptEntry,
   type UiScale,
 } from './shared/types';
@@ -80,13 +81,16 @@ import { changedFiles, listFiles, readProjectFile } from './main/projectFiles';
 import {
   checkProjectFolder,
   codeViewRoot,
+  commandToTarget,
   projectFolder,
   projectList,
   sendToTarget,
+  targetAgent,
   userClaudeMd,
 } from './main/projects';
 import { LINES } from './main/permissions';
 import { Reports } from './main/reports';
+import { commandRequest } from './main/slashCommands';
 import { finishSpeech, summaryLine } from './main/spokenAnswer';
 import { SpokenDetails } from './main/spokenDetails';
 import { Summarizer } from './main/summarizer';
@@ -266,8 +270,17 @@ function buildContextSnapshot(): string {
   return `[Context: projects: ${names.join(', ') || 'none (the user adds them in the sidebar)'}; chats: ${chats.join(', ') || 'none'}; plugins agents can use: ${plugins.join(', ') || 'none (the user turns them on in Plugins)'}; active subagents: ${agentSummary}]`;
 }
 
+// The slash commands the chat box offers: the running agent's it talks to
+// (the same one a command would go to), or Home's. Only ones main allows.
+function commandMenu(): SlashCommandView[] | undefined {
+  if (!target) return orchestrator?.commands();
+  const agent = manager && targetAgent(manager, target);
+  return agent ? manager?.commandsFor(agent.id) : undefined;
+}
+
 function state(): AppState {
   const modelCfg = modelConfig(config);
+  const commandList = commandMenu();
   return {
     auth,
     projects: projects(),
@@ -304,6 +317,7 @@ function state(): AppState {
     ...(targetNotice && targetNotice.name === targetName()
       ? { targetNotice: targetNotice.text }
       : {}),
+    ...(commandList ? { commands: commandList } : {}),
     ...(configError ? { configError } : {}),
   };
 }
@@ -557,6 +571,9 @@ async function startCore(): Promise<void> {
     addTranscript('system', text, undefined, 'error'),
   );
   orchestrator.on('busy', broadcast);
+  // A command's result line at Home ("Compacted the conversation.").
+  orchestrator.on('notice', (text: string) => addTranscript('system', text));
+  orchestrator.on('commands', broadcast);
   orchestrator.on('models', (models: ModelOption[]) => {
     availableModels = models;
     broadcast();
@@ -572,6 +589,7 @@ async function startCore(): Promise<void> {
       {
         current: targetName,
         send: (_name, text) => sendToTarget(agents, projects(), target, text),
+        command: (name, args) => commandToTarget(agents, target, name, args),
         notice: (name, text) => {
           targetNotice = text === undefined ? undefined : { name, text };
           broadcast();
@@ -1123,6 +1141,40 @@ ipcMain.on('send', async (event, text: unknown) => {
     addTranscript(
       'system',
       'The orchestrator is not available.',
+      undefined,
+      'error',
+    );
+  }
+});
+
+// A slash command the user typed in the chat box, for whom it talks to:
+// the only way one runs (send above goes as plain text). The request is
+// checked here (a command name, one line of text after it), then against
+// the agent's (or Home's) own list as it is now and the app's allowlist
+// (slashCommands.ts).
+ipcMain.on('run-command', async (event, name: unknown, args: unknown) => {
+  if (!fromApp(event)) return;
+  const request = commandRequest(name, args);
+  if (!request) {
+    // The chat box has already cleared it: say why it went nowhere, where
+    // the user is looking.
+    const text =
+      "That command can't be sent: it's too long, or has a tab or line break in it.";
+    const shown = targetName();
+    if (shown) {
+      targetNotice = { name: shown, text };
+      broadcast();
+    } else addTranscript('system', text, undefined, 'error');
+    return;
+  }
+  await coreReady;
+  try {
+    if (!conversation) throw new Error('The orchestrator is not available.');
+    conversation.command(request.name, request.args);
+  } catch (err) {
+    addTranscript(
+      'system',
+      err instanceof Error ? err.message : String(err),
       undefined,
       'error',
     );

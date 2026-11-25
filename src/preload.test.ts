@@ -110,6 +110,14 @@ describe('preload RendererApi', () => {
       'billing',
     );
 
+    // A slash command has its own channel: send() never runs one.
+    api.runCommand('compact', 'keep the plan');
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'run-command',
+      'compact',
+      'keep the plan',
+    );
+
     api.stopAgent('billing#2');
     expect(electronMock.send).toHaveBeenLastCalledWith(
       'stop-agent',

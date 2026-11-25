@@ -5,6 +5,7 @@ import type { AppState, RendererApi } from './shared/types';
 
 const api: RendererApi = {
   send: (text) => ipcRenderer.send('send', text),
+  runCommand: (name, args) => ipcRenderer.send('run-command', name, args),
   getState: () => ipcRenderer.invoke('get-state'),
   onState: (callback) => {
     const listener = (_event: unknown, state: AppState) => callback(state);

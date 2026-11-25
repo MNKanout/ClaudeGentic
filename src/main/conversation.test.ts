@@ -812,6 +812,89 @@ describe('Conversation, Phase 5 test engineer: typing to a targeted agent', () =
   });
 });
 
+describe('Conversation: a slash command typed in the chat box', () => {
+  function wired(target: string | undefined, result: true | string = true) {
+    const orchestrator = Object.assign(new FakeOrchestrator(), {
+      commands: [] as string[],
+      command(name: string, args: string) {
+        this.commands.push(`${name}|${args}`);
+      },
+    });
+    const bridge = new FakeBridge();
+    const transcript: [string, string][] = [];
+    const notices: [string, string | undefined][] = [];
+    const ran: string[] = [];
+    const sent: string[] = [];
+    let turns = 0;
+    let cleared = 0;
+    const conversation = new Conversation(
+      orchestrator,
+      bridge,
+      (s, t) => transcript.push([s, t]),
+      {
+        handle: () => false,
+        spokeOther: () => {},
+        userTurn: () => void turns++,
+      },
+      {
+        current: () => target,
+        send: (_p, text) => (sent.push(text), true),
+        command: (name, args) => (ran.push(`${name}|${args}`), result),
+        notice: (name, text) => void notices.push([name, text]),
+      },
+      undefined,
+      { answer: () => undefined, clear: () => void cleared++ },
+    );
+    return {
+      conversation,
+      orchestrator,
+      bridge,
+      transcript,
+      notices,
+      ran,
+      sent,
+      turns: () => turns,
+      cleared: () => cleared,
+    };
+  }
+
+  it("runs it in the picked agent, as the user's own turn, and says nothing", () => {
+    const w = wired('billing');
+    w.conversation.command('compact', 'keep the plan');
+    expect(w.ran).toEqual(['compact|keep the plan']);
+    expect(w.sent).toEqual([]);
+    expect(w.orchestrator.commands).toEqual([]);
+    expect(w.notices).toEqual([['billing', undefined]]);
+    expect(w.turns()).toBe(1);
+    expect(w.cleared()).toBe(1);
+    expect(w.bridge.said).toEqual([]);
+    expect(w.transcript).toEqual([]);
+  });
+
+  it("shows why it didn't run in the agent's thread", () => {
+    const w = wired('billing', 'Whirly is still working.');
+    w.conversation.command('compact', '');
+    expect(w.notices).toEqual([['billing', 'Whirly is still working.']]);
+    expect(w.bridge.said).toEqual([]);
+  });
+
+  it('at Home, runs it in the orchestrator and shows it in the transcript', () => {
+    const w = wired(undefined);
+    w.conversation.command('compact', 'keep the projects');
+    expect(w.orchestrator.commands).toEqual(['compact|keep the projects']);
+    expect(w.orchestrator.sent).toEqual([]);
+    expect(w.transcript).toEqual([['you', '/compact keep the projects']]);
+    expect(w.turns()).toBe(1);
+  });
+
+  it('typed text that looks like a command still goes as text', () => {
+    const w = wired('billing');
+    w.conversation.typed('/compact');
+    expect(w.sent).toEqual(['/compact']);
+    expect(w.ran).toEqual([]);
+  });
+});
+
 // The agent you're talking to answers you out loud. Its words are its own
 // (or a web page's): an answer that ends in "allow billing" must approve
 // nothing when it comes back through the microphone, whole or any tail of

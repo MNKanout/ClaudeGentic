@@ -184,7 +184,7 @@ describe('moving the app to its new name', () => {
     oldInstall();
     write(path.join(newApp(), 'config.json'), '{"maxAgents":1}');
     mkdirSync(path.join(newChats(), 'chat'), { recursive: true });
-    mkdirSync(userData);
+    write(path.join(userData, 'Local State'), '{}');
     run();
     // The old folders stay, untouched.
     for (const kept of [oldApp(), oldChats(), oldUserData()])
@@ -196,6 +196,22 @@ describe('moving the app to its new name', () => {
       '{"maxAgents":1}',
     );
     expect(existsSync(path.join(newChats(), 'jobagento'))).toBe(false);
+    expect(readdirSync(userData)).toEqual(['Local State']);
+  });
+
+  it('moves Electron’s data into the empty folder Electron made at start', () => {
+    oldInstall();
+    // Electron makes the new (empty) userData folder before the app's code.
+    mkdirSync(userData);
+    run();
+    expect(existsSync(oldUserData())).toBe(false);
+    expect(readdirSync(userData).length).toBeGreaterThan(0);
+  });
+
+  it('leaves an empty new folder alone when there is nothing to move', () => {
+    mkdirSync(userData);
+    run();
+    expect(existsSync(userData)).toBe(true);
     expect(readdirSync(userData)).toEqual([]);
   });
 

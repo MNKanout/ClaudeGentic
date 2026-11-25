@@ -20,15 +20,18 @@
 // id, names and lines of text, so they need nothing.
 import {
   lstatSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   readlinkSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import type { Stats } from 'node:fs';
 import path from 'node:path';
 import { CHATS_FOLDER, OLD_CHATS_FOLDER, isChatSlug } from './chats';
 import { claudeDataDir, configDir, oldConfigDir } from './config';
@@ -61,8 +64,12 @@ export function moveToNewName(options: RenameOptions): void {
 
   moveFolder(oldApp, newApp, log);
   moveFolder(oldChats, newChats, log);
+  // Electron makes its (empty) userData folder before this code runs, so
+  // an empty one there is taken as not there yet.
   if (appData && userData)
-    moveFolder(path.join(appData, OLD_USER_DATA_FOLDER), userData, log);
+    moveFolder(path.join(appData, OLD_USER_DATA_FOLDER), userData, log, {
+      emptyIsNew: true,
+    });
 
   const claudeDir = claudeDataDir(newApp);
   // Only once the chats really are in the new folder: if the old one is
@@ -84,11 +91,22 @@ export function moveToNewName(options: RenameOptions): void {
 }
 
 // Move `from` to `to`: only when nothing is at `to` and `from` is a plain
-// folder (not a link) owned by this user. True if it moved.
-export function moveFolder(from: string, to: string, log: Log): boolean {
+// folder (not a link) owned by this user. True if it moved. With
+// emptyIsNew, an empty plain folder at `to` counts as nothing there: it is
+// removed first (rmdir only ever removes an empty folder).
+export function moveFolder(
+  from: string,
+  to: string,
+  log: Log,
+  { emptyIsNew = false }: { emptyIsNew?: boolean } = {},
+): boolean {
+  let removedEmpty = false;
   try {
-    lstatSync(to);
-    return false; // the new one is there already: never merge
+    const there = lstatSync(to);
+    if (!emptyIsNew || !isEmptyPlainFolder(to, there)) return false; // never merge
+    if (!isPlainOwnFolder(from)) return false;
+    rmdirSync(to);
+    removedEmpty = true;
   } catch (err) {
     if (code(err) !== 'ENOENT') {
       log(`Not moving ${from}: ${to} can't be checked (${message(err)}).`);
@@ -115,6 +133,14 @@ export function moveFolder(from: string, to: string, log: Log): boolean {
     return true;
   } catch (err) {
     log(`Could not move ${from} to ${to}: ${message(err)}`);
+    // The empty folder Electron made is put back for it.
+    if (removedEmpty) {
+      try {
+        mkdirSync(to);
+      } catch {
+        // Electron makes what it needs as it goes.
+      }
+    }
     return false;
   }
 }
@@ -264,6 +290,33 @@ function gone(p: string): boolean {
     return false;
   } catch (err) {
     return code(err) === 'ENOENT';
+  }
+}
+
+function isEmptyPlainFolder(dir: string, stat: Stats): boolean {
+  try {
+    return (
+      !stat.isSymbolicLink() &&
+      stat.isDirectory() &&
+      readdirSync(dir).length === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+// `from` is a plain folder (not a link) of this user, worth moving.
+function isPlainOwnFolder(from: string): boolean {
+  try {
+    const stat = lstatSync(from);
+    const uid = process.getuid?.();
+    return (
+      !stat.isSymbolicLink() &&
+      stat.isDirectory() &&
+      (uid === undefined || stat.uid === uid)
+    );
+  } catch {
+    return false;
   }
 }
 

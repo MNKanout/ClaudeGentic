@@ -20,6 +20,8 @@ import { Transcript } from './Transcript';
 import { cueFor, playCue } from './cues';
 import { voiceShortcut } from './shortcuts';
 import { PanelLeftIcon, PanelRightIcon, SparkleIcon } from './icons';
+import { PanelResizer, usePanelWidth, useWindowWidth } from './PanelResizer';
+import { dragMax, shownWidths } from './panelWidths';
 import { usePersistentFlag } from './usePersistentFlag';
 import { type MicStatus, VoiceClient } from './voiceClient';
 
@@ -95,6 +97,14 @@ export function App() {
   const [sidebarFolded, setSidebarFolded] =
     usePersistentFlag('vo-fold-sidebar');
   const [chatFolded, setChatFolded] = usePersistentFlag('vo-fold-chat');
+  // The side panels' widths, dragged by the lines between the panels. A
+  // folded panel keeps its width for when it unfolds.
+  const windowWidth = useWindowWidth();
+  const [sidebarWidth, setSidebarWidth] = usePanelWidth(
+    'vo-width-sidebar',
+    'sidebar',
+  );
+  const [chatWidth, setChatWidth] = usePanelWidth('vo-width-chat', 'chat');
   // The Agents view as cards, instead of the Flow (who works for whom).
   const [cardsOn, setCardsOn] = usePersistentFlag('vo-agents-cards');
   useEffect(() => {
@@ -255,14 +265,34 @@ export function App() {
           }`
         : `${visibleAgents.length} mini boss${visibleAgents.length === 1 ? '' : 'es'} · idle`;
 
+  const panelState = {
+    sidebar: sidebarWidth,
+    chat: chatWidth,
+    sidebarFolded,
+    chatFolded,
+    windowWidth,
+  };
+  const shown = shownWidths(panelState);
+  // Folded panels are 0 here too, so these never undo the folding.
+  const panelWidths = {
+    '--sidebar-w': `${shown.sidebar}px`,
+    '--chat-w': `${shown.chat}px`,
+  } as CSSProperties;
+
   return (
     <div
       className={`layout${sidebarFolded ? ' sidebar-folded' : ''}${chatFolded ? ' chat-folded' : ''}${
         state.blendedBar ? ' blended-bar' : ''
       }${state.fullScreen ? ' full-screen' : ''}`}
       // The room kept for the window buttons is in the window's own points,
-      // so it shrinks as the UI size grows (see index.css).
-      style={{ '--ui-scale': state.settings.uiScale } as CSSProperties}
+      // so it shrinks as the UI size grows (see index.css). The panels'
+      // widths come from the drag lines between them.
+      style={
+        {
+          ...panelWidths,
+          '--ui-scale': state.settings.uiScale,
+        } as CSSProperties
+      }
     >
       <Sidebar
         collapsed={sidebarFolded}
@@ -283,6 +313,16 @@ export function App() {
         }}
         usage={usageFor(state)}
       />
+      {!sidebarFolded && (
+        <PanelResizer
+          panel="sidebar"
+          label="Resize the sidebar"
+          width={shown.sidebar}
+          max={dragMax('sidebar', panelState)}
+          onResize={setSidebarWidth}
+          onReset={() => setSidebarWidth(undefined, true)}
+        />
+      )}
 
       <main className="workspace">
         <header className="workspace-header top-bar">
@@ -457,6 +497,16 @@ export function App() {
         </div>
       </main>
 
+      {!chatFolded && (
+        <PanelResizer
+          panel="chat"
+          label="Resize the chat"
+          width={shown.chat}
+          max={dragMax('chat', panelState)}
+          onResize={setChatWidth}
+          onReset={() => setChatWidth(undefined, true)}
+        />
+      )}
       <Transcript
         folded={chatFolded}
         entries={state.transcript}

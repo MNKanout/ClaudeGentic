@@ -283,8 +283,11 @@ code {
   outline: none;
 }
 
+/* 1px back, onto the sidebar's own border (inside its column), so the
+   visible line is grabbable too; the scrollbar sits inside that border. */
 .panel-resizer--sidebar {
   left: var(--sidebar-w);
+  transform: translateX(-1px);
 }
 
 .panel-resizer--chat {

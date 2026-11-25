@@ -3,6 +3,7 @@ import {
   EFFORT_LABEL,
   findModelOption,
   modelDisplayName,
+  modelLabel,
   supportedEffortsFor,
   withCurrentModel,
 } from '../shared/models';
@@ -537,7 +538,7 @@ export function Transcript(props: {
                   : []),
                 ...activeModels.map((model) => ({
                   value: model.id,
-                  label: model.name,
+                  label: modelLabel(model, agent?.mode),
                 })),
               ]}
               testId="chat-model"

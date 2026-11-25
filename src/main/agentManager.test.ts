@@ -10,6 +10,7 @@ import {
   fullInput,
   inputExtras,
   settleWaiting,
+  waitingLine,
 } from './agentManager';
 import type { EffortLevel } from '../shared/types';
 import { NAMES } from '../shared/agentLook';
@@ -787,6 +788,23 @@ describe('AgentManager, modes', () => {
     expect(sessions[0].modes).toEqual([]);
   });
 
+  it('sends a dropped Auto again only on the user’s own pick, not on a global change', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('manual'));
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    status(sessions[0], 'default');
+    await tick();
+    manager.setGlobalMode('acceptEdits');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto']);
+    expect(manager.get('billing')!.mode).toBe('auto');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto', 'auto']);
+  });
+
   describe('a model switch while in Auto', () => {
     const withModel = (calls: string[], failAuto = () => false) => {
       const base = fakeQuery();
@@ -834,8 +852,112 @@ describe('AgentManager, modes', () => {
       expect(manager.get('billing')!.model).toBe('haiku');
       expect(manager.isRunning('billing')).toBe(true);
       expect(texts(manager, 'billing').at(-1)).toContain(
-        "Auto is off: haiku can't run Auto",
+        'Auto may be off: it could not be turned back on',
       );
+    });
+
+    const pending = (session: FakeSession) =>
+      session.options.canUseTool!('Bash', { command: 'npm test' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+
+    it('retries the requests waiting once Auto is back, after a re-send that failed', async () => {
+      const calls: string[] = [];
+      let fail = true;
+      const { queryFn, sessions } = withModel(calls, () => fail);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      await tick();
+      // Asked while the session was really in Manual.
+      status(sessions[0], 'default');
+      const decision = pending(sessions[0]);
+      await tick();
+      expect(manager.get('billing')!.approvals).toHaveLength(1);
+      // Said once: the session's report of Manual adds no second line.
+      expect(
+        texts(manager, 'billing').filter((t) => / is off|may be off/.test(t)),
+      ).toHaveLength(1);
+      fail = false;
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls.at(-1)).toBe('mode:auto');
+      expect((await decision)?.behavior).toBe('deny');
+      expect(manager.get('billing')!.approvals).toEqual([]);
+      expect(texts(manager, 'billing')).toContain(
+        'Not run yet (now in Auto mode): Bash: npm test',
+      );
+    });
+
+    it('says before the switch when the model is listed without Auto, and does not send Auto to it', async () => {
+      const calls: string[] = [];
+      const { queryFn, sessions } = withModel(calls);
+      const manager = new AgentManager(queryFn, {
+        ...settings('auto'),
+        runsAuto: (model?: string) =>
+          model === 'claude-haiku-4-5-20251001' ? false : undefined,
+      });
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'claude-haiku-4-5-20251001');
+      expect(texts(manager, 'billing').at(-1)).toBe(
+        "Auto is off: claude-haiku-4-5-20251001 can't run Auto, so its calls ask as in Manual. Pick another model to turn it back on.",
+      );
+      await tick();
+      await tick();
+      expect(calls).toEqual(['setModel:claude-haiku-4-5-20251001']);
+      status(sessions[0], 'default');
+      const decision = pending(sessions[0]);
+      await tick();
+      expect(
+        texts(manager, 'billing').filter((t) => t.includes('is off')),
+      ).toHaveLength(1);
+      // Even if the session said Auto in between, the line after it
+      // never asks to pick Auto again on this model.
+      status(sessions[0], 'auto');
+      status(sessions[0], 'default');
+      await tick();
+      expect(texts(manager, 'billing').at(-1)).toContain(
+        'Pick another model to turn it back on.',
+      );
+      // Back on a model that runs Auto: sent again, and the waiting call
+      // retried.
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls.slice(1)).toEqual(['setModel:sonnet', 'mode:auto']);
+      expect((await decision)?.behavior).toBe('deny');
+    });
+
+    it('says nothing about Auto for a model that runs it, or outside Auto', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, {
+        ...settings('manual'),
+        runsAuto: () => false,
+      });
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      expect(texts(manager, 'billing').some((t) => t.includes('Auto'))).toBe(
+        false,
+      );
+    });
+
+    it('leaves Plan mode alone', async () => {
+      const calls: string[] = [];
+      const { queryFn, sessions } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      // The agent planning, waiting on its plan.
+      status(sessions[0], 'plan');
+      await tick();
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls).toEqual(['setModel:sonnet']);
     });
 
     it('does not send Auto in another mode, or over a click made meanwhile', async () => {
@@ -4149,6 +4271,58 @@ describe('settleWaiting', () => {
       'Allowed: Bash: rm x',
       'Was waiting for approval: Bash: ls (why: classifier)',
     ]);
+  });
+
+  it('matches a call that itself ends like a reason', () => {
+    const call = 'Bash: echo "done (why: test)"';
+    expect(
+      settleWaiting([
+        { time: 1, kind: 'note', text: `Waiting for approval: ${call}` },
+        { time: 2, kind: 'note', text: `Allowed: ${call}` },
+      ]).map((e) => e.text),
+    ).toEqual([`Allowed: ${call}`]);
+  });
+});
+
+describe('waitingLine', () => {
+  it('keeps the line whole, its reason cut to the room left', () => {
+    const detail = `Bash: ${'a'.repeat(120)}`;
+    const line = waitingLine(detail, 'r'.repeat(160));
+    expect(line.length).toBeLessThanOrEqual(300);
+    expect(line.startsWith(`Waiting for approval: ${detail} (why: r`)).toBe(
+      true,
+    );
+    expect(line.endsWith('…)')).toBe(true);
+    expect(waitingLine('Bash: ls')).toBe('Waiting for approval: Bash: ls');
+    // No room left: the reason stays on the card only.
+    const long = `x: ${'b'.repeat(265)}`;
+    expect(waitingLine(long, 'why')).toBe(`Waiting for approval: ${long}`);
+  });
+
+  it('settles a long call with a long reason once it is answered', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    void sessions[0].options.canUseTool!(
+      'Bash',
+      { command: `echo ${'a'.repeat(120)}` },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        decisionReason: 'r'.repeat(160),
+      } as never,
+    );
+    await tick();
+    const [request] = manager.get('billing')!.approvals;
+    manager.answer('billing', request.id, true);
+    const activity = manager.get('billing')!.activity;
+    expect(activity.some((e) => e.text.includes('(why: r'))).toBe(true);
+    expect(
+      settleWaiting(activity).some((e) => e.text.startsWith('Was waiting')),
+    ).toBe(false);
   });
 });
 

@@ -297,7 +297,11 @@ export function pathSpellings(
 // classifier still decides), and the sandbox still lets it write only in
 // its folder. In Manual, reading those folders with Read, Grep or Glob no
 // longer asks: they are read-only grants the user made by allowing the
-// plugin. No rules at all without an allowed plugin.
+// plugin. Likely too (not checked against Claude Code): a read-only shell
+// command it lets run unasked, such as cat, ls or grep, naming only these
+// folders (the plugin's, or /usr, /opt/homebrew and the developer tools)
+// no longer asks in Manual either. The sandbox still lets it write only
+// in its folder, with no network. No rules at all without an allowed plugin.
 //
 // A path a rule could read as a pattern (* ? [ ] { } ( ) \ or white space)
 // gets no rule, so the call still asks rather than matching more.

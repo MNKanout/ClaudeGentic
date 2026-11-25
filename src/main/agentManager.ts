@@ -155,6 +155,8 @@ type Agent = {
   // A stricter mode Claude Code put the session in by itself (Auto turns
   // off on a model that can't run it), once noted in its activity.
   droppedTo?: PermissionMode;
+  // The mode Claude Code last reported for the session (init, status).
+  reportedMode?: PermissionMode;
   // Resolves true once the session's login is confirmed as the Max plan:
   // nothing is sent to it before.
   ready: Promise<boolean>;
@@ -219,6 +221,9 @@ export type ModeSettings = {
   agentEffort?: () => EffortLevel | undefined;
   // Optional lookup of supported efforts for a model (undefined = unconstrained).
   supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
+  // Whether a model can run Auto, as Claude Code lists it; undefined when
+  // it doesn't say (the default model, the fallback list).
+  runsAuto?: (model?: string) => boolean | undefined;
   // The plugins the user allowed, as an agent loads them. Read at every
   // start, so a new grant (or a plugin update) applies to the next agent.
   plugins?: () => PluginRun;
@@ -318,6 +323,7 @@ export class AgentManager extends EventEmitter {
   private agentModel: () => string | undefined;
   private agentEffort: () => EffortLevel | undefined;
   private supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
+  private runsAuto: (model?: string) => boolean | undefined;
   private plugins: () => PluginRun;
   private history: (project: string) => ThreadStore | undefined;
   // Set by closeAll (the app is quitting): nothing is announced after it.
@@ -355,6 +361,7 @@ export class AgentManager extends EventEmitter {
     this.agentModel = settings.agentModel ?? (() => undefined);
     this.agentEffort = settings.agentEffort ?? (() => undefined);
     this.supportedEfforts = settings.supportedEfforts;
+    this.runsAuto = settings.runsAuto ?? (() => undefined);
     this.plugins = settings.plugins ?? (() => NO_PLUGINS);
     this.history = settings.history ?? (() => undefined);
     this.limits = settings.limits;
@@ -459,7 +466,9 @@ export class AgentManager extends EventEmitter {
     this.live(id);
     if (mode) this.overrides.set(id, mode);
     else this.overrides.delete(id);
-    this.applyMode(id);
+    // The user's own pick: picking the same mode again sends it again
+    // after Claude Code turned it off by itself (applyMode).
+    this.applyMode(id, true);
   }
 
   // Set (or clear with undefined / null) one agent's model and/or effort.
@@ -506,6 +515,12 @@ export class AgentManager extends EventEmitter {
 
     const modelChanged = nextModel !== prevModel;
     const effortChanged = nextEffort !== prevEffort;
+    // Claude Code turns Auto off on a model that can't run it: say so
+    // before the switch, not after calls start asking.
+    const noAuto =
+      modelChanged &&
+      agent.view.mode === 'auto' &&
+      this.runsAuto(nextModel) === false;
     if (modelChanged || effortChanged) {
       const label = nextModel ?? 'default';
       this.log(
@@ -514,6 +529,15 @@ export class AgentManager extends EventEmitter {
       );
     } else {
       this.changed();
+    }
+    if (noAuto) {
+      this.log(
+        agent,
+        `Auto is off: ${nextModel} can't run Auto, so its calls ask as in Manual. Pick another model to turn it back on.`,
+      );
+      // Already said: the session's own report of Manual adds nothing,
+      // and its waiting requests are retried once Auto is back.
+      if (this.isAgentRunning(agent)) this.markDropped(agent, 'default');
     }
 
     if (!this.isAgentRunning(agent)) return;
@@ -765,6 +789,7 @@ export class AgentManager extends EventEmitter {
     // brings one): nothing dropped yet.
     agent.confirmedMode = mode;
     agent.droppedTo = undefined;
+    agent.reportedMode = undefined;
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
       this.ask(
@@ -1328,10 +1353,7 @@ export class AgentManager extends EventEmitter {
           }),
         { once: true },
       );
-      this.log(
-        agent,
-        `${WAITING}${view.detail}${reason ? `${WHY}${reason})` : ''}`,
-      );
+      this.log(agent, waitingLine(view.detail, reason));
       this.emit('approval', agent.view.id, view);
     });
   }
@@ -1522,7 +1544,8 @@ export class AgentManager extends EventEmitter {
   }
 
   // Bring a running session in line with the mode the layers give it now.
-  private applyMode(id: string): void {
+  // repick: the user picked this agent's mode themselves (setAgentMode).
+  private applyMode(id: string, repick = false): void {
     const agent = this.agents.get(id);
     if (!agent) return;
     const { mode, source } = this.modeOf(id);
@@ -1537,9 +1560,12 @@ export class AgentManager extends EventEmitter {
     }
     // Nothing to switch (and a switch still in flight keeps its allowance),
     // unless Claude Code dropped the session to a stricter mode by itself:
-    // the user picking their mode again sends it again. Never Bypass: that
-    // is sent only on its own confirmed click, which changes the mode.
-    if (mode === before && (!agent.droppedTo || mode === 'bypass')) return;
+    // the user picking their mode again sends it again. Only their own
+    // pick for this agent (a change to the global mode is not one), and
+    // never Bypass: that is sent only on its own confirmed click, which
+    // changes the mode.
+    if (mode === before && (!repick || !agent.droppedTo || mode === 'bypass'))
+      return;
     const target = SDK_MODE[mode];
     // While the switch is in flight the session may still report the old
     // mode, so allow the looser of the two until it is done.
@@ -1673,36 +1699,49 @@ export class AgentManager extends EventEmitter {
       return;
     }
     if (agent.droppedTo === reported) return;
-    agent.droppedTo = reported;
-    // Its waiting requests may have been asked in that stricter mode: once
-    // the user's mode is back, they are retried (applyMode, reapplyAuto).
-    const dropped =
-      MODES.find((m) => sdkRank(SDK_MODE[m]) === sdkRank(reported)) ?? 'manual';
-    if (isLooser(agent.strictestSince, dropped)) agent.strictestSince = dropped;
+    this.markDropped(agent, reported);
     const model = agent.view.activeModel ?? agent.view.model;
     // Bypass is never sent again by itself (applyMode), so a new start is
     // the way back to it.
+    // On a model listed without Auto, picking Auto again can't help.
     const back =
       mode === 'bypass'
         ? 'Start it again to use Bypass.'
-        : `Pick ${MODE_LABEL[mode]} again to turn it back on.`;
+        : mode === 'auto' && this.runsAuto(agent.view.model) === false
+          ? 'Pick another model to turn it back on.'
+          : `Pick ${MODE_LABEL[mode]} again to turn it back on.`;
     this.log(
       agent,
       `${MODE_LABEL[mode]} is off: the session switched to ${sdkLabel(reported)}${model ? ` (${model} may not run ${MODE_LABEL[mode]})` : ''}. ${back}`,
     );
   }
 
+  // Note that the session is in a stricter mode than its card's. Its
+  // waiting requests may have been asked in that mode: once the user's
+  // mode is back, they are retried (applyMode, reapplyAuto).
+  private markDropped(agent: Agent, reported: PermissionMode): void {
+    agent.droppedTo = reported;
+    const dropped =
+      MODES.find((m) => sdkRank(SDK_MODE[m]) === sdkRank(reported)) ?? 'manual';
+    if (isLooser(agent.strictestSince, dropped)) agent.strictestSince = dropped;
+  }
+
   // Switching the model can turn Auto off. Send the user's own Auto again
   // right after: it restores their choice and grants nothing new. Only
   // when the card is in Auto with no switch in flight, checked right before
-  // sending, so a later click (Manual) is sent after it and wins. If the
-  // model can't run Auto, say so; the card keeps the user's choice.
+  // sending, so a later click (Manual) is sent after it and wins. Not
+  // while the agent is in Plan mode: that waits on its plan, and returns
+  // to Auto by itself. Nor on a model known not to run Auto: it would only
+  // fail (setAgentModel said so). If it fails, say so; the card keeps the
+  // user's choice.
   private async reapplyAuto(agent: Agent): Promise<void> {
     if (
       this.agents.get(agent.view.id) !== agent ||
       !this.isAgentRunning(agent) ||
       agent.view.mode !== 'auto' ||
-      agent.confirmedMode !== 'auto'
+      agent.confirmedMode !== 'auto' ||
+      agent.reportedMode === 'plan' ||
+      this.runsAuto(agent.view.model) === false
     )
       return;
     try {
@@ -1714,11 +1753,19 @@ export class AgentManager extends EventEmitter {
         this.retryWaiting(agent, 'auto');
       }
     } catch (err) {
-      if (this.agents.get(agent.view.id) !== agent) return;
-      agent.droppedTo = 'default';
+      // Gone, or the user picked another mode meanwhile: nothing to say.
+      if (
+        this.agents.get(agent.view.id) !== agent ||
+        !this.isAgentRunning(agent) ||
+        agent.view.mode !== 'auto'
+      )
+        return;
+      // Treated as off, like a report of Manual: picking Auto sends it
+      // again, and Auto coming back retries the requests waiting.
+      this.markDropped(agent, 'default');
       this.log(
         agent,
-        `Auto is off: ${agent.view.model ?? 'this model'} can't run Auto (${err instanceof Error ? err.message : String(err)}).`,
+        `Auto may be off: it could not be turned back on after the model switch (${err instanceof Error ? err.message : String(err)}). Pick Auto again to try again.`,
       );
     }
   }
@@ -1761,6 +1808,7 @@ export class AgentManager extends EventEmitter {
         this.finished(agent, 'error');
         return;
       }
+      if (message.permissionMode) agent.reportedMode = message.permissionMode;
       if (
         message.permissionMode &&
         this.tooLoose(agent, message.permissionMode)
@@ -1775,6 +1823,7 @@ export class AgentManager extends EventEmitter {
       message.subtype === 'status' &&
       message.permissionMode
     ) {
+      agent.reportedMode = message.permissionMode;
       if (!this.tooLoose(agent, message.permissionMode))
         this.noteStricter(agent, message.permissionMode);
     } else if (
@@ -1976,6 +2025,17 @@ const WAITING = 'Waiting for approval: ';
 // After the call on that line: why Claude Code asked (askReason).
 const WHY = ' (why: ';
 
+// The waiting line for a call, with why it was asked in the room left: the
+// line must never be cut (log), or it loses the closing ')' settleWaiting
+// looks for. Too little room: the reason stays on the card only.
+const MIN_REASON = 12;
+export function waitingLine(detail: string, reason?: string): string {
+  const line = `${WAITING}${detail}`;
+  const room = MAX_TEXT - line.length - WHY.length - 1;
+  if (!reason || room < MIN_REASON) return line;
+  return `${line}${WHY}${truncate(reason, room)})`;
+}
+
 // Approvals never outlast a session. In a kept thread, a request that was
 // still waiting becomes a plain note (the thread hides the waiting line,
 // as it shows the live request with its buttons instead); one answered
@@ -1994,8 +2054,10 @@ export function settleWaiting(activity: ActivityEntry[]): ActivityEntry[] {
       continue;
     }
     const rest = entry.text.slice(WAITING.length);
-    // Its answer names the call without why it was asked.
-    const cut = rest.endsWith(')') ? rest.lastIndexOf(WHY) : -1;
+    // Its answer names the call without why it was asked. The whole line
+    // first: a call can itself end in "(why: …)".
+    const cut =
+      !answered.get(rest) && rest.endsWith(')') ? rest.lastIndexOf(WHY) : -1;
     const detail = cut >= 0 ? rest.slice(0, cut) : rest;
     const times = answered.get(detail) ?? 0;
     if (times > 0) answered.set(detail, times - 1);

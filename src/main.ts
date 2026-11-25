@@ -399,6 +399,9 @@ async function startCore(): Promise<void> {
       ? supportedEffortsFor(models, model)
       : undefined;
   };
+  // Whether Claude Code lists a model as able to run Auto.
+  const runsAuto = (model?: string) =>
+    findModelOption(availableModels, model)?.supportsAutoMode;
 
   // App agents follow the user's global CLAUDE.md, as Claude Code does.
   try {
@@ -419,6 +422,7 @@ async function startCore(): Promise<void> {
     agentModel,
     agentEffort,
     supportedEfforts,
+    runsAuto,
     // Only plugins the user allowed by a click, checked at every start.
     // Their online servers are reached through the app, with its sign-in.
     plugins: () => {

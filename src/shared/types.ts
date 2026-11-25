@@ -11,6 +11,9 @@ export type ModelOption = {
   // Supported thinking/effort levels for this model; empty/undefined if fixed
   // or unsupported.
   efforts?: EffortLevel[];
+  // Whether it can run Auto mode, when Claude Code says (it turns Auto off
+  // on a model that can't).
+  supportsAutoMode?: boolean;
 };
 
 export type AuthStatus =

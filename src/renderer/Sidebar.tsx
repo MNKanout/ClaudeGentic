@@ -1,10 +1,18 @@
-import { useState } from 'react';
+import {
+  type MouseEvent,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type {
   AgentView,
+  ApprovalView,
   AuthState,
   ChatTarget,
   ProjectInfo,
 } from '../shared/types';
+import { type Shown, allowCounts, nextShown, watchLine } from './approvalGuard';
 import { Avatar, avatarState } from './Avatar';
 import {
   ChevronRightIcon,
@@ -24,6 +32,138 @@ const isActiveAgent = (agent: AgentView) =>
 const isStopped = (agent: AgentView) =>
   agent.status === 'stopped' || agent.status === 'error';
 
+// "run a shell command" -> "Run a shell command".
+const capitalised = (text: string) =>
+  text.charAt(0).toUpperCase() + text.slice(1);
+
+// A waiting request in one short line, to answer it without opening the
+// agent: what it wants (the whole call in the tooltip), Allow, Deny, and
+// "+N more" when others wait. It sits under its agent, or under its folded
+// project with the agent's face. Each request gets a line of its own (keyed
+// by its id), so the next one never inherits this one's place in the wait,
+// or the keyboard focus.
+function ApprovalLine({
+  agent,
+  approval,
+  more,
+  moreTo,
+  showAgent = false,
+  onMore,
+}: {
+  agent: AgentView;
+  approval: ApprovalView;
+  // How many other requests wait.
+  more: number;
+  // What clicking "+N more" does, like "show Atlas".
+  moreTo: string;
+  showAgent?: boolean;
+  onMore: () => void;
+}) {
+  const allowButton = useRef<HTMLButtonElement>(null);
+  const shown = useRef<Shown>(undefined);
+  // When the window last came into sight or to the front.
+  const seenSince = useRef(0);
+  // Where Allow is now. A line that just appeared, or moved, starts the
+  // wait again (approvalGuard.ts).
+  const id = approval.id;
+  const measure = useCallback(() => {
+    const button = allowButton.current;
+    if (!button) return;
+    const { left, top } = button.getBoundingClientRect();
+    shown.current = nextShown(
+      shown.current,
+      id,
+      { x: left, y: top },
+      performance.now(),
+    );
+  }, [id]);
+  // After every render, before it shows.
+  useLayoutEffect(measure);
+  // And as soon as it moves, or comes into sight, with no render: a scroll,
+  // a resize, the sidebar sliding open, the window coming back.
+  useLayoutEffect(
+    () =>
+      watchLine(window, document, measure, () => {
+        seenSince.current = performance.now();
+      }),
+    [measure],
+  );
+
+  const action = capitalised(approval.action);
+  const tooltip = `${agent.name} wants to ${approval.action}:\n${approval.full}${
+    approval.extras ? `\nWith ${approval.extras}` : ''
+  }`;
+  // Answers exactly the request this line shows. The click stays here: it
+  // doesn't pick the agent or fold anything.
+  const answer = (event: MouseEvent, allow: boolean) => {
+    event.stopPropagation();
+    if (allow) {
+      // Measure once more: a move nothing reported still starts the wait.
+      measure();
+      const now = performance.now();
+      if (!allowCounts(shown.current, approval.id, now, seenSince.current))
+        return;
+    }
+    window.api.answerApproval(agent.id, approval.id, allow);
+  };
+  return (
+    <>
+      <div
+        className="nav-approval"
+        role="group"
+        aria-label={`${agent.name} wants to ${approval.action}`}
+        data-testid={`nav-approval-${agent.id}`}
+      >
+        {showAgent && (
+          <Avatar
+            id={agent.id}
+            state={avatarState(agent)}
+            size={14}
+            title={agent.name}
+          />
+        )}
+        <span className="nav-approval-text" title={tooltip}>
+          {action}
+        </span>
+        <button
+          ref={allowButton}
+          type="button"
+          className="nav-approval-allow"
+          onClick={(event) => answer(event, true)}
+          aria-label={`Allow ${agent.name} to ${approval.action}`}
+          data-testid="nav-approval-allow"
+        >
+          Allow
+        </button>
+        <button
+          type="button"
+          className="nav-approval-deny"
+          onClick={(event) => answer(event, false)}
+          aria-label={`Deny ${agent.name}'s request to ${approval.action}`}
+          data-testid="nav-approval-deny"
+        >
+          Deny
+        </button>
+      </div>
+      {more > 0 && (
+        <button
+          type="button"
+          className="nav-approval-more"
+          onClick={(event) => {
+            event.stopPropagation();
+            onMore();
+          }}
+          aria-label={`+${more} more waiting: ${moreTo}`}
+          title={capitalised(moreTo)}
+          data-testid="nav-approval-more"
+        >
+          +{more} more
+        </button>
+      )}
+    </>
+  );
+}
+
 // Home (the orchestrator), then the chats (agents not tied to a project, in
 // folders the app made, for a plugin or anything), then each project the
 // user added. Each folds open to show its agents. Clicking one, or a running
@@ -39,6 +179,7 @@ export function Sidebar({
   pluginsOpen = false,
   onOpenPlugins,
   collapsed = false,
+  defaultFolded = [],
 }: {
   auth: AuthState;
   projects: ProjectInfo[];
@@ -52,9 +193,13 @@ export function Sidebar({
   onOpenPlugins?: () => void;
   // Folded away: kept, but out of sight and out of the tab order.
   collapsed?: boolean;
+  // Projects and chats that start folded (a project starts open).
+  defaultFolded?: string[];
 }) {
-  // Folded projects, by name. A project starts open.
-  const [folded, setFolded] = useState<Set<string>>(new Set());
+  // Folded projects, by name.
+  const [folded, setFolded] = useState<Set<string>>(
+    () => new Set(defaultFolded),
+  );
   const [addProblem, setAddProblem] = useState<string>();
   const totalActive = agents.filter(isActiveAgent).length;
   const anyApproval = agents.some((a) => a.approvals.length > 0);
@@ -122,6 +267,20 @@ export function Sidebar({
     const activeCount = projectAgents.filter(isActiveAgent).length;
     const needsApproval = projectAgents.some((a) => a.approvals.length > 0);
     const open = !folded.has(project.name);
+    // Folded, its agents' lines are out of sight: the oldest waiting request
+    // shows under the row instead. None while the sidebar itself is folded,
+    // so unfolding it counts as the line appearing.
+    const waiting = projectAgents.flatMap((agent) =>
+      agent.approvals.map((approval) => ({ agent, approval })),
+    );
+    const firstWaiting =
+      open || collapsed
+        ? undefined
+        : waiting.reduce<(typeof waiting)[number] | undefined>(
+            (oldest, w) =>
+              !oldest || w.approval.time < oldest.approval.time ? w : oldest,
+            undefined,
+          );
     const selected =
       !!target && 'project' in target && target.project === project.name;
     return (
@@ -186,6 +345,21 @@ export function Sidebar({
             </button>
           </span>
         </div>
+        {firstWaiting && (
+          <div className="nav-approval-folded">
+            <ApprovalLine
+              key={firstWaiting.approval.id}
+              agent={firstWaiting.agent}
+              approval={firstWaiting.approval}
+              more={waiting.length - 1}
+              // The others may be other agents' requests: open the project,
+              // so each waiting agent's own line shows.
+              moreTo={`open ${project.name}`}
+              showAgent
+              onMore={() => toggleFold(project.name)}
+            />
+          </div>
+        )}
         {open && (
           <div className="nav-agents">
             {projectAgents.length === 0 ? (
@@ -198,37 +372,49 @@ export function Sidebar({
                 const agentSelected =
                   !!target && 'agent' in target && target.agent === agent.id;
                 const stopped = isStopped(agent);
+                const oldest = collapsed ? undefined : agent.approvals[0];
                 return (
-                  <button
-                    key={agent.id}
-                    type="button"
-                    className={`nav-agent${agentSelected ? ' active' : ''}${stopped ? ' stopped' : ''}`}
-                    aria-current={agentSelected ? 'page' : undefined}
-                    disabled={stopped}
-                    onClick={() => onTarget({ agent: agent.id })}
-                    title={agent.task}
-                    data-testid={`nav-agent-${agent.id}`}
-                  >
-                    <Avatar
-                      id={agent.id}
-                      state={avatarState(agent)}
-                      size={18}
-                      title={agent.name}
-                    />
-                    <span className="nav-label">
-                      <span className="nav-agent-name">{agent.name}</span>
-                      {agent.task && (
-                        <span className="nav-agent-task">{agent.task}</span>
+                  <div key={agent.id} className="nav-agent-entry">
+                    <button
+                      type="button"
+                      className={`nav-agent${agentSelected ? ' active' : ''}${stopped ? ' stopped' : ''}`}
+                      aria-current={agentSelected ? 'page' : undefined}
+                      disabled={stopped}
+                      onClick={() => onTarget({ agent: agent.id })}
+                      title={agent.task}
+                      data-testid={`nav-agent-${agent.id}`}
+                    >
+                      <Avatar
+                        id={agent.id}
+                        state={avatarState(agent)}
+                        size={18}
+                        title={agent.name}
+                      />
+                      <span className="nav-label">
+                        <span className="nav-agent-name">{agent.name}</span>
+                        {agent.task && (
+                          <span className="nav-agent-task">{agent.task}</span>
+                        )}
+                      </span>
+                      {agent.approvals.length > 0 && (
+                        <span
+                          className="approval-dot"
+                          title="Pending approval"
+                          aria-label="Pending approval"
+                        />
                       )}
-                    </span>
-                    {agent.approvals.length > 0 && (
-                      <span
-                        className="approval-dot"
-                        title="Pending approval"
-                        aria-label="Pending approval"
+                    </button>
+                    {oldest && (
+                      <ApprovalLine
+                        key={oldest.id}
+                        agent={agent}
+                        approval={oldest}
+                        more={agent.approvals.length - 1}
+                        moreTo={`show ${agent.name}`}
+                        onMore={() => onTarget({ agent: agent.id })}
                       />
                     )}
-                  </button>
+                  </div>
                 );
               })
             )}

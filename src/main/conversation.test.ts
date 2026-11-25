@@ -15,8 +15,12 @@ class FakeOrchestrator extends EventEmitter {
   interrupts = 0;
   busy = false;
   turn: 'user' | 'report' | undefined;
+  turnId = 0;
   currentTurn() {
     return this.busy ? this.turn : undefined;
+  }
+  turnNumber() {
+    return this.turnId;
   }
   send(text: string) {
     this.sent.push(text);
@@ -63,7 +67,7 @@ describe('Conversation', () => {
     expect(bridge.said).toEqual([['On it, starting vo-sandbox.', 4]]);
   });
 
-  it("says what a lead reported at the user's next pause, and never cuts it off", () => {
+  it("says what a lead reported at the user's next pause, and doesn't cut off one they haven't heard", () => {
     const { orchestrator, bridge, transcript } = setup();
     orchestrator.busy = true;
     orchestrator.turn = 'report';
@@ -72,9 +76,40 @@ describe('Conversation', () => {
     // Held like an announcement while the user talks, not dropped.
     expect(bridge.announced).toEqual(['Billing found two bugs.']);
     expect(bridge.said).toEqual([['Billing found two bugs.', 7]]);
+    // The user started talking while nothing was being said.
     bridge.emit('user-speaking', 8, false);
     expect(orchestrator.interrupts).toBe(0);
     expect(transcript).toEqual([]);
+    orchestrator.emit('sentence', 'Both are fixed.');
+    expect(bridge.announced).toEqual([
+      'Billing found two bugs.',
+      'Both are fixed.',
+    ]);
+  });
+
+  it('stops a report the user talks over, and says no more of it', () => {
+    const { orchestrator, bridge, transcript } = setup();
+    orchestrator.busy = true;
+    orchestrator.turn = 'report';
+    orchestrator.turnId = 3;
+    orchestrator.emit('sentence', 'Billing found two bugs.');
+    // Talking over it while it's being said.
+    bridge.emit('user-speaking', 8, true);
+    expect(orchestrator.interrupts).toBe(1);
+    expect(transcript).toEqual([['system', 'Reply interrupted.', undefined]]);
+    // What the report turn still writes before it stops isn't said.
+    orchestrator.emit('sentence', 'The first is in checkout.');
+    expect(bridge.announced).toEqual(['Billing found two bugs.']);
+    // Talking again in the same turn interrupts it only once.
+    bridge.emit('user-speaking', 9, true);
+    expect(orchestrator.interrupts).toBe(1);
+    // The next report is said.
+    orchestrator.turnId = 4;
+    orchestrator.emit('sentence', 'Docs is done.');
+    expect(bridge.announced).toEqual([
+      'Billing found two bugs.',
+      'Docs is done.',
+    ]);
   });
 
   it('interrupts a busy orchestrator when the user starts talking', () => {
@@ -702,11 +737,11 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     expect(orchestrator.sent).toEqual([]);
   });
 
-  it("never sends a turn that may be the app's own voice", () => {
+  it("never sends a turn that is the app's own voice coming back", () => {
     const { bridge, sent, transcript, commands, notices } = targeted();
-    bridge.emit('transcript', 'billing is done', 3, true); // overlap
     commands.echo = true;
-    bridge.emit('transcript', 'billing is done', 4, false); // echo of a line
+    bridge.emit('transcript', 'billing is done', 3, true); // over the app
+    bridge.emit('transcript', 'billing is done', 4, false); // just after it
     expect(sent).toEqual([]);
     // Said, and shown in billing's conversation, not at Home.
     expect(bridge.said).toEqual([
@@ -718,6 +753,16 @@ describe('Conversation, Phase 5: a targeted agent', () => {
       ['billing', LINES.overlap],
     ]);
     expect(transcript).toEqual([]);
+  });
+
+  // The user talks over a long or wrong answer to stop it and say
+  // something else: their words go, without waiting for the app to finish.
+  it('sends what the user said over the app to the agent', () => {
+    const { bridge, sent, notices } = targeted();
+    bridge.emit('transcript', "stop, that's not what I meant", 3, true);
+    expect(sent).toEqual([['billing', "stop, that's not what I meant"]]);
+    expect(bridge.said).toEqual([]);
+    expect(notices).toEqual([['billing', undefined]]);
   });
 
   it('approval answers and mode commands still go to main first', () => {

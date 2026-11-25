@@ -20,6 +20,8 @@ export type OrchestratorLike = EventEmitter & {
   isBusy(): boolean;
   // The turn being answered: the user's, or a lead's report.
   currentTurn?(): 'user' | 'report' | undefined;
+  // A new number for each turn answered.
+  turnNumber?(): number;
   // Run a slash command the user typed at Home; throws why it can't.
   command?(name: string, args: string): void;
 };
@@ -70,6 +72,8 @@ export class Conversation {
   // The user turn the current reply answers. The voice process only speaks
   // replies to its latest turn, so a reply the user talked over goes quiet.
   private replyEpoch = 0;
+  // The report turn the user talked over: the rest of it isn't said.
+  private cutReport?: number;
   private cleanups: (() => void)[] = [];
 
   constructor(
@@ -100,10 +104,12 @@ export class Conversation {
       this.commands?.spokeOther(sentence);
       // What a lead reported comes to the user unasked: like an
       // announcement, it waits while they talk and is said at their next
-      // pause, instead of being dropped as a reply to an older turn.
-      if (this.orchestrator.currentTurn?.() === 'report')
+      // pause, instead of being dropped as a reply to an older turn. Once
+      // they talk over it, the rest of it is dropped (it's on the screen).
+      if (this.orchestrator.currentTurn?.() === 'report') {
+        if (this.reportCut()) return;
         bridge.say(sentence, this.bridge.latestEpoch, { announce: true });
-      else bridge.say(sentence, this.replyEpoch);
+      } else bridge.say(sentence, this.replyEpoch);
     };
     // Someone talking to the app may not be looking at it. A failure can
     // come at any time, so it waits like an announcement while the user is
@@ -167,9 +173,13 @@ export class Conversation {
     if (!target) this.addTranscript('you', text, 'voice');
     if (this.commands?.handle(text, { epoch, overlap })) return;
     if (target) {
-      // A turn that may be the app's own voice coming back is never sent to
-      // an agent as the user's words.
-      if (overlap || this.commands?.isEcho?.(text))
+      // The app's own voice coming back is never sent to an agent as the
+      // user's words. The voice process already drops a turn that is a run
+      // of the line playing; this catches one that is how a recent line
+      // ended. Talking over the app is otherwise the user's to do (to stop
+      // a long or wrong answer): it goes, as at Home. Answers and mode
+      // commands said over the app are still held back (commands.ts).
+      if (this.commands?.isEcho?.(text))
         return this.notDelivered(target, LINES.overlap, epoch);
       // "Yes" or "no" to "Do you want more details?": the app answers;
       // anything else is for the agent.
@@ -210,10 +220,26 @@ export class Conversation {
   // If one was being spoken (interrupted), the voice process already cut it
   // off and drops the rest.
   private userSpeaking(interrupted: boolean): void {
-    // A report being told isn't cut off: it waits for the user's pause.
-    if (this.orchestrator.currentTurn?.() === 'report') return;
+    if (this.orchestrator.currentTurn?.() === 'report') {
+      // A report still being written waits for the user's pause: they
+      // haven't heard any of it. One they talk over while it's being said
+      // stops, like any reply (all of it is on the screen).
+      if (!interrupted || this.reportCut()) return;
+      this.cutReport = this.orchestrator.turnNumber?.();
+      void this.orchestrator.interrupt();
+      this.addTranscript('system', 'Reply interrupted.');
+      return;
+    }
     const busy = this.orchestrator.isBusy();
     if (busy) void this.orchestrator.interrupt();
     if (busy || interrupted) this.addTranscript('system', 'Reply interrupted.');
+  }
+
+  // True while the report turn being answered is one the user cut off.
+  private reportCut(): boolean {
+    return (
+      this.cutReport !== undefined &&
+      this.cutReport === this.orchestrator.turnNumber?.()
+    );
   }
 }

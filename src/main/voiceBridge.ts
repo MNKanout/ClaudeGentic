@@ -5,8 +5,9 @@
 //   from Python: {type: 'hello', epoch, session} when the channel opens
 //                {type: 'session', up, epoch} when a voice (WebRTC) session
 //                  starts or ends: without one nothing sent is spoken
-//                {type: 'user-speaking', epoch, interrupted} when the user
-//                  starts talking (interrupted: over the app's speech)
+//                {type: 'user-speaking', epoch, interrupted, playing?} when
+//                  the user starts talking (interrupted: over the app's
+//                  speech; playing: the id of the line they talked over)
 //                {type: 'transcript', text, epoch, overlap} when their turn
 //                  ends (overlap: the turn began while the app was speaking
 //                  or just after, so it may be the app's own voice)
@@ -44,7 +45,12 @@ export type SayOptions = { prompt?: boolean; announce?: boolean; id?: string };
 type Incoming =
   | { type: 'hello'; epoch: number; session: boolean; id?: number }
   | { type: 'session'; epoch: number; up: boolean; id?: number }
-  | { type: 'user-speaking'; epoch: number; interrupted: boolean }
+  | {
+      type: 'user-speaking';
+      epoch: number;
+      interrupted: boolean;
+      playing?: string;
+    }
   | { type: 'transcript'; text: string; epoch: number; overlap: boolean }
   | { type: 'spoken'; id: string; epoch: number };
 
@@ -72,8 +78,17 @@ export function parseIncoming(data: unknown): Incoming | undefined {
     };
   if (type === 'session')
     return { type, epoch, up: message.up === true, ...id(message.id) };
-  if (type === 'user-speaking')
-    return { type, epoch, interrupted: interrupted === true };
+  if (type === 'user-speaking') {
+    const { playing } = message;
+    return {
+      type,
+      epoch,
+      interrupted: interrupted === true,
+      ...(typeof playing === 'string' && playing && playing.length <= MAX_ID
+        ? { playing }
+        : {}),
+    };
+  }
   if (
     type === 'spoken' &&
     typeof message.id === 'string' &&
@@ -227,7 +242,12 @@ export class VoiceBridge extends EventEmitter {
       else if (message.type === 'session')
         this.setSession(message.up, message.id);
       if (message.type === 'user-speaking')
-        this.emit('user-speaking', message.epoch, message.interrupted);
+        this.emit(
+          'user-speaking',
+          message.epoch,
+          message.interrupted,
+          message.playing,
+        );
       else if (message.type === 'transcript')
         this.emit('transcript', message.text, message.epoch, message.overlap);
       else if (message.type === 'spoken')

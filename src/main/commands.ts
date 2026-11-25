@@ -593,9 +593,22 @@ export class Commands {
     });
   }
 
+  // For a turn that began while the app was speaking: true if it may be
+  // the app's own voice coming back, so it isn't passed on as the user's
+  // words. A bare yes or go-ahead (the voice process never drops one as
+  // echo, and an agent or the orchestrator would take it as the user's
+  // say-so), or two or more words that are a run of something said lately.
+  // A bare "no" or "stop" still goes: it's how the user cuts in, and it
+  // gives nothing the go-ahead.
+  mayBeEcho(text: string): boolean {
+    if (parseAnswer(text, [])?.allow) return true;
+    return normalise(text).split(' ').length >= 2 && this.saidInside(text);
+  }
+
   // True if the turn is a run of whole words anywhere in something the app
   // said lately ("Just say switch Atlas to auto and…"), spaces not
-  // counting. Only for mode commands: every approval prompt has "yes" in
+  // counting. Not for answers (mayBeEcho checks a bare yes itself): every
+  // approval prompt has "yes" in
   // the middle, so an answer is checked against how lines end (isEcho).
   private saidInside(text: string): boolean {
     const said = normalise(text).replace(/ /g, '');

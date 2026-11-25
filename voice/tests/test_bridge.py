@@ -1184,6 +1184,64 @@ def test_a_prompt_tagged_with_the_turn_before_is_held_not_dropped():
     assert control.sent[-1] == {"type": "spoken", "id": "req-1", "epoch": 1}
 
 
+def test_says_which_line_the_user_talked_over():
+    # A report read out line by line: talking over its first line says so,
+    # so Electron can stop the rest of it.
+    control = RecordingControl()
+    down = run_with_messages(
+        control,
+        bridge(control),
+        [(0.05, {"text": "Billing found two bugs.", "epoch": 0, "announce": True, "id": "report-3-1"})],
+        [
+            SleepFrame(sleep=0.1),
+            BotStartedSpeakingFrame(),
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert spoken_texts(down) == ["Billing found two bugs."]
+    assert control.sent[-1] == {
+        "type": "user-speaking",
+        "epoch": 1,
+        "interrupted": True,
+        "playing": "report-3-1",
+    }
+
+
+def test_names_no_line_when_the_app_was_quiet_or_the_line_had_no_id():
+    control = RecordingControl()
+    run_with_messages(
+        control,
+        bridge(control),
+        [(0.05, {"text": "Billing found two bugs.", "epoch": 0, "announce": True, "id": "report-3-1"})],
+        [
+            SleepFrame(sleep=0.1),
+            *played(),
+            SleepFrame(sleep=0.6),
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert control.sent[-1] == {"type": "user-speaking", "epoch": 1, "interrupted": False}
+    # A reply line (no id) handed after it: nothing is named.
+    control = RecordingControl()
+    run_with_messages(
+        control,
+        bridge(control),
+        [
+            (0.05, {"text": "Billing found two bugs.", "epoch": 0, "announce": True, "id": "report-3-1"}),
+            (0.1, {"text": "Sure, starting it.", "epoch": 0}),
+        ],
+        [
+            SleepFrame(sleep=0.2),
+            BotStartedSpeakingFrame(),
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert control.sent[-1] == {"type": "user-speaking", "epoch": 1, "interrupted": True}
+
+
 def test_an_announcement_waits_for_the_user_too():
     control = RecordingControl()
     processor = bridge(control)
@@ -1519,7 +1577,12 @@ def test_a_prompt_queued_behind_a_reply_counts_as_talked_over_once_the_reply_end
         ],
     )
     assert control.sent[0] == {"type": "spoken", "id": "a", "epoch": 0}
-    assert control.sent[1] == {"type": "user-speaking", "epoch": 1, "interrupted": True}
+    assert control.sent[1] == {
+        "type": "user-speaking",
+        "epoch": 1,
+        "interrupted": True,
+        "playing": "a",
+    }
 
 
 # --- Phase 5 round 1: one held line at a time, after the app is quiet ------

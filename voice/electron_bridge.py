@@ -15,8 +15,11 @@ Control messages (JSON over the WebSocket at /ws):
                      when it connects
                  {"type": "session", "up": bool, "epoch": n, "id": n}
                      a voice session started or ended (id: which one)
-                 {"type": "user-speaking", "epoch": n, "interrupted": bool}
-                     the user started talking (interrupted: over the app's speech)
+                 {"type": "user-speaking", "epoch": n, "interrupted": bool,
+                  "playing": id?}
+                     the user started talking (interrupted: over the app's
+                     speech; playing: the id of the line they talked over,
+                     if it had one)
                  {"type": "transcript", "text": ..., "epoch": n, "overlap": bool}
                      their turn ended (overlap: some of it began while the app
                      was speaking, or within OVERLAP_AFTER_SECS after; it may
@@ -298,6 +301,10 @@ class ElectronBridge(UserTurnProcessor):
         # A check for held lines, should queued speech never play.
         self._release_task: asyncio.Task | None = None
         self._speaking_at_turn_start = False
+        # The id of the line last handed to Kokoro (None for one without):
+        # while the app is speaking, the line playing or queued last. Held
+        # lines are handed over one at a time, once the app is quiet.
+        self._last_line_id: str | None = None
         # When the app last stopped speaking (monotonic seconds).
         self._bot_stopped_at: float | None = None
         # Some speech in the current turn began over or just after the app.
@@ -445,6 +452,7 @@ class ElectronBridge(UserTurnProcessor):
         # not count as the one it played in.
         epoch = self._control.epoch
         self._remember_said(text)
+        self._last_line_id = line_id
         self._speech_queued = True
         self._queued_at = time.monotonic()
         await self.push_frame(TTSSpeakFrame(text))
@@ -542,11 +550,15 @@ class ElectronBridge(UserTurnProcessor):
 
     async def _on_turn_started(self, _processor, _strategy) -> None:
         self._parts = []
+        # Which line they talked over, so Electron can stop the rest of what
+        # it belongs to (a report read out in several lines).
+        playing = self._last_line_id if self._speaking_at_turn_start else None
         await self._control.send(
             {
                 "type": "user-speaking",
                 "epoch": self._control.epoch,
                 "interrupted": self._speaking_at_turn_start,
+                **({"playing": playing} if playing else {}),
             }
         )
 

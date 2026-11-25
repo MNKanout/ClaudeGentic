@@ -1233,8 +1233,13 @@ export function projectKey(name: string): string {
 // The ways a spoken name may be meant: "the billing agent back" may be
 // "billing", "the billing agent", "billing agent back"… ("back" in "switch
 // billing back to manual" is not part of the name, nor "chat" in "the
-// jobagento chat").
-function nameForms(spoken: string): string[] {
+// jobagento chat"). forModes: a mode command, where the app's name for a
+// lead counts too ("the vo sandbox mini boss"). Only there: it adds no new
+// way to word an answer to a request.
+function nameForms(spoken: string, forModes = false): string[] {
+  const role = forModes
+    ? / (agent|agents|lead|mini ?boss|project|chat)$/
+    : / (agent|agents|lead|project|chat)$/;
   const forms = new Set<string>();
   for (const the of [false, true])
     for (const back of [false, true])
@@ -1242,8 +1247,7 @@ function nameForms(spoken: string): string[] {
         let name = spoken;
         if (the) name = name.replace(/^the /, '');
         if (back) name = name.replace(/ back$/, '');
-        if (agent)
-          name = name.replace(/ (agent|agents|lead|project|chat)$/, '');
+        if (agent) name = name.replace(role, '');
         forms.add(name);
       }
   return [...forms];
@@ -1251,14 +1255,18 @@ function nameForms(spoken: string): string[] {
 
 // The project a spoken name means. Every reading of it must agree: with
 // agents "web" and "web-project", "the web project" names no one.
-function matchProject(spoken: string, projects: string[]): string | undefined {
+function matchProject(
+  spoken: string,
+  projects: string[],
+  forModes = false,
+): string | undefined {
   const exact = (name: string) => {
     const key = projectKey(name);
     const found = key ? projects.filter((p) => projectKey(p) === key) : [];
     return found.length === 1 ? found[0] : undefined;
   };
   const found = new Set(
-    nameForms(spoken)
+    nameForms(spoken, forModes)
       .map(exact)
       .filter((p) => p !== undefined),
   );
@@ -1340,11 +1348,14 @@ function matchName(
   spoken: string,
   names: Record<string, string>,
 ): string | undefined {
-  if (spoken.startsWith('the ') && !/ (agents?|lead)( back)?$/.test(spoken))
+  if (
+    spoken.startsWith('the ') &&
+    !/ (agents?|lead|mini ?boss)( back)?$/.test(spoken)
+  )
     return undefined;
   const entries = Object.entries(names);
   const found = new Set(
-    nameForms(spoken).flatMap((form) => {
+    nameForms(spoken, true).flatMap((form) => {
       const key = projectKey(form);
       const ids = key
         ? entries
@@ -1372,7 +1383,7 @@ function matchTarget(
     )
   )
     return { target: ALL };
-  const project = matchProject(spoken, projects);
+  const project = matchProject(spoken, projects, true);
   const named = matchName(spoken, names);
   if (project && named && project !== named) return undefined;
   if (project) return { target: project };

@@ -57,7 +57,7 @@ export function createToolHandlers(
   function mayAct(): void {
     if (!canAct())
       throw new Error(
-        "This turn answers a lead's report, not the user: agents are only started or messaged when the user asks. Tell the user what came in and ask what they decide.",
+        "This turn answers a mini boss's report, not the user: agents are only started or messaged when the user asks. Tell the user what came in and ask what they decide.",
       );
   }
   function listProjects(): ProjectInfo[] {
@@ -149,9 +149,9 @@ export function createToolHandlers(
     if (outcome === 'sent') {
       const kept =
         model || args.effort
-          ? ` It keeps running on ${runsOn(manager.get(id))}: a lead keeps its model while it runs.`
+          ? ` It keeps running on ${runsOn(manager.get(id))}: a mini boss keeps its model while it runs.`
           : '';
-      return `${project}'s lead, ${manager.get(id)?.name ?? id}, was already running; sent it the task as a follow-up.${kept}`;
+      return `${project}'s mini boss, ${manager.get(id)?.name ?? id}, was already running; sent it the task as a follow-up.${kept}`;
     }
     const view = manager.get(id);
     // A model with fixed effort, or without that level, runs without it.
@@ -160,7 +160,7 @@ export function createToolHandlers(
         ? ` ${EFFORT_LABEL[args.effort]} effort isn't available for that model, so it uses the model's own.`
         : '';
     const name = view?.name ?? id;
-    return `Started ${project}'s lead, ${name}, in ${project} (${cwd}) on ${runsOn(view)}.${noEffort} It works in the background, hands parts to its own helpers, and can only reach files in that folder. Its report comes to you when it finishes.`;
+    return `Started ${project}'s mini boss, ${name}, in ${project} (${cwd}) on ${runsOn(view)}.${noEffort} It works in the background, hands parts to its own helpers, and can only reach files in that folder. Its report comes to you when it finishes.`;
   }
 
   return {

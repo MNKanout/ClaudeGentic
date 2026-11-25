@@ -4798,7 +4798,7 @@ describe('AgentManager: helpers in a looser mode of their own', () => {
     expect(
       texts(manager, 'billing').filter((t) => t.startsWith('A helper set')),
     ).toEqual([
-      "A helper set its own Auto mode: the lead's Manual mode decides its calls.",
+      "A helper set its own Auto mode: the mini boss's Manual mode decides its calls.",
     ]);
   });
 
@@ -4888,7 +4888,7 @@ describe('AgentManager: helpers in a looser mode of their own', () => {
       }),
     ).toMatchObject({ behavior: 'allow' });
     expect(texts(manager, 'billing')).toContain(
-      "Allowed under the lead's Accept edits mode: Write: /dev/billing/src/a.ts",
+      "Allowed under the mini boss's Accept edits mode: Write: /dev/billing/src/a.ts",
     );
     expect(manager.get('billing')!.approvals).toEqual([]);
   });

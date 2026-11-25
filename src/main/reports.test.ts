@@ -20,7 +20,7 @@ describe("leads' reports on their way up", () => {
         lead('Beacon', 'JobAgento', 'Findings: 3 jobs.', true),
       ]),
     ).toBe(
-      '[Report from Juniper, the lead of the project billing]\nFindings: 2 bugs.\nDecisions needed: 1. Ship?\n\n[Report from Beacon, the lead of the chat JobAgento]\nFindings: 3 jobs.',
+      '[Report from Juniper, the mini boss of the project billing]\nFindings: 2 bugs.\nDecisions needed: 1. Ship?\n\n[Report from Beacon, the mini boss of the chat JobAgento]\nFindings: 3 jobs.',
     );
   });
 

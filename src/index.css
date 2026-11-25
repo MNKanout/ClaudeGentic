@@ -3767,14 +3767,15 @@ button.flow-node:hover {
 }
 
 .flow-name,
+.flow-project,
 .flow-sub {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
+/* A lead's project (or chat), on its own line under its name and role. */
 .flow-project {
-  margin-left: 4px;
   font-size: 11px;
   font-weight: 500;
   color: var(--text-muted);
@@ -3787,6 +3788,18 @@ button.flow-node:hover {
 
 .flow-sub {
   font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* The banner: what a lead or helper is on right now, in one line. */
+.flow-now {
+  color: var(--text-secondary);
+}
+
+/* "· mini boss" after an agent's name: its role, quieter than the name. */
+.agent-role {
+  font-size: 0.85em;
+  font-weight: 500;
   color: var(--text-muted);
 }
 

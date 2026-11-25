@@ -1,6 +1,7 @@
 import type { AgentView, HelperView } from '../shared/types';
 
-// A lead's helpers as the Flow and the cards show them.
+// A lead's helpers, and what it is doing, as the Flow and the cards show
+// them.
 
 // How long a hand-off or a report keeps its link moving.
 export const PULSE_MS = 6000;
@@ -31,6 +32,16 @@ export function shownHelpers(
       ? [first]
       : [];
   return { shown, more: sorted.length - shown.length, finished };
+}
+
+// What a lead is doing right now, while it runs: its latest tool call or
+// words. The card's "now" line and its banner in the Flow.
+export function workingOn(agent: AgentView): string | undefined {
+  if (agent.status !== 'working' && agent.status !== 'starting')
+    return undefined;
+  return agent.activity
+    .filter((e) => e.kind === 'tool' || e.kind === 'agent')
+    .at(-1)?.text;
 }
 
 // "+3 more (2 finished)": what the folded toggle hides.

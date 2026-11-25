@@ -1982,6 +1982,49 @@ describe('Commands: telling the boss a lead mode', () => {
     expect(manager.get('billing')!.mode).toBe('manual');
   });
 
+  // The app calls a lead a mini boss, so the user may too: only to set a
+  // mode. That wording never answers a request, nor sets Bypass.
+  it('takes "the billing mini boss" in a mode command, and in nothing else', async () => {
+    const { commands, manager, speech, ask } = setup();
+    const decision = ask('billing');
+    let settled = false;
+    void decision.then(() => (settled = true));
+
+    expect(
+      commands.handle('allow the billing mini boss', {
+        epoch: 11,
+        overlap: false,
+      }),
+    ).toBe(false);
+    expect(
+      commands.handle('yes allow billing miniboss', { overlap: false }),
+    ).toBe(false);
+    expect(waiting(manager.get('billing'))).toBe(1);
+
+    for (const text of [
+      'set the billing mini boss to bypass',
+      'use bypass for the billing mini boss',
+    ]) {
+      expect(commands.handle(text, { epoch: 12, overlap: false })).toBe(true);
+      expect(speech.said.at(-1)).toBe(LINES.noBypass);
+    }
+    expect(manager.get('billing')!.mode).toBe('manual');
+    await tick();
+    expect(settled).toBe(false);
+    expect(waiting(manager.get('billing'))).toBe(1);
+
+    expect(
+      commands.handle('set the billing mini boss to auto', {
+        epoch: 13,
+        overlap: false,
+      }),
+    ).toBe(true);
+    expect(manager.get('billing')!.mode).toBe('auto');
+    // Its waiting request was dropped, to be asked again under Auto:
+    // never allowed by these words.
+    expect((await decision)?.behavior).toBe('deny');
+  });
+
   it('an overlapping turn may tighten, never loosen', () => {
     const { commands, manager, speech, first } = two();
     commands.handle(`auto mode for ${first.name}`, {

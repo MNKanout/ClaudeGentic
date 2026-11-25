@@ -245,14 +245,14 @@ export function App() {
 
   const summaryText =
     visibleAgents.length === 0
-      ? 'No active subagents'
+      ? 'No active mini bosses'
       : activeCount > 0
-        ? `${activeCount} active subagent${activeCount === 1 ? '' : 's'}${
+        ? `${activeCount} active mini boss${activeCount === 1 ? '' : 'es'}${
             visibleAgents.length > activeCount
               ? ` · ${visibleAgents.length} total`
               : ''
           }`
-        : `${visibleAgents.length} subagent${visibleAgents.length === 1 ? '' : 's'} · idle`;
+        : `${visibleAgents.length} mini boss${visibleAgents.length === 1 ? '' : 'es'} · idle`;
 
   return (
     <div

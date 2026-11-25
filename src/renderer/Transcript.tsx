@@ -18,6 +18,7 @@ import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, MicOffIcon, WaveformIcon, XIcon } from './icons';
 import { Dropdown } from './Dropdown';
 import { RecordingWave } from './RecordingWave';
+import { SHORTCUT_HINT } from './shortcuts';
 import {
   SlashMenu,
   commandToRun,
@@ -628,8 +629,8 @@ export function Transcript(props: {
                   }
                   title={
                     props.voice.muted
-                      ? "Unmute: the app can't hear you"
-                      : 'Mute the microphone (voice mode stays on)'
+                      ? `Unmute: the app can't hear you (${SHORTCUT_HINT.mute})`
+                      : `Mute the microphone, voice mode stays on (${SHORTCUT_HINT.mute})`
                   }
                   data-testid="mute-toggle"
                 >
@@ -668,8 +669,8 @@ export function Transcript(props: {
                 }
                 title={
                   props.voice.voiceOn
-                    ? 'End voice mode'
-                    : 'Voice mode: talk with the app out loud'
+                    ? `End voice mode (${SHORTCUT_HINT.voice})`
+                    : `Voice mode: talk with the app out loud (${SHORTCUT_HINT.voice})`
                 }
                 data-testid="voice-toggle"
               >

@@ -17,6 +17,7 @@ import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { Transcript } from './Transcript';
 import { cueFor, playCue } from './cues';
+import { voiceShortcut } from './shortcuts';
 import { PanelLeftIcon, PanelRightIcon, SparkleIcon } from './icons';
 import { usePersistentFlag } from './usePersistentFlag';
 import { type MicStatus, VoiceClient } from './voiceClient';
@@ -125,6 +126,19 @@ export function App() {
   useEffect(() => {
     voice.current?.setMuted(muted);
   }, [muted]);
+  // Cmd+Shift+V: voice mode on or off. Cmd+Shift+M: mute or unmute (voice
+  // mode only; there is nothing to mute without it).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const shortcut = voiceShortcut(event);
+      if (!shortcut || event.repeat) return;
+      event.preventDefault();
+      if (shortcut === 'voice') window.api.setVoice(!state.voiceOn);
+      else if (state.voiceOn) setMuted((m) => !m);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [state.voiceOn]);
 
   useEffect(() => {
     void window.api.getState().then(setState);

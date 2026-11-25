@@ -121,6 +121,7 @@ describe('installed plugins', () => {
       mcpServers: {},
       readDirs: [],
       remote: [],
+      labels: {},
     });
   });
 });
@@ -200,6 +201,11 @@ describe('what an agent loads for allowed plugins', () => {
         headers: { 'X-Key': 'SECRET-HEADER' },
       },
     ]);
+    // Each server's readable name, for the approval card.
+    expect(run.labels).toEqual({
+      plugin_job_account: 'Job Plugin account',
+      plugin_job_finder1: 'Job Plugin finder1',
+    });
     expect(run.mcpServers).toEqual({
       plugin_job_finder1: {
         type: 'stdio',
@@ -231,6 +237,7 @@ describe('what an agent loads for allowed plugins', () => {
       mcpServers: {},
       readDirs: [],
       remote: [],
+      labels: {},
     });
     expect(pluginAccess({ 'job@shop': grant }, home)).toEqual({
       'job@shop': 'changed',

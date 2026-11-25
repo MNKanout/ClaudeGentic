@@ -469,11 +469,14 @@ export function checkWorkspace(
 // Characters that hide or reorder text (bidirectional controls, zero-width
 // marks, other control characters) are shown as visible codes, so what the
 // card shows is what runs. Newlines and tabs stay.
+const HIDDEN =
+  // These characters are exactly what it looks for.
+  // oxlint-disable-next-line no-control-regex, no-misleading-character-class
+  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+
 export function visible(text: string): string {
   return text.replace(
-    // These characters are exactly what it looks for.
-    // oxlint-disable-next-line no-control-regex, no-misleading-character-class
-    /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu,
+    HIDDEN,
     (c) =>
       `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`,
   );
@@ -486,6 +489,466 @@ export function headAndTail(text: string, max = 5000): string {
   const tail = max - head;
   const hidden = text.length - head - tail;
   return `${text.slice(0, head)}\n… ${hidden} characters not shown …\n${text.slice(-tail)}`;
+}
+
+// --- The short approval card ----------------------------------------------------
+// A request shows in two lines: what it is and what it's for, then what it
+// may touch. "What it's for" is the agent's own description: model text,
+// shown as its words, never trusted, and never able to change an answer.
+// What it may touch is worked out here from the call itself, never from
+// that description. Spotting is rough and leans to saying too much: a
+// missed warning is worse than an extra one, and nothing here ever says a
+// call is safe. The exact call stays one click away on the card.
+
+export const EFFECT = {
+  admin: 'admin (sudo)',
+  deletes: 'deletes files',
+  installs: 'installs packages',
+  internet: 'uses the internet',
+  changes: 'changes files',
+  outside: 'outside the project folder',
+  noSandbox: 'without the sandbox',
+} as const;
+const EFFECT_ORDER: string[] = Object.values(EFFECT);
+
+// Model text on one line: hidden characters and line breaks gone, spaces
+// squeezed, cut to `max` characters.
+export function oneLine(text: string, max: number): string {
+  const flat = text
+    .replace(/[\r\n\u0085\u2028\u2029]/g, ' ')
+    .replace(HIDDEN, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(flat);
+  return chars.length > max
+    ? `${chars
+        .slice(0, max - 1)
+        .join('')
+        .trimEnd()}…`
+    : flat;
+}
+
+// Tools whose description field says what the call is for. Any other
+// tool's description is data (an external tool's may be a whole job ad).
+const PURPOSE_TOOLS = new Set(['Bash', 'Agent', 'Task']);
+
+// What the agent says the call is for, in its own words, or undefined.
+export function approvalPurpose(
+  toolName: string,
+  input: Record<string, unknown>,
+): string | undefined {
+  if (!PURPOSE_TOOLS.has(toolName) || typeof input.description !== 'string')
+    return undefined;
+  return oneLine(input.description, 100) || undefined;
+}
+
+const TOOL_KIND: Record<string, string> = {
+  Bash: 'Shell command',
+  Edit: 'Edit a file',
+  MultiEdit: 'Edit a file',
+  Write: 'Write a file',
+  NotebookEdit: 'Edit a notebook',
+  Read: 'Read a file',
+  Grep: 'Search files',
+  Glob: 'Find files',
+  LS: 'List files',
+  WebFetch: 'Open a web page',
+  WebSearch: 'Web search',
+  Agent: 'Helper agent',
+  Task: 'Helper agent',
+};
+
+// A tool server's readable name. `labels` maps a server's key to its
+// plugin's own name (pluginAccess.ts); without one, the key is tidied up:
+// "plugin_jobagento_jobagento" reads "Jobagento".
+function serverName(key: string, labels: Record<string, string>): string {
+  const label = labels[key];
+  if (label) return oneLine(label, 40);
+  const plugin = /^plugin_([^_]+)_(.+)$/.exec(key);
+  const words = (
+    plugin
+      ? plugin[1] === plugin[2]
+        ? plugin[1]
+        : `${plugin[1]} ${plugin[2]}`
+      : key
+  ).replace(/[_-]+/g, ' ');
+  return oneLine(words.charAt(0).toUpperCase() + words.slice(1), 40);
+}
+
+function mcpTool(
+  toolName: string,
+  labels: Record<string, string>,
+): { server: string; tool: string } | undefined {
+  const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
+  if (!match) return undefined;
+  return {
+    server: serverName(match[1], labels),
+    tool: oneLine(match[2].replace(/[_-]+/g, ' '), 60),
+  };
+}
+
+// What the request is, in a few words: "Shell command", "Job Agento · save
+// cv".
+export function approvalKind(
+  toolName: string,
+  labels: Record<string, string> = {},
+): string {
+  const known = TOOL_KIND[toolName];
+  if (known) return known;
+  const mcp = mcpTool(toolName, labels);
+  return mcp ? `${mcp.server} · ${mcp.tool}` : oneLine(toolName, 60);
+}
+
+// What the call may touch, from the call itself: short chips such as
+// "uses the internet", or the file a file tool works on ("edits
+// src/x.ts"). Empty when nothing is spotted, which never means safe.
+export function approvalEffects(
+  toolName: string,
+  input: Record<string, unknown>,
+  cwd: string,
+  labels: Record<string, string> = {},
+  home = os.homedir(),
+): string[] {
+  const found = new Set<string>();
+  const first: string[] = [];
+  const file = input.file_path ?? input.notebook_path ?? input.path;
+  const verb = FILE_VERB[toolName];
+  if (verb && typeof file === 'string' && file) {
+    first.push(`${verb} ${shownPath(file, cwd, home)}`);
+    if (outsideFolder(file, cwd, home)) found.add(EFFECT.outside);
+  }
+  if (toolName === 'Bash' && typeof input.command === 'string')
+    shellEffects(input.command, cwd, home, found);
+  if (input.dangerouslyDisableSandbox === true) found.add(EFFECT.noSandbox);
+  if (toolName === 'WebFetch' || toolName === 'WebSearch')
+    found.add(EFFECT.internet);
+  const mcp = mcpTool(toolName, labels);
+  if (mcp) first.push(`sends data to ${mcp.server}`);
+  return [
+    ...first,
+    ...[...found].sort(
+      (a, b) => EFFECT_ORDER.indexOf(a) - EFFECT_ORDER.indexOf(b),
+    ),
+  ];
+}
+
+const FILE_VERB: Record<string, string> = {
+  Edit: 'edits',
+  MultiEdit: 'edits',
+  NotebookEdit: 'edits',
+  Write: 'writes',
+  Read: 'reads',
+};
+
+// A file tool's path for the chip: relative inside the folder, as given
+// outside it, its end kept when long (the file name matters most). Hidden
+// characters show as codes, as on the rest of the card: it is a real path.
+function shownPath(file: string, cwd: string, home: string): string {
+  const relative = path.relative(
+    cwd,
+    path.resolve(cwd, expandHome(file, home)),
+  );
+  const shown =
+    relative && !relative.startsWith('..') && !path.isAbsolute(relative)
+      ? relative
+      : file;
+  const flat = visible(shown.replace(/\n/g, ' '));
+  const chars = Array.from(flat);
+  return chars.length > 60 ? `…${chars.slice(-59).join('')}` : flat;
+}
+
+// The same test the folder lock uses (leavesDir), so the chip agrees with
+// it, however the path is spelled (~, .., symlinks).
+function outsideFolder(file: string, cwd: string, home: string): boolean {
+  return leavesDir({ path: file }, cwd, cwd, home, null);
+}
+
+// Places a shell command may name without leaving its folder in any way
+// that matters: nothing is read or kept there.
+const HARMLESS_PATHS = /^\/dev\/(null|stdin|stdout|stderr|tty|fd\/\d+)$/;
+
+// Words that run the program after them: "sudo rm", "xargs rm", "bash -c
+// rm". Their own flags are skipped too.
+const WRAPPERS = new Set([
+  'env',
+  'time',
+  'nohup',
+  'nice',
+  'command',
+  'exec',
+  'builtin',
+  'eval',
+  'xargs',
+  'timeout',
+  'caffeinate',
+  'watch',
+  'stdbuf',
+  'then',
+  'do',
+  'else',
+  'if',
+  'elif',
+  'while',
+  'until',
+  '!',
+  '{',
+  'bash',
+  'sh',
+  'zsh',
+  'dash',
+  'ksh',
+  'fish',
+]);
+const ADMIN_WRAPPERS = new Set(['sudo', 'doas', 'su', 'pkexec']);
+
+const DELETERS = new Set(['rm', 'rmdir', 'unlink', 'shred', 'srm', 'trash']);
+const CHANGERS = new Set([
+  'mv',
+  'cp',
+  'mkdir',
+  'touch',
+  'tee',
+  'ln',
+  'chmod',
+  'chown',
+  'chgrp',
+  'truncate',
+  'patch',
+  'dd',
+  'tar',
+  'unzip',
+  'zip',
+  'gzip',
+  'gunzip',
+  'install',
+  'rsync',
+]);
+const NETWORKERS = new Set([
+  'curl',
+  'wget',
+  'ssh',
+  'scp',
+  'sftp',
+  'ftp',
+  'rsync',
+  'nc',
+  'ncat',
+  'netcat',
+  'telnet',
+  'http',
+  'xh',
+  'aria2c',
+  'ping',
+  'dig',
+  'nslookup',
+  'gh',
+]);
+// Programs that fetch what they run.
+const FETCH_AND_RUN = new Set(['npx', 'pnpx', 'bunx', 'uvx']);
+
+const GIT_INTERNET = new Set([
+  'push',
+  'pull',
+  'fetch',
+  'clone',
+  'ls-remote',
+  'submodule',
+  'send-email',
+]);
+const GIT_DELETES = new Set(['clean', 'rm']);
+const GIT_CHANGES = new Set([
+  'add',
+  'commit',
+  'checkout',
+  'switch',
+  'reset',
+  'restore',
+  'merge',
+  'rebase',
+  'apply',
+  'am',
+  'stash',
+  'mv',
+  'cherry-pick',
+  'revert',
+  'pull',
+  'clone',
+  'init',
+  'tag',
+  'branch',
+  'worktree',
+  'submodule',
+  'config',
+  'gc',
+  'prune',
+]);
+// Options of git itself that take the next word.
+const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree']);
+
+// Package managers and the subcommands that install.
+const INSTALLERS: Record<string, Set<string>> = {
+  npm: new Set(['install', 'i', 'ci', 'add', 'update', 'up', 'upgrade']),
+  pnpm: new Set(['install', 'i', 'add', 'update', 'up', 'upgrade']),
+  yarn: new Set(['install', 'add', 'upgrade', 'up', '']),
+  bun: new Set(['install', 'i', 'add', 'update']),
+  pip: new Set(['install', 'download']),
+  pip3: new Set(['install', 'download']),
+  pipx: new Set(['install', 'run']),
+  uv: new Set(['pip', 'add', 'sync', 'tool']),
+  poetry: new Set(['add', 'install', 'update']),
+  brew: new Set(['install', 'upgrade', 'reinstall', 'tap']),
+  apt: new Set(['install', 'upgrade']),
+  'apt-get': new Set(['install', 'upgrade']),
+  dnf: new Set(['install', 'upgrade']),
+  yum: new Set(['install', 'update']),
+  port: new Set(['install', 'upgrade']),
+  snap: new Set(['install']),
+  cargo: new Set(['install', 'add', 'fetch', 'update']),
+  gem: new Set(['install', 'update']),
+  go: new Set(['install', 'get']),
+  composer: new Set(['install', 'require', 'update']),
+  conda: new Set(['install', 'update', 'create']),
+  bundle: new Set(['install', 'update', '']),
+  deno: new Set(['install', 'add']),
+};
+const UNINSTALL = new Set(['uninstall', 'remove', 'rm', 'un', 'r']);
+
+// A shell command's effects, added to `found`. The whole text is read:
+// every part of a chain (&&, ;, |, $( ), backticks) and heredoc bodies too,
+// since a heredoc can feed a shell ("bash <<EOF").
+function shellEffects(
+  command: string,
+  cwd: string,
+  home: string,
+  found: Set<string>,
+): void {
+  // Quotes are dropped, so "bash -c 'rm x'" reads as "bash -c rm x".
+  const text = command.replace(/\\\r?\n/g, ' ').replace(/['"]/g, '');
+  if (/\b(https?|ftp|sftp|ssh|wss?):\/\//i.test(text))
+    found.add(EFFECT.internet);
+  for (const target of redirectTargets(text)) {
+    found.add(EFFECT.changes);
+    if (namesOutside(target, cwd, home)) found.add(EFFECT.outside);
+  }
+  for (const part of text.split(/\|\||&&|\$\(|[;|&\n()`]/)) {
+    const words = part.trim().split(/\s+/).filter(Boolean);
+    const at = programAt(words, found);
+    if (at >= words.length) continue;
+    if (words.slice(at + 1).some((word) => namesOutside(word, cwd, home)))
+      found.add(EFFECT.outside);
+    programEffects(words.slice(at), found);
+  }
+}
+
+// Where in `words` the program that runs is, past variable settings and
+// wrappers (sudo marks the command as admin).
+function programAt(words: string[], found: Set<string>): number {
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i];
+    const name = path.basename(word);
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) i++;
+    else if (ADMIN_WRAPPERS.has(name) || WRAPPERS.has(name)) {
+      if (ADMIN_WRAPPERS.has(name)) found.add(EFFECT.admin);
+      i++;
+      // Its flags ("sudo -n", "bash -c", "xargs -0"), and a duration
+      // ("timeout 5").
+      while (
+        i < words.length &&
+        (words[i].startsWith('-') || /^\d+[smhd]?$/.test(words[i]))
+      ) {
+        if (/^-[ugCDhp]$/.test(words[i]) && ADMIN_WRAPPERS.has(name)) i++;
+        i++;
+      }
+    } else break;
+  }
+  return i;
+}
+
+// The effects of one program and its words.
+function programEffects(words: string[], found: Set<string>): void {
+  const program = path.basename(words[0]);
+  const args = words.slice(1);
+  const sub = args.find((a) => !a.startsWith('-')) ?? '';
+  if (DELETERS.has(program)) found.add(EFFECT.deletes);
+  if (CHANGERS.has(program)) found.add(EFFECT.changes);
+  if (NETWORKERS.has(program)) found.add(EFFECT.internet);
+  if (FETCH_AND_RUN.has(program)) found.add(EFFECT.internet);
+  if (program === 'wget' || program === 'scp') found.add(EFFECT.changes);
+  if (
+    program === 'curl' &&
+    args.some(
+      (a) => /^-[a-zA-Z]*[oO]/.test(a) || /^--(output|remote-name)/.test(a),
+    )
+  )
+    found.add(EFFECT.changes);
+  if (
+    ['sed', 'perl', 'ruby'].includes(program) &&
+    args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place'))
+  )
+    found.add(EFFECT.changes);
+  if (program === 'find') {
+    if (args.includes('-delete')) found.add(EFFECT.deletes);
+    const exec = args.findIndex((a) => /^-(exec|execdir|ok|okdir)$/.test(a));
+    if (exec >= 0 && exec + 1 < args.length)
+      programEffects(args.slice(exec + 1), found);
+  }
+  if (program === 'git') gitEffects(args, found);
+  // "python -m pip install x" is pip.
+  if (/^python[\d.]*$/.test(program) && args[0] === '-m' && args[1])
+    return programEffects(args.slice(1), found);
+  const installs = INSTALLERS[program];
+  if (installs) {
+    if (installs.has(sub)) {
+      found.add(EFFECT.installs);
+      found.add(EFFECT.internet);
+    } else if (UNINSTALL.has(sub)) found.add(EFFECT.changes);
+    else if (sub === 'publish') found.add(EFFECT.internet);
+    // "npm exec", "pnpm dlx": fetch a package and run it.
+    else if (
+      (sub === 'exec' || sub === 'dlx') &&
+      ['npm', 'pnpm', 'yarn'].includes(program)
+    )
+      found.add(EFFECT.internet);
+  }
+}
+
+function gitEffects(args: string[], found: Set<string>): void {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-'))
+    i += GIT_VALUE_OPTIONS.has(args[i]) ? 2 : 1;
+  const sub = args[i] ?? '';
+  if (GIT_INTERNET.has(sub)) found.add(EFFECT.internet);
+  if (GIT_DELETES.has(sub)) found.add(EFFECT.deletes);
+  if (GIT_CHANGES.has(sub)) found.add(EFFECT.changes);
+}
+
+// Where output is written: "> file", ">> file", "&> file", "2> file". Not
+// a copy of another output ("2>&1", ">&2"), the null device, "<<" (a
+// heredoc) or an arrow ("=>", "->").
+function redirectTargets(text: string): string[] {
+  const targets: string[] = [];
+  for (const match of text.matchAll(/(\d*|&)>>?(?!&|\()\s*([^\s;&|<>()]*)/g)) {
+    const before = text[(match.index ?? 0) - 1];
+    if (match[1] === '' && (before === '=' || before === '-')) continue;
+    const target = match[2];
+    if (!target || HARMLESS_PATHS.test(target)) continue;
+    targets.push(target);
+  }
+  return targets;
+}
+
+// True if a word of a command is a path that leads outside the folder:
+// absolute, from home (~ or $HOME), or climbing out with "..". "--out=/x"
+// counts by its value.
+function namesOutside(word: string, cwd: string, home: string): boolean {
+  let value = word.replace(/^[<>\d&]+/, '');
+  if (value.startsWith('-') && value.includes('='))
+    value = value.slice(value.indexOf('=') + 1);
+  value = value.replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+  if (!/^(\/|~)/.test(value) && !/(^|\/)\.\.(\/|$)/.test(value)) return false;
+  if (HARMLESS_PATHS.test(value)) return false;
+  return outsideFolder(value, cwd, home);
 }
 
 // --- Deny and ask rules from Claude's own settings ---------------------------

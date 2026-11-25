@@ -47,6 +47,9 @@ export type PluginRun = {
   readDirs: string[];
   // Its online servers.
   remote: RemoteServer[];
+  // Each server's readable name by its key ("Job Agento"), for the
+  // approval card.
+  labels?: Record<string, string>;
 };
 
 export const NO_PLUGINS: PluginRun = {
@@ -228,11 +231,13 @@ export function pluginRun(
   home = os.homedir(),
 ): PluginRun {
   if (Object.keys(grants).length === 0) return NO_PLUGINS;
+  const labels: Record<string, string> = {};
   const run: PluginRun = {
     plugins: [],
     mcpServers: {},
     readDirs: [],
     remote: [],
+    labels,
   };
   for (const plugin of installedPlugins(home)) {
     if (grants[plugin.id] !== pluginFingerprint(plugin)) continue;
@@ -245,6 +250,10 @@ export function pluginRun(
     for (const [server, entry] of Object.entries(plugin.servers)) {
       const config = serverConfig(entry, plugin.root, data);
       const key = `plugin_${plugin.name}_${server}`;
+      labels[key] =
+        server === plugin.name
+          ? plugin.displayName
+          : `${plugin.displayName} ${server}`;
       if (config?.type === 'http' || config?.type === 'sse')
         run.remote.push({
           key,

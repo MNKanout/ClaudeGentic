@@ -37,6 +37,15 @@ const isStopped = (agent: AgentView) =>
 const capitalised = (text: string) =>
   text.charAt(0).toUpperCase() + text.slice(1);
 
+// The card's first line: what it is and, in quotes, what the agent says it
+// is for.
+function approvalLine(approval: ApprovalView): string {
+  if (!approval.kind) return capitalised(approval.action);
+  return approval.purpose
+    ? `${approval.kind} · “${approval.purpose}”`
+    : approval.kind;
+}
+
 // A waiting request in one short line, to answer it without opening the
 // agent: what it wants (the whole call in the tooltip), Allow, Deny, and
 // "+N more" when others wait. It sits under its agent, or under its folded
@@ -90,10 +99,11 @@ function ApprovalLine({
     [measure],
   );
 
-  const action = capitalised(approval.action);
-  const tooltip = `${agent.name} wants to ${approval.action}:\n${approval.full}${
-    approval.extras ? `\nWith ${approval.extras}` : ''
-  }`;
+  const action = approvalLine(approval);
+  // The rest of the card, on hover: what it may touch, then the exact call.
+  const tooltip = `${agent.name}: ${action}${
+    approval.effects?.length ? `\n${approval.effects.join(' · ')}` : ''
+  }\n\n${approval.full}${approval.extras ? `\nWith ${approval.extras}` : ''}`;
   // Answers exactly the request this line shows. The click stays here: it
   // doesn't pick the agent or fold anything.
   const answer = (event: MouseEvent, allow: boolean) => {

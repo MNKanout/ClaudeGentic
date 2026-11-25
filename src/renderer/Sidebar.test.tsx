@@ -76,7 +76,7 @@ describe('answering a waiting request from the sidebar', () => {
     expect(line).toContain('>Run a shell command</span>');
     // The whole call is in the tooltip.
     expect(line).toContain(
-      'title="Atlas wants to run a shell command:\nrm -rf build &amp;&amp; npm test\nWith run_in_background: true"',
+      'title="Atlas: Run a shell command\n\nrm -rf build &amp;&amp; npm test\nWith run_in_background: true"',
     );
     expect(line).toMatch(
       /<button type="button" class="nav-approval-allow" aria-label="Allow Atlas to run a shell command" data-testid="nav-approval-allow">Allow<\/button>/,
@@ -85,6 +85,27 @@ describe('answering a waiting request from the sidebar', () => {
       /<button type="button" class="nav-approval-deny" aria-label="Deny Atlas&#x27;s request to run a shell command" data-testid="nav-approval-deny">Deny<\/button>/,
     );
     expect(html).not.toContain('nav-approval-more');
+  });
+
+  it("shows the short first line, the agent's words quoted, and the rest on hover", () => {
+    const html = render([
+      agent('billing', 'Atlas', [
+        request('r1', 'run a shell command', 1, {
+          full: 'curl -o out.json https://x.test',
+          kind: 'Shell command',
+          purpose: 'Fetch the data',
+          effects: ['uses the internet', 'changes files'],
+        }),
+      ]),
+    ]);
+    const [line] = lines(html);
+    expect(line).toContain('>Shell command · “Fetch the data”</span>');
+    expect(line).toContain(
+      'title="Atlas: Shell command · “Fetch the data”\nuses the internet · changes files\n\ncurl -o out.json https://x.test"',
+    );
+    // The buttons keep the app's fixed words, never the agent's.
+    expect(line).toContain('aria-label="Allow Atlas to run a shell command"');
+    expect(line).not.toMatch(/aria-label="[^"]*Fetch the data/);
   });
 
   it('shows the oldest of several, and how many more wait', () => {

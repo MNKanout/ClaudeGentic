@@ -1200,13 +1200,14 @@ button.nav-empty:hover {
 
 .approval-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
 }
 
 .approval-icon {
   color: var(--warn);
   flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .approval-title {
@@ -1214,9 +1215,11 @@ button.nav-empty:hover {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
-.approval .extras {
+.approval .extras,
+.thread-approval .extras {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
@@ -1224,7 +1227,49 @@ button.nav-empty:hover {
   overflow-wrap: anywhere;
 }
 
-.approval pre {
+/* The agent's own words: a quote, never the app's. */
+.approval-purpose {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* What the call may touch, worked out by the app. */
+.approval-effects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.approval-effect {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-border);
+  background: var(--bg-panel);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.approval-call summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.approval-call summary:hover {
+  color: var(--text-primary);
+}
+
+.approval-call[open] summary {
+  margin-bottom: 6px;
+}
+
+.approval-call pre {
   margin: 0;
   max-height: 180px;
   overflow: auto;
@@ -2082,24 +2127,13 @@ button.danger:hover:not(:disabled) {
 
 .thread-approval {
   align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: var(--radius-md, 10px);
   border: 1px solid var(--warn-border);
   background: var(--warn-soft);
-}
-
-.thread-approval-title {
-  margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--warn);
-}
-
-.thread-approval pre {
-  margin: 0 0 8px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 11.5px;
 }
 
 /* ---------- Login Screen ---------- */

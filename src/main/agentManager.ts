@@ -38,6 +38,9 @@ import {
   MODE_LABEL,
   type Rules,
   SDK_MODE,
+  approvalEffects,
+  approvalKind,
+  approvalPurpose,
   describeRequest,
   headAndTail,
   visible,
@@ -163,6 +166,8 @@ type Agent = {
   // Folders outside its own it may read, never write: its allowed
   // plugins' folders and data folders.
   readDirs: string[];
+  // Its plugins' tool servers' readable names by key, for approvals.
+  serverLabels: Record<string, string>;
   // A chat's lead: where its thread is kept, and the Claude session its
   // conversation is in (picked up again at its next start).
   history?: ThreadStore;
@@ -720,6 +725,7 @@ export class AgentManager extends EventEmitter {
       retired: false,
       modelSwitchSeq: 0,
       readDirs: [],
+      serverLabels: {},
       ...(history ? { history } : {}),
       ...(kept?.sessionId ? { conversation: kept.sessionId } : {}),
       begun: false,
@@ -778,6 +784,7 @@ export class AgentManager extends EventEmitter {
     // servers, and read-only access to their own folders.
     const run = this.plugins();
     agent.readDirs = run.readDirs;
+    agent.serverLabels = run.labels ?? {};
     const session = this.queryFn({
       prompt: queue,
       options: {
@@ -958,6 +965,7 @@ export class AgentManager extends EventEmitter {
       retired: false,
       modelSwitchSeq: 0,
       readDirs: [],
+      serverLabels: {},
       looseHelpers: new Set(),
       backgroundTasks: 0,
       history,
@@ -1289,6 +1297,7 @@ export class AgentManager extends EventEmitter {
         detail: visible(describeTool(toolName, input)),
         full: fullInput(input, toolName),
         extras: inputExtras(input, toolName),
+        ...shortApproval(toolName, input, agent.cwd, agent.serverLabels),
         time: Date.now(),
       };
       agent.pending.set(view.id, { view, toolName, input, resolve });
@@ -1977,6 +1986,24 @@ export function inputExtras(
     ),
     500,
   );
+}
+
+// The short card's two lines (see "The short approval card" in
+// permissions.ts): what it is and what it's for, then what it may touch.
+// The action stays the only thing spoken.
+export function shortApproval(
+  toolName: string,
+  input: Record<string, unknown>,
+  cwd: string,
+  labels: Record<string, string> = {},
+): Pick<ApprovalView, 'kind' | 'purpose' | 'effects'> {
+  const purpose = approvalPurpose(toolName, input);
+  const effects = approvalEffects(toolName, input, cwd, labels);
+  return {
+    kind: approvalKind(toolName, labels),
+    ...(purpose ? { purpose } : {}),
+    ...(effects.length ? { effects } : {}),
+  };
 }
 
 function truncate(text: string, max = MAX_TEXT): string {

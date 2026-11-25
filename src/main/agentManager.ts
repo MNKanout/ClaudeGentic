@@ -1619,6 +1619,8 @@ export class AgentManager extends EventEmitter {
     if (message.type === 'system' && message.subtype === 'init') {
       if (typeof message.session_id === 'string')
         agent.sessionId = message.session_id;
+      if (typeof message.model === 'string' && message.model)
+        view.activeModel = message.model;
       // It has begun: a chat's lead keeps this session as its conversation
       // (a resumed one may report a new id).
       agent.begun = true;

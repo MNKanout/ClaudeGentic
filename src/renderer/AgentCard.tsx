@@ -134,7 +134,9 @@ export function AgentCard({
       ? INHERIT
       : (safeAgentEffort ?? INHERIT);
 
-  const effectiveModelId = resolvedAgentModel ?? resolvedDefaultModel;
+  // Its own model, else the default, else the one its session runs on.
+  const effectiveModelId =
+    resolvedAgentModel ?? resolvedDefaultModel ?? agent.activeModel;
   const effectiveEffort =
     efforts.length > 0 ? (safeAgentEffort ?? usableDefaultEffort) : undefined;
   const modelMetaLabel = effectiveModelId

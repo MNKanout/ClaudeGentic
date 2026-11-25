@@ -110,6 +110,9 @@ export type AgentView = {
   // The mode it would have without its own override.
   defaultMode: Mode;
   model?: string;
+  // The model its session reports it runs on (when no model is picked, the
+  // default Claude Code chose).
+  activeModel?: string;
   effort?: EffortLevel;
   approvals: ApprovalView[];
   // The helpers it started, newest last (finished ones are kept for a while).

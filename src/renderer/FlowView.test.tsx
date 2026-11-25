@@ -230,6 +230,22 @@ describe('the Flow view', () => {
     expect(html).toMatch(/data-testid="flow-model-jobs">Opus 5.5<\/span>/);
     expect(html).toContain('Model: Sonnet 5.5');
   });
+
+  it('shows the model a lead’s session runs on when none is picked', () => {
+    const html = renderToStaticMarkup(
+      <FlowView
+        agents={[agent('jobs', { activeModel: 'claude-opus-5-5' })]}
+        projects={[]}
+        orchestratorBusy={false}
+        onTarget={() => {}}
+        availableModels={[
+          { id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: [] },
+        ]}
+        now={0}
+      />,
+    );
+    expect(html).toMatch(/data-testid="flow-model-jobs">Opus 5.5<\/span>/);
+  });
 });
 
 describe('the picked lead’s card in the Flow', () => {

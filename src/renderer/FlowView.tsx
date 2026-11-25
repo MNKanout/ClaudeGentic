@@ -116,6 +116,15 @@ export function shownHelpers(agent: AgentView): {
   };
 }
 
+// The model a lead runs on: its own, else the default picked in Settings,
+// else the one its session reports (Claude Code's own default).
+export function leadModel(
+  lead: AgentView,
+  defaultModel: string | undefined,
+): string | undefined {
+  return lead.model ?? defaultModel ?? lead.activeModel;
+}
+
 function link(x1: number, y1: number, x2: number, y2: number): string {
   const mid = (y1 + y2) / 2;
   return `M ${x1} ${y1} C ${x1} ${mid}, ${x2} ${mid}, ${x2} ${y2}`;
@@ -341,7 +350,7 @@ export function FlowView({
               picks={lead.id}
               onPick={pick}
               testId={`flow-node-${lead.id}`}
-              label={`Show ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}. Model: ${modelDisplayName(availableModels, lead.model ?? defaultModel)}`}
+              label={`Show ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}. Model: ${modelDisplayName(availableModels, leadModel(lead, defaultModel))}`}
             >
               <Avatar
                 id={lead.id}
@@ -378,7 +387,7 @@ export function FlowView({
                   >
                     {modelDisplayName(
                       availableModels,
-                      lead.model ?? defaultModel,
+                      leadModel(lead, defaultModel),
                     )}
                   </span>
                 </span>

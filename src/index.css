@@ -2772,8 +2772,11 @@ button.danger:hover:not(:disabled) {
   background: var(--gradient-accent);
 }
 
+/* The voice waveform in the theme's own purple: the teal second accent
+   read as green next to the rest of the app. */
 .recording-bars > span {
-  background: var(--accent-2);
+  background: var(--accent);
+  box-shadow: 0 0 4px var(--accent-ring);
 }
 
 .nav-item.active::before {

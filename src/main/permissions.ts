@@ -631,7 +631,8 @@ function nameForms(spoken: string): string[] {
         let name = spoken;
         if (the) name = name.replace(/^the /, '');
         if (back) name = name.replace(/ back$/, '');
-        if (agent) name = name.replace(/ (agent|agents|project|chat)$/, '');
+        if (agent)
+          name = name.replace(/ (agent|agents|lead|project|chat)$/, '');
         forms.add(name);
       }
   return [...forms];
@@ -728,7 +729,7 @@ function matchName(
   spoken: string,
   names: Record<string, string>,
 ): string | undefined {
-  if (spoken.startsWith('the ') && !/ agents?( back)?$/.test(spoken))
+  if (spoken.startsWith('the ') && !/ (agents?|lead)( back)?$/.test(spoken))
     return undefined;
   const entries = Object.entries(names);
   const found = new Set(

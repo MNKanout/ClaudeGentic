@@ -229,7 +229,7 @@ export class Orchestrator extends EventEmitter {
         "The orchestrator's commands aren't ready yet. Try again in a moment.",
       );
     }
-    const found = resolveCommand(this.commandList, 'home', name, args);
+    const found = resolveCommand(this.commandList, 'home', name);
     if ('error' in found) throw new Error(found.error);
     this.enqueue(commandLine(found.name, args), 'command');
   }

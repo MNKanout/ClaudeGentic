@@ -138,7 +138,7 @@ export function Settings({
         <div>
           <h2 className="settings-title">Settings</h2>
           <p className="settings-subtitle">
-            Changes save automatically and apply to new subagents.
+            Changes save automatically and apply to new mini bosses.
           </p>
         </div>
         {onClose && (

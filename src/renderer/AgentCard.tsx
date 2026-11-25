@@ -504,7 +504,7 @@ export function AgentCard({
                 data-testid="stop-agent"
               >
                 <StopIcon size={12} />
-                <span>Stop subagent</span>
+                <span>Stop mini boss</span>
               </button>
             </div>
           )}

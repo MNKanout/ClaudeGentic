@@ -8,6 +8,8 @@ import {
   helperFlow,
   leadFlow,
   nextViewed,
+  helperBanner,
+  leadBanner,
   moreLabel,
   shownHelpers,
 } from './FlowView';
@@ -146,11 +148,64 @@ describe('the Flow view', () => {
     );
     expect(html).toContain('Main boss');
     expect(html).toContain('Telling you a report');
+    // Each lead by its name and role, its project (or chat) under it.
     expect(html).toMatch(
-      /Jobsy <span class="flow-project">jobs · chat<\/span><\/span><span class="flow-sub">Done, waiting/,
+      /Jobsy<span class="agent-role"> · mini boss<\/span><\/span><span class="flow-project">jobs · chat<\/span><span class="flow-sub flow-now"[^>]*>Done, waiting/,
     );
     expect(html).toContain('Read the invoices');
     expect(html).toContain('Working · Read');
+  });
+
+  it('shows, in one line, what each lead and helper is on right now', () => {
+    const html = render({
+      agents: [
+        agent('billing', {
+          status: 'working',
+          activity: [
+            { time: 1, kind: 'agent', text: 'Looking at the invoices' },
+            { time: 2, kind: 'tool', text: 'Bash: npm test -- invoices' },
+            { time: 3, kind: 'note', text: 'Mode set to Auto' },
+          ] as never,
+          helpers: [helper('h1', { lastTool: 'Grep' })],
+        }),
+        agent('jobs', { status: 'working' }),
+      ],
+    });
+    // A lead at work: its latest tool call or words, whole in the tooltip.
+    expect(html).toMatch(
+      /title="Bash: npm test -- invoices" data-testid="flow-now-billing">Bash: npm test -- invoices</,
+    );
+    // Nothing said yet: its status.
+    expect(html).toMatch(/data-testid="flow-now-jobs">Working</);
+    // A helper: its description, then its last tool.
+    expect(html).toMatch(
+      /title="Helper h1">Helper h1<\/span><span class="flow-sub flow-now"[^>]*data-testid="flow-now-billing-h1">Working · Grep</,
+    );
+    // Screen readers hear it too.
+    expect(html).toMatch(
+      /aria-label="Show Billingy, the mini boss of billing. Bash: npm test -- invoices. Mode:/,
+    );
+    expect(html).toContain(
+      'aria-label="Billingy&#x27;s helper: Helper h1. Working · Grep"',
+    );
+  });
+
+  it('puts waiting for your OK before what a lead is doing', () => {
+    const busy = agent('billing', {
+      status: 'working',
+      activity: [{ time: 1, kind: 'tool', text: 'Read a.ts' }] as never,
+    });
+    expect(leadBanner(busy)).toBe('Read a.ts');
+    expect(
+      leadBanner({
+        ...busy,
+        approvals: [{ id: 'x', action: 'run a command' }] as never,
+      }),
+    ).toBe('Needs your OK');
+    // Its words are gone once it stops: its status.
+    expect(leadBanner({ ...busy, status: 'stopped' })).toBe('Stopped');
+    expect(helperBanner(helper('h', { status: 'failed' }))).toBe('Failed');
+    expect(helperBanner(helper('h'))).toBe('Working');
   });
 
   it('lights each link the way things are going', () => {
@@ -178,7 +233,7 @@ describe('the Flow view', () => {
       agents: [agent('billing', { status: 'idle', helpers: [helper('h1')] })],
     });
     expect(html).toMatch(
-      /billing<\/span><\/span><span class="flow-sub">Waiting for helpers/,
+      /billing<\/span><span class="flow-sub flow-now"[^>]*>Waiting for helpers/,
     );
     expect(html).toMatch(
       /flow-node--lead flow-node--active"[^>]*data-testid="flow-node-billing"/,
@@ -205,7 +260,7 @@ describe('the Flow view', () => {
 
   it('says how to get going when there are no leads', () => {
     const html = render({ agents: [], target: undefined });
-    expect(html).toContain('No leads yet');
+    expect(html).toContain('No mini bosses yet');
     expect(html).toMatch(/flow-node--boss[^"]*flow-node--selected/);
     expect(html).not.toContain('data-testid="flow-panel"');
   });
@@ -225,7 +280,7 @@ describe('the Flow view', () => {
       /<span class="flow-mode flow-mode--bypass" data-testid="flow-mode-jobs">Bypass<\/span>/,
     );
     expect(html).toMatch(
-      /aria-label="Show Billingy, the lead of billing. Mode: Auto. Model: [^"]+"[^>]*data-testid="flow-node-billing"/,
+      /aria-label="Show Billingy, the mini boss of billing. Done, waiting. Mode: Auto. Model: [^"]+"[^>]*data-testid="flow-node-billing"/,
     );
     // The buttons are reachable: the tree is a group, not a picture.
     expect(html).toMatch(/<svg class="flow-svg"[^>]*role="group"/);
@@ -302,7 +357,7 @@ describe('the picked lead’s card in the Flow', () => {
     // Only that one card, with its controls (mode, model, stop) a click away.
     expect(html.match(/<article /g)).toHaveLength(1);
     expect(panel(html)).toContain('data-testid="toggle-controls"');
-    expect(panel(html)).not.toContain('Pick a lead');
+    expect(panel(html)).not.toContain('Pick a mini boss');
   });
 
   it('shows a lead’s card and says its helpers share its mode, when one of them is picked', () => {
@@ -404,14 +459,14 @@ describe('the picked lead’s card in the Flow', () => {
     const html = render({ target: undefined });
     expect(html).not.toContain('<article ');
     expect(panel(html)).toContain(
-      'Pick a lead to see and change its mode, model and approvals.',
+      'Pick a mini boss to see and change its mode, model and approvals.',
     );
   });
 
   it('shows no card, and rings nothing, for a project with no lead yet', () => {
     const html = render({ target: { project: 'nope' } });
     expect(html).not.toContain('<article ');
-    expect(panel(html)).toContain('Pick a lead');
+    expect(panel(html)).toContain('Pick a mini boss');
     expect(html).not.toContain('flow-node--selected');
   });
 

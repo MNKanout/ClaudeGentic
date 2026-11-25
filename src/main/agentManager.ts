@@ -1403,7 +1403,7 @@ export class AgentManager extends EventEmitter {
       return undefined;
     this.log(
       agent,
-      `Allowed under the lead's Accept edits mode: ${describeTool(toolName, input)}`,
+      `Allowed under the mini boss's Accept edits mode: ${describeTool(toolName, input)}`,
     );
     return { behavior: 'allow', updatedInput: input };
   }
@@ -1419,7 +1419,7 @@ export class AgentManager extends EventEmitter {
       agent.looseHelpers.add(helper);
       this.log(
         agent,
-        `A helper set its own ${sdkLabel(mode)} mode: the lead's ${MODE_LABEL[agent.view.mode]} mode decides its calls.`,
+        `A helper set its own ${sdkLabel(mode)} mode: the mini boss's ${MODE_LABEL[agent.view.mode]} mode decides its calls.`,
       );
     }
     return {

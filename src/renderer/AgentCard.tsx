@@ -16,7 +16,8 @@ import type {
   Mode,
   ModelOption,
 } from '../shared/types';
-import { moreLabel, shownHelpers } from './helperList';
+import { MINI_BOSS } from '../shared/agentLook';
+import { moreLabel, shownHelpers, workingOn } from './helperList';
 import {
   AlertIcon,
   MessageIcon,
@@ -177,11 +178,7 @@ export function AgentCard({
 
   const logs = agent.activity.slice(-30).reverse();
   // What it's doing right now: its latest tool call or words.
-  const now = isRunning
-    ? agent.activity
-        .filter((e) => e.kind === 'tool' || e.kind === 'agent')
-        .at(-1)?.text
-    : undefined;
+  const now = workingOn(agent);
 
   return (
     <article
@@ -207,6 +204,7 @@ export function AgentCard({
           />
           <span className="card-name" data-testid="card-name">
             {agent.name}
+            <span className="agent-role"> · {MINI_BOSS}</span>
           </span>
           <span className="project-chip">{agent.project}</span>
           {suffix && <span className="instance-badge">{suffix}</span>}

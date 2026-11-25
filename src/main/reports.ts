@@ -33,7 +33,7 @@ export function formatReports(reports: LeadReport[]): string {
   return reports
     .map(
       (r) =>
-        `[Report from ${r.name}, the lead of ${r.chat ? 'the chat' : 'the project'} ${r.project}]\n${clip(r.answer)}`,
+        `[Report from ${r.name}, the mini boss of ${r.chat ? 'the chat' : 'the project'} ${r.project}]\n${clip(r.answer)}`,
     )
     .join('\n\n');
 }

@@ -9,7 +9,8 @@ import type {
 } from '../shared/types';
 import { modelDisplayName } from '../shared/models';
 import { AgentCard, MODE_NAME } from './AgentCard';
-import { PULSE_MS, moreLabel, shownHelpers } from './helperList';
+import { MINI_BOSS } from '../shared/agentLook';
+import { PULSE_MS, moreLabel, shownHelpers, workingOn } from './helperList';
 
 export { moreLabel, shownHelpers };
 import { Avatar, avatarState } from './Avatar';
@@ -17,7 +18,8 @@ import { Avatar, avatarState } from './Avatar';
 // The chain of command as a tree: you, the main boss (the orchestrator),
 // one lead (mini boss) per project or chat, and each lead's helpers. A link
 // lights up with dots moving down when work is handed down, and up when a
-// result comes back; an agent at work glows. A click on a lead (or one of
+// result comes back; an agent at work glows. Each lead and helper shows,
+// in one line, what it is working on right now. A click on a lead (or one of
 // its helpers) only shows its card (mode, model, approvals, stop) beside the
 // Flow: the chat moves to it only with the card's Talk to it, so a click to
 // answer an approval or look at its settings never starts a conversation. A
@@ -25,13 +27,14 @@ import { Avatar, avatarState } from './Avatar';
 
 const NODE_W = 172;
 const NODE_H = 58;
-// Leads are taller: a third line shows their permission mode and model.
-const LEAD_H = 72;
+// Leads are taller: under the name and project, a line says what it is
+// working on, and a last one its permission mode and model.
+const LEAD_H = 86;
 // Helpers sit a little to the right of their lead, on a rail down its left.
 const HELPER_W = 148;
 const HELPER_SHIFT = 12;
 const COL = 196;
-const ROW = { you: 16, boss: 112, lead: 226, helper: 340 };
+const ROW = { you: 16, boss: 112, lead: 226, helper: 354 };
 const HELPER_STEP = 70;
 
 export type Flow = 'down' | 'up' | 'active' | 'idle';
@@ -126,6 +129,23 @@ const HELPER_STATUS: Record<HelperView['status'], string> = {
   failed: 'Failed',
   stopped: 'Stopped',
 };
+
+// A lead's banner: what it is on right now. Waiting for your OK first,
+// then its latest tool call or words while it works, else its status.
+export function leadBanner(lead: AgentView): string {
+  if (lead.approvals.length > 0) return 'Needs your OK';
+  const now = workingOn(lead);
+  if (now) return now;
+  if (lead.status === 'idle' && helpersWork(lead)) return 'Waiting for helpers';
+  return STATUS[lead.status];
+}
+
+// A helper's banner, under its description: its last tool while it works,
+// else how it ended.
+export function helperBanner(helper: HelperView): string {
+  if (helper.status !== 'working') return HELPER_STATUS[helper.status];
+  return helper.lastTool ? `Working · ${helper.lastTool}` : 'Working';
+}
 
 export function FlowView({
   agents,
@@ -255,7 +275,7 @@ export function FlowView({
           width={width}
           height={height}
           role="group"
-          aria-label="Who works for whom: you, the main boss, the leads and their helpers"
+          aria-label="Who works for whom: you, the main boss, the mini bosses and their helpers"
         >
           <path
             className={`flow-link flow-link--${youFlow}`}
@@ -348,7 +368,7 @@ export function FlowView({
               picks={lead.id}
               onPick={pick}
               testId={`flow-node-${lead.id}`}
-              label={`Show ${lead.name}, the lead of ${lead.project}. Mode: ${MODE_NAME[lead.mode]}. Model: ${modelDisplayName(availableModels, leadModel(lead, defaultModel))}`}
+              label={`Show ${lead.name}, the ${MINI_BOSS} of ${lead.project}. ${leadBanner(lead)}. Mode: ${MODE_NAME[lead.mode]}. Model: ${modelDisplayName(availableModels, leadModel(lead, defaultModel))}`}
             >
               <Avatar
                 id={lead.id}
@@ -357,20 +377,24 @@ export function FlowView({
                 title={lead.name}
               />
               <span className="flow-text">
-                <span className="flow-name">
-                  {lead.name}{' '}
-                  <span className="flow-project">
-                    {isChat(lead.project)
-                      ? `${lead.project} · chat`
-                      : lead.project}
-                  </span>
+                <span
+                  className="flow-name"
+                  title={`${lead.name} · ${MINI_BOSS}`}
+                >
+                  {lead.name}
+                  <span className="agent-role"> · {MINI_BOSS}</span>
                 </span>
-                <span className="flow-sub">
-                  {lead.approvals.length > 0
-                    ? 'Needs your OK'
-                    : lead.status === 'idle' && helpersWork(lead)
-                      ? 'Waiting for helpers'
-                      : STATUS[lead.status]}
+                <span className="flow-project">
+                  {isChat(lead.project)
+                    ? `${lead.project} · chat`
+                    : lead.project}
+                </span>
+                <span
+                  className="flow-sub flow-now"
+                  title={leadBanner(lead)}
+                  data-testid={`flow-now-${lead.id}`}
+                >
+                  {leadBanner(lead)}
                 </span>
                 <span className="flow-meta">
                   <span
@@ -409,17 +433,22 @@ export function FlowView({
                   picks={lead.id}
                   onPick={pick}
                   testId={`flow-node-${lead.id}-${helper.id}`}
-                  label={`${lead.name}'s helper: ${helper.description}`}
+                  label={`${lead.name}'s helper: ${helper.description}. ${helperBanner(helper)}`}
                 >
                   <span className="flow-dot" aria-hidden="true" />
                   <span className="flow-text">
-                    <span className="flow-name flow-name--helper">
+                    <span
+                      className="flow-name flow-name--helper"
+                      title={helper.description}
+                    >
                       {helper.description}
                     </span>
-                    <span className="flow-sub">
-                      {helper.status === 'working' && helper.lastTool
-                        ? `Working · ${helper.lastTool}`
-                        : HELPER_STATUS[helper.status]}
+                    <span
+                      className="flow-sub flow-now"
+                      title={helper.summary ?? helperBanner(helper)}
+                      data-testid={`flow-now-${lead.id}-${helper.id}`}
+                    >
+                      {helperBanner(helper)}
                     </span>
                   </span>
                 </Node>
@@ -454,7 +483,7 @@ export function FlowView({
               y={ROW.lead + 20}
               textAnchor="middle"
             >
-              No leads yet: ask the main boss, or pick a project or chat.
+              No mini bosses yet: ask the main boss, or pick a project or chat.
             </text>
           )}
         </svg>
@@ -464,13 +493,13 @@ export function FlowView({
         <section
           ref={panelRef}
           className="flow-panel"
-          aria-label="The picked lead"
+          aria-label="The picked mini boss"
           data-testid="flow-panel"
         >
           {bossPicked && !picked ? (
             <div className="flow-boss-panel" data-testid="flow-boss-panel">
               <p className="flow-note">
-                The main boss (the orchestrator) hands work to the leads.
+                The main boss (the orchestrator) hands work to the mini bosses.
               </p>
               {atHome ? (
                 <p className="flow-note">You're talking to it.</p>
@@ -506,7 +535,7 @@ export function FlowView({
             </>
           ) : (
             <p className="flow-note">
-              Pick a lead to see and change its mode, model and approvals.
+              Pick a mini boss to see and change its mode, model and approvals.
             </p>
           )}
         </section>

@@ -260,7 +260,7 @@ describe('renderer UI components', () => {
         onSend={() => {}}
       />,
     );
-    expect(orchHtml).toContain('Orchestrator');
+    expect(orchHtml).toContain('<span class="chat-target">Main boss</span>');
     expect(orchHtml).toContain('spoken');
     expect(orchHtml).toContain('Orchestrator is thinking…');
     expect(orchHtml).toContain('data-testid="chat-model"');
@@ -286,7 +286,12 @@ describe('renderer UI components', () => {
     );
     expect(targetedHtml).toContain('data-testid="target-bar"');
     expect(targetedHtml).toContain('data-testid="clear-target"');
-    expect(targetedHtml).toContain('Agent: Whirly');
+    expect(targetedHtml).toContain(
+      '<span class="chat-target">Whirly · mini boss</span>',
+    );
+    expect(targetedHtml).toMatch(
+      /class="pane-title">Whirly<span class="agent-role"> · mini boss<\/span>/,
+    );
     expect(targetedHtml).toContain('Default (Sonnet)');
     expect(targetedHtml).toContain('Default (Low)');
     expect(targetedHtml).toContain('data-testid="chat-effort"');
@@ -560,7 +565,9 @@ describe('agent names in the window', () => {
         availableModels={CLAUDE_FALLBACK_MODELS}
       />,
     );
-    expect(html).toMatch(/data-testid="card-name">Sprout</);
+    expect(html).toMatch(
+      /data-testid="card-name">Sprout<span class="agent-role"> · mini boss</,
+    );
     expect(html).toContain('billing');
   });
 
@@ -575,7 +582,9 @@ describe('agent names in the window', () => {
         onToggleSettings={() => {}}
       />,
     );
-    expect(html).toContain('<span class="nav-agent-name">Whirly</span>');
+    expect(html).toContain(
+      '<span class="nav-agent-name">Whirly<span class="agent-role"> · mini boss</span></span>',
+    );
     expect(html).toContain('<span class="nav-agent-task">Fix it</span>');
   });
 });

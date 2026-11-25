@@ -13,6 +13,7 @@ import type {
   ChatTarget,
   ProjectInfo,
 } from '../shared/types';
+import { MINI_BOSS } from '../shared/agentLook';
 import { type Shown, allowCounts, nextShown, watchLine } from './approvalGuard';
 import { Avatar, avatarState } from './Avatar';
 import {
@@ -395,7 +396,10 @@ export function Sidebar({
                         title={agent.name}
                       />
                       <span className="nav-label">
-                        <span className="nav-agent-name">{agent.name}</span>
+                        <span className="nav-agent-name">
+                          {agent.name}
+                          <span className="agent-role"> · {MINI_BOSS}</span>
+                        </span>
                         {agent.task && (
                           <span className="nav-agent-task">{agent.task}</span>
                         )}

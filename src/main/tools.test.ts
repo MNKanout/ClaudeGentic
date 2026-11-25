@@ -131,7 +131,7 @@ describe('orchestrator tools', () => {
       task: 'list files',
     });
 
-    expect(reply).toMatch(/Started billing's lead, \w+, in billing/);
+    expect(reply).toMatch(/Started billing's mini boss, \w+, in billing/);
     expect(reply).toContain('can only reach files in that folder');
     expect(reply).toContain('Its report comes to you when it finishes.');
     expect(sessions[0].options.cwd).toBe(
@@ -198,7 +198,7 @@ describe('orchestrator tools', () => {
     });
     expect(sessions).toHaveLength(1);
     expect(reply).toContain('sent it the task as a follow-up');
-    expect(reply).toContain('a lead keeps its model while it runs');
+    expect(reply).toContain('a mini boss keeps its model while it runs');
   });
 
   it('finds a lead by its made-up name for follow-ups and status', async () => {
@@ -303,14 +303,14 @@ describe('orchestrator tools', () => {
       task: 'Fix failing checkout test',
       title: 'Fix checkout test',
     });
-    expect(first).toMatch(/Started billing's lead, \w+, in billing/);
+    expect(first).toMatch(/Started billing's mini boss, \w+, in billing/);
     const lead = manager.get('billing')!;
     expect(lead.task).toBe('Fix checkout test');
     // A second task goes to the same lead: no agent next to it.
     expect(
       await tools.startAgent({ project: 'billing', task: 'Audit the PDFs' }),
     ).toBe(
-      `billing's lead, ${lead.name}, was already running; sent it the task as a follow-up.`,
+      `billing's mini boss, ${lead.name}, was already running; sent it the task as a follow-up.`,
     );
     expect(sessions).toHaveLength(1);
     // Stopped, it's started again as the same lead.
@@ -446,7 +446,9 @@ describe("answering a lead's report", () => {
       () => tools.startChat({ task: 'x' }),
       () => tools.sendToAgent({ project: 'billing', message: 'go on' }),
     ])
-      await expect(act()).rejects.toThrow("This turn answers a lead's report");
+      await expect(act()).rejects.toThrow(
+        "This turn answers a mini boss's report",
+      );
     expect(await tools.getStatus({})).toContain('billing');
     expect(await tools.listProjects()).toContain('billing');
     await tick();
@@ -553,7 +555,7 @@ describe('orchestrator tool server', () => {
       task: 'list files',
     });
     expect(started.content[0].text).toMatch(
-      /Started billing's lead, \w+, in billing/,
+      /Started billing's mini boss, \w+, in billing/,
     );
     expect(sessions).toHaveLength(1);
 

@@ -14,6 +14,7 @@ import type {
   SlashCommandView,
   TranscriptEntry,
 } from '../shared/types';
+import { MINI_BOSS } from '../shared/agentLook';
 import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, MicOffIcon, WaveformIcon, XIcon } from './icons';
 import { Dropdown } from './Dropdown';
@@ -325,7 +326,14 @@ export function Transcript(props: {
               )
             )}
             <h2 className="pane-title">
-              {thread ? thread.name : (props.target ?? 'Home')}
+              {thread ? (
+                <>
+                  {thread.name}
+                  <span className="agent-role"> · {MINI_BOSS}</span>
+                </>
+              ) : (
+                (props.target ?? 'Home')
+              )}
             </h2>
           </span>
           {props.target && (
@@ -511,10 +519,10 @@ export function Transcript(props: {
         <div className="chat-controls" data-testid="chat-model-bar">
           <span className="chat-target">
             {agent
-              ? `Agent: ${agent.name}`
+              ? `${agent.name} · ${MINI_BOSS}`
               : props.target
                 ? props.target
-                : 'Orchestrator'}
+                : 'Main boss'}
           </span>
           <div className="chat-selects">
             <Dropdown

@@ -135,3 +135,8 @@ export function hash(text: string): number {
 export function itemFor(id: string): (typeof ITEMS)[number] {
   return ITEMS[(hash(id) >>> 8) % ITEMS.length];
 }
+
+// What the user calls an agent's role: each project's or chat's lead is a
+// "mini boss" (the orchestrator is the main boss), shown beside its name,
+// as in "Bijou · mini boss".
+export const MINI_BOSS = 'mini boss';

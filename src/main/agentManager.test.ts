@@ -707,6 +707,149 @@ describe('AgentManager, modes', () => {
       'could not switch to Manual',
     );
   });
+
+  // Claude Code turns Auto off by itself after a switch to a model that
+  // can't run it; the card kept saying Auto while every call asked.
+  const status = (session: FakeSession, permissionMode: string) =>
+    session.emit({
+      type: 'system',
+      subtype: 'status',
+      status: null,
+      permissionMode,
+    });
+
+  it('says so when the session drops out of Auto by itself, once, and sends Auto again when picked', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('auto'));
+    manager.start('billing', '/dev/billing', 'task');
+    status(sessions[0], 'default');
+    status(sessions[0], 'default');
+    await tick();
+    expect(manager.isRunning('billing')).toBe(true);
+    const off = texts(manager, 'billing').filter((t) =>
+      t.startsWith('Auto is off'),
+    );
+    expect(off).toHaveLength(1);
+    expect(off[0]).toContain('Manual');
+    // The card keeps the user's choice.
+    expect(manager.get('billing')!.mode).toBe('auto');
+    // Picking Auto again sends it, though the card already says Auto.
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto']);
+    status(sessions[0], 'auto');
+    status(sessions[0], 'default');
+    await tick();
+    expect(
+      texts(manager, 'billing').filter((t) => t.startsWith('Auto is off')),
+    ).toHaveLength(2);
+  });
+
+  it('says nothing while a switch to a looser mode is still on its way', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('manual'));
+    manager.start('billing', '/dev/billing', 'task');
+    let release = () => {};
+    sessions[0].modeGate = new Promise((resolve) => (release = resolve));
+    manager.setAgentMode('billing', 'auto', 'click');
+    status(sessions[0], 'default');
+    await tick();
+    expect(texts(manager, 'billing').some((t) => t.includes('is off'))).toBe(
+      false,
+    );
+    release();
+    await tick();
+  });
+
+  it('never sends Bypass again by itself', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(
+      queryFn,
+      settings('manual', { billing: 'bypass' as const }),
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    status(sessions[0], 'default');
+    await tick();
+    expect(
+      texts(manager, 'billing').some((t) => t.startsWith('Bypass is off')),
+    ).toBe(true);
+    manager.setGlobalMode('auto');
+    await tick();
+    expect(sessions[0].modes).toEqual([]);
+  });
+
+  describe('a model switch while in Auto', () => {
+    const withModel = (calls: string[], failAuto = () => false) => {
+      const base = fakeQuery();
+      const queryFn: QueryFn = (params) => {
+        const s = base.queryFn(params) as FakeSession & {
+          setModel?: (model?: string) => Promise<void>;
+        };
+        s.setModel = async (model?: string) => {
+          calls.push(`setModel:${model}`);
+        };
+        const setMode = s.setPermissionMode.bind(s);
+        s.setPermissionMode = async (mode: string) => {
+          calls.push(`mode:${mode}`);
+          if (mode === 'auto' && failAuto())
+            throw new Error('auto mode is unavailable for this model');
+          await setMode(mode);
+        };
+        return s;
+      };
+      return { queryFn, sessions: base.sessions };
+    };
+
+    it('sends Auto again after the model, so the switch does not turn it off', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'claude-haiku-4-5-20251001');
+      await tick();
+      await tick();
+      expect(calls).toEqual([
+        'setModel:claude-haiku-4-5-20251001',
+        'mode:auto',
+      ]);
+    });
+
+    it('says so when the new model cannot run Auto, and keeps the model', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls, () => true);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      await tick();
+      expect(manager.get('billing')!.model).toBe('haiku');
+      expect(manager.isRunning('billing')).toBe(true);
+      expect(texts(manager, 'billing').at(-1)).toContain(
+        "Auto is off: haiku can't run Auto",
+      );
+    });
+
+    it('does not send Auto in another mode, or over a click made meanwhile', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('manual'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      expect(calls).toEqual(['setModel:haiku']);
+
+      calls.length = 0;
+      manager.setAgentMode('billing', 'auto', 'click');
+      await tick();
+      manager.setAgentModel('billing', 'sonnet');
+      // Manual clicked while the model switch is on its way.
+      manager.setAgentMode('billing', 'manual', 'click');
+      await tick();
+      await tick();
+      // No Auto after the model: the click's Manual stands.
+      expect(calls).toEqual(['mode:auto', 'setModel:sonnet', 'mode:default']);
+    });
+  });
 });
 
 describe('AgentManager, approvals', () => {

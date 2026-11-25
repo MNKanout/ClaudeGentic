@@ -32,6 +32,7 @@ import type {
   ModelOption,
   SlashCommandView,
 } from '../shared/types';
+import { MODES } from '../shared/types';
 import { NAMES } from '../shared/agentLook';
 import type { RawModelInfo } from '../shared/models';
 import {
@@ -151,6 +152,9 @@ type Agent = {
   // The mode the session last reached: its start mode, then each switch
   // once it is done. The card's mode changes at the click, before that.
   confirmedMode: Mode;
+  // A stricter mode Claude Code put the session in by itself (Auto turns
+  // off on a model that can't run it), once noted in its activity.
+  droppedTo?: PermissionMode;
   // Resolves true once the session's login is confirmed as the Max plan:
   // nothing is sent to it before.
   ready: Promise<boolean>;
@@ -539,6 +543,7 @@ export class AgentManager extends EventEmitter {
             const syncSeq = agent.modelSwitchSeq;
             if (this.agents.get(id) === agent && agent.session.setModel) {
               await agent.session.setModel(agent.view.model);
+              await this.reapplyAuto(agent);
             }
             if (
               syncSeq === agent.modelSwitchSeq &&
@@ -548,6 +553,8 @@ export class AgentManager extends EventEmitter {
             }
             return;
           }
+          // A model that can't run Auto turns it off (noteStricter).
+          await this.reapplyAuto(agent);
         }
         if (applyEffort) {
           await sendEffort(nextEffort);
@@ -1517,8 +1524,11 @@ export class AgentManager extends EventEmitter {
       agent.allowedRank = sdkRank(SDK_MODE[mode]);
       return;
     }
-    // Nothing to switch (and a switch still in flight keeps its allowance).
-    if (mode === before) return;
+    // Nothing to switch (and a switch still in flight keeps its allowance),
+    // unless Claude Code dropped the session to a stricter mode by itself:
+    // the user picking their mode again sends it again. Never Bypass: that
+    // is sent only on its own confirmed click, which changes the mode.
+    if (mode === before && (!agent.droppedTo || mode === 'bypass')) return;
     const target = SDK_MODE[mode];
     // While the switch is in flight the session may still report the old
     // mode, so allow the looser of the two until it is done.
@@ -1535,6 +1545,7 @@ export class AgentManager extends EventEmitter {
         if (isLooser(agent.strictestSince, mode)) agent.strictestSince = mode;
         // Only the latest switch's answer says which mode the session is in.
         if (seq !== agent.modeSeq || agent.view.mode !== mode) return;
+        agent.droppedTo = undefined;
         const was = agent.strictestSince;
         agent.strictestSince = mode;
         // Looser now: the requests waiting are retried. Only once the switch
@@ -1637,6 +1648,63 @@ export class AgentManager extends EventEmitter {
     return true;
   }
 
+  // Claude Code can also put a session in a stricter mode by itself: it
+  // turns Auto off when the model is switched to one that can't run it.
+  // The card would still say Auto while every call asks, so say so in its
+  // activity, once. Not while a switch is in flight: the session may still
+  // report the mode it is leaving.
+  private noteStricter(agent: Agent, reported: PermissionMode): void {
+    const { mode } = agent.view;
+    if (agent.confirmedMode !== mode) return;
+    if (sdkRank(reported) >= sdkRank(SDK_MODE[mode])) {
+      agent.droppedTo = undefined;
+      return;
+    }
+    if (agent.droppedTo === reported) return;
+    agent.droppedTo = reported;
+    // Its waiting requests may have been asked in that stricter mode: once
+    // the user's mode is back, they are retried (applyMode, reapplyAuto).
+    const dropped =
+      MODES.find((m) => sdkRank(SDK_MODE[m]) === sdkRank(reported)) ?? 'manual';
+    if (isLooser(agent.strictestSince, dropped)) agent.strictestSince = dropped;
+    const model = agent.view.activeModel ?? agent.view.model;
+    this.log(
+      agent,
+      `${MODE_LABEL[mode]} is off: the session switched to ${sdkLabel(reported)}${model ? ` (${model} may not run ${MODE_LABEL[mode]})` : ''}. Pick ${MODE_LABEL[mode]} again to turn it back on.`,
+    );
+  }
+
+  // Switching the model can turn Auto off. Send the user's own Auto again
+  // right after: it restores their choice and grants nothing new. Only
+  // when the card is in Auto with no switch in flight, checked right before
+  // sending, so a later click (Manual) is sent after it and wins. If the
+  // model can't run Auto, say so; the card keeps the user's choice.
+  private async reapplyAuto(agent: Agent): Promise<void> {
+    if (
+      this.agents.get(agent.view.id) !== agent ||
+      !this.isAgentRunning(agent) ||
+      agent.view.mode !== 'auto' ||
+      agent.confirmedMode !== 'auto'
+    )
+      return;
+    try {
+      await agent.session.setPermissionMode(SDK_MODE.auto);
+      if (agent.view.mode !== 'auto' || agent.confirmedMode !== 'auto') return;
+      agent.droppedTo = undefined;
+      if (isLooser('auto', agent.strictestSince)) {
+        agent.strictestSince = 'auto';
+        this.retryWaiting(agent, 'auto');
+      }
+    } catch (err) {
+      if (this.agents.get(agent.view.id) !== agent) return;
+      agent.droppedTo = 'default';
+      this.log(
+        agent,
+        `Auto is off: ${agent.view.model ?? 'this model'} can't run Auto (${err instanceof Error ? err.message : String(err)}).`,
+      );
+    }
+  }
+
   private fail(agent: Agent, err: unknown): void {
     agent.view.status = 'error';
     agent.view.error = truncate(
@@ -1680,6 +1748,8 @@ export class AgentManager extends EventEmitter {
         this.tooLoose(agent, message.permissionMode)
       )
         return;
+      if (message.permissionMode)
+        this.noteStricter(agent, message.permissionMode);
       view.status = 'working';
       this.changed();
     } else if (
@@ -1687,7 +1757,8 @@ export class AgentManager extends EventEmitter {
       message.subtype === 'status' &&
       message.permissionMode
     ) {
-      this.tooLoose(agent, message.permissionMode);
+      if (!this.tooLoose(agent, message.permissionMode))
+        this.noteStricter(agent, message.permissionMode);
     } else if (
       message.type === 'assistant' &&
       message.parent_tool_use_id === null

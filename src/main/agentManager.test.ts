@@ -3252,7 +3252,6 @@ describe('AgentManager, slash commands', () => {
       'context',
       'usage',
       'clear',
-      'init',
     ]);
     expect(manager.commandsFor('nobody')).toBeUndefined();
     manager.stopAgent('billing');
@@ -3323,12 +3322,13 @@ describe('AgentManager, slash commands', () => {
     );
   });
 
-  it('checks the text after the name too: no /code-review in the cloud', async () => {
+  it('refuses /code-review and /init: Claude Code may run git in the folder itself for them', async () => {
     const { manager, session } = await idleAgent();
     session.emit({
       type: 'system',
       subtype: 'commands_changed',
       commands: [
+        ...LIST,
         {
           name: 'code-review',
           description: 'Review',
@@ -3340,15 +3340,13 @@ describe('AgentManager, slash commands', () => {
     });
     await tick();
     const before = session.prompt.length;
-    expect(() =>
-      manager.runCommand('billing', 'review', 'ultra --post'),
-    ).toThrow(/can't take ultra/);
+    for (const name of ['review', 'code-review', 'init'])
+      expect(() => manager.runCommand('billing', name, '')).toThrow(
+        /can't be used/,
+      );
     await tick();
     expect(session.prompt).toHaveLength(before);
     expect(manager.get('billing')!.status).toBe('idle');
-    manager.runCommand('billing', 'review', 'high');
-    await tick();
-    expect(sent(session).at(-1)!.content).toBe('/code-review high');
   });
 
   it('waits for a background task: when it ends, a turn of its own may come', async () => {
@@ -3517,9 +3515,9 @@ describe('AgentManager, slash commands', () => {
     expect(finished).toEqual([]);
   });
 
-  it("treats a prompt command (/init, a plugin's) like a task: its answer is reported as usual", async () => {
+  it("treats a prompt command (a project's or a plugin's) like a task: its answer is reported as usual", async () => {
     const { manager, session, finished } = await idleAgent();
-    manager.runCommand('billing', 'init', '');
+    manager.runCommand('billing', 'proj', '');
     result(session, 'Wrote CLAUDE.md.');
     await tick();
     expect(finished).toEqual([['billing', 'done', 'Wrote CLAUDE.md.']]);

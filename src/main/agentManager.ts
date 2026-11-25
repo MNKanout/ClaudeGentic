@@ -818,7 +818,7 @@ export class AgentManager extends EventEmitter {
       throw new Error(
         `${who} still has a background task running. Run /${name} when it's done.`,
       );
-    const found = resolveCommand(agent.commands, 'agent', name, args);
+    const found = resolveCommand(agent.commands, 'agent', name);
     if ('error' in found) throw new Error(found.error);
     const line = commandLine(found.name, args);
     agent.commandTurn = { local: found.local };

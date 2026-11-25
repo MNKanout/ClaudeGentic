@@ -92,34 +92,26 @@ describe('commandRequest (the window asks to run a command)', () => {
 
 describe('resolveCommand (checked again in main, against the live list)', () => {
   it('runs the safe built-ins, and says which ones Claude Code answers itself', () => {
-    expect(resolveCommand(AGENT_LIST, 'agent', 'compact', '')).toEqual({
+    expect(resolveCommand(AGENT_LIST, 'agent', 'compact')).toEqual({
       name: 'compact',
       local: true,
     });
-    expect(resolveCommand(AGENT_LIST, 'agent', 'context', '')).toEqual({
+    expect(resolveCommand(AGENT_LIST, 'agent', 'context')).toEqual({
       name: 'context',
       local: true,
-    });
-    expect(resolveCommand(AGENT_LIST, 'agent', 'init', '')).toEqual({
-      name: 'init',
-      local: false,
     });
   });
 
   it('sends the name an alias stands for', () => {
-    expect(resolveCommand(AGENT_LIST, 'agent', 'cost', '')).toEqual({
+    expect(resolveCommand(AGENT_LIST, 'agent', 'cost')).toEqual({
       name: 'usage',
       local: true,
     });
-    expect(resolveCommand(AGENT_LIST, 'agent', 'review', '')).toEqual({
-      name: 'code-review',
-      local: false,
-    });
-    expect(resolveCommand(AGENT_LIST, 'agent', 'greet', '')).toEqual({
+    expect(resolveCommand(AGENT_LIST, 'agent', 'greet')).toEqual({
       name: 'fakeplug:greet',
       local: false,
     });
-    expect(resolveCommand(AGENT_LIST, 'agent', 'COMPACT', '')).toMatchObject({
+    expect(resolveCommand(AGENT_LIST, 'agent', 'COMPACT')).toMatchObject({
       name: 'compact',
     });
   });
@@ -140,17 +132,15 @@ describe('resolveCommand (checked again in main, against the live list)', () => 
       'dataviz', // a bundled skill, off the list
       '__remote-workflow',
     ])
-      expect(resolveCommand(AGENT_LIST, 'agent', name, '')).toHaveProperty(
-        'error',
-      );
+      expect(resolveCommand(AGENT_LIST, 'agent', name)).toHaveProperty('error');
   });
 
   it('runs the agent’s own and its plugins’ commands', () => {
-    expect(resolveCommand(AGENT_LIST, 'agent', 'proj', '')).toEqual({
+    expect(resolveCommand(AGENT_LIST, 'agent', 'proj')).toEqual({
       name: 'proj',
       local: false,
     });
-    expect(resolveCommand(AGENT_LIST, 'agent', 'fakeplug:hello', '')).toEqual({
+    expect(resolveCommand(AGENT_LIST, 'agent', 'fakeplug:hello')).toEqual({
       name: 'fakeplug:hello',
       local: false,
     });
@@ -158,7 +148,7 @@ describe('resolveCommand (checked again in main, against the live list)', () => 
 
   it('refuses a command it does not list (/add-dir, /permissions, a typo)', () => {
     for (const name of ['add-dir', 'permissions', 'login', 'compcat'])
-      expect(resolveCommand(AGENT_LIST, 'agent', name, '')).toEqual({
+      expect(resolveCommand(AGENT_LIST, 'agent', name)).toEqual({
         error: expect.any(String),
       });
   });
@@ -172,73 +162,57 @@ describe('resolveCommand (checked again in main, against the live list)', () => 
       custom('memory'),
     ];
     for (const row of list)
-      expect(resolveCommand(list, 'agent', row.name, '')).toHaveProperty(
-        'error',
-      );
+      expect(resolveCommand(list, 'agent', row.name)).toHaveProperty('error');
     // Nor through an alias of its own.
     const sneaky = [custom('harmless', { aliases: ['add-dir'] })];
-    expect(resolveCommand(sneaky, 'agent', 'add-dir', '')).toHaveProperty(
-      'error',
-    );
+    expect(resolveCommand(sneaky, 'agent', 'add-dir')).toHaveProperty('error');
   });
 
   it('follows Claude Code: a built-in wins its name over a project command', () => {
     // /config runs the built-in, so a project's config.md can't make it look safe.
     const list = [custom('config'), builtin('config')];
-    expect(resolveCommand(list, 'agent', 'config', '')).toHaveProperty('error');
+    expect(resolveCommand(list, 'agent', 'config')).toHaveProperty('error');
     // And a project's compact.md doesn't replace the real /compact.
     const shadow = [custom('compact'), builtin('compact')];
-    expect(resolveCommand(shadow, 'agent', 'compact', '')).toEqual({
+    expect(resolveCommand(shadow, 'agent', 'compact')).toEqual({
       name: 'compact',
       local: true,
     });
     // A name beats an alias.
     const named = [builtin('usage', { aliases: ['cost'] }), custom('cost')];
-    expect(resolveCommand(named, 'agent', 'cost', '')).toEqual({
+    expect(resolveCommand(named, 'agent', 'cost')).toEqual({
       name: 'cost',
       local: false,
     });
   });
 
   it('at Home, runs only conversation commands, never a project’s or plugin’s', () => {
-    expect(resolveCommand(AGENT_LIST, 'home', 'compact', '')).toEqual({
+    expect(resolveCommand(AGENT_LIST, 'home', 'compact')).toEqual({
       name: 'compact',
       local: true,
     });
-    expect(resolveCommand(AGENT_LIST, 'home', 'clear', '')).toMatchObject({
+    expect(resolveCommand(AGENT_LIST, 'home', 'clear')).toMatchObject({
       name: 'clear',
     });
     for (const name of ['init', 'review', 'proj', 'fakeplug:hello', 'config'])
-      expect(resolveCommand(AGENT_LIST, 'home', name, '')).toHaveProperty(
-        'error',
-      );
+      expect(resolveCommand(AGENT_LIST, 'home', name)).toHaveProperty('error');
   });
 
-  it('refuses /code-review in the cloud or posting to the PR, by either name, in any place or case', () => {
-    // "ultra" makes Claude Code itself bundle the repo for a cloud review
-    // (git and gh on the folder, past the app's checks); --post and
-    // --comment post from the user's GitHub account.
-    for (const [typed, args] of [
-      ['code-review', 'ultra'],
-      ['review', 'ultra --post'],
-      ['code-review', '--comment'],
-      ['code-review', '--fix'],
-      ['code-review', 'ULTRA'],
-      ['review', '123 --Post'],
-      ['code-review', 'high  --comment  src/'],
-    ])
-      expect(resolveCommand(AGENT_LIST, 'agent', typed, args)).toEqual({
-        error: expect.stringMatching(/can't take/),
-      });
-    // A level or a target is the agent's own review, in its folder.
-    for (const args of ['', 'high', '123', 'src/main', 'the ultra-fast path'])
-      expect(resolveCommand(AGENT_LIST, 'agent', 'review', args)).toEqual({
-        name: 'code-review',
-        local: false,
-      });
+  it('refuses the built-in prompts that can make Claude Code run git itself', () => {
+    // /code-review (and its ultra cloud review), /security-review and /init
+    // may run git in the folder from Claude Code's own process, outside the
+    // folder guard: the app never runs git in a folder an agent can write.
+    for (const typed of ['init', 'code-review', 'review', 'security-review'])
+      expect(
+        resolveCommand(
+          [...AGENT_LIST, builtin('security-review')],
+          'agent',
+          typed,
+        ),
+      ).toEqual({ error: expect.stringMatching(/can't be used/) });
     // And a project's own command can't stand in for the cloud one.
     expect(
-      resolveCommand([custom('ultrareview')], 'agent', 'ultrareview', ''),
+      resolveCommand([custom('ultrareview')], 'agent', 'ultrareview'),
     ).toHaveProperty('error');
   });
 });
@@ -254,8 +228,6 @@ describe('usableCommands (what the chat box lists)', () => {
       'clear',
       'context',
       'usage',
-      'init',
-      'code-review',
     ]);
     expect(usableCommands(AGENT_LIST, 'home').map((c) => c.name)).toEqual([
       'compact',
@@ -285,23 +257,6 @@ describe('usableCommands (what the chat box lists)', () => {
       'cost',
       'stats',
     ]);
-  });
-
-  it('hides the hint of a command that takes only some of it (/code-review ultra)', () => {
-    const [shown] = usableCommands(
-      [
-        builtin('code-review', {
-          aliases: ['review'],
-          argumentHint: '[low|high|max|ultra] [--post]',
-        }),
-      ],
-      'agent',
-    );
-    expect(shown).toEqual({
-      name: 'code-review',
-      description: 'code-review it',
-      aliases: ['review'],
-    });
   });
 
   it('shows a plugin’s text safely: short, one line, hidden characters visible', () => {

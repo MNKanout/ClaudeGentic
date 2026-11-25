@@ -102,6 +102,11 @@ import { Conversation } from './main/conversation';
 import { VoiceBridge } from './main/voiceBridge';
 import { VoiceProcess } from './main/voiceProcess';
 import { watchWindowDraws } from './main/windowWatch';
+import {
+  blendsTitleBar,
+  windowButtonsAt,
+  windowChrome,
+} from './main/windowChrome';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
@@ -327,6 +332,9 @@ function state(): AppState {
       : {}),
     planUsage: planLimits.current(),
     ...(configError ? { configError } : {}),
+    ...(blendsTitleBar(process.platform)
+      ? { blendedBar: true, fullScreen: mainWindow?.isFullScreen() ?? false }
+      : {}),
   };
 }
 
@@ -336,6 +344,10 @@ function state(): AppState {
 function applyLook(): void {
   nativeTheme.themeSource = config.theme;
   mainWindow?.webContents.setZoomFactor(config.uiScale);
+  // The zoom changes the top bar's height but not the window buttons', so
+  // they are centred in it again.
+  if (blendsTitleBar(process.platform))
+    mainWindow?.setWindowButtonPosition(windowButtonsAt(config.uiScale));
 }
 
 function broadcast(): void {
@@ -1291,6 +1303,8 @@ const createWindow = () => {
     width: 1200,
     height: 800,
     title: 'Voice Orchestrator',
+    // On a Mac, no title bar of its own: the app's top bar takes its place.
+    ...windowChrome(process.platform, config.uiScale),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0c16' : '#f6f6fc',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -1318,6 +1332,10 @@ const createWindow = () => {
   mainWindow.on('closed', () => {
     mainWindow = undefined;
   });
+  // In full screen macOS hides the window buttons, so the page stops
+  // leaving room for them.
+  mainWindow.on('enter-full-screen', broadcast);
+  mainWindow.on('leave-full-screen', broadcast);
 };
 
 app.whenReady().then(() => {

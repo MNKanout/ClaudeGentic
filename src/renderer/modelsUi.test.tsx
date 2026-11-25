@@ -406,6 +406,16 @@ describe('renderer UI components', () => {
     expect(signingIn).toContain('data-testid="auth-error"');
   });
 
+  it('Login moves the window from around its card only on a Mac', () => {
+    const auth = { status: 'signed-out' } as const;
+    expect(renderToStaticMarkup(<Login auth={auth} blendedBar />)).toContain(
+      'class="login-screen blended-bar"',
+    );
+    expect(renderToStaticMarkup(<Login auth={auth} />)).toContain(
+      'class="login-screen"',
+    );
+  });
+
   it('AgentCard drawers use card-drawer class and Bypass chip stays visible in collapsed view', () => {
     const controlsHtml = renderToStaticMarkup(
       <AgentCard

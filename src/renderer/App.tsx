@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   Suspense,
   lazy,
   useCallback,
@@ -224,7 +225,7 @@ export function App() {
   const targetLabel = targetAgentId ?? targetProject;
 
   if (state.auth.status !== 'signed-in' && !window.api.testMode) {
-    return <Login auth={state.auth} />;
+    return <Login auth={state.auth} blendedBar={state.blendedBar === true} />;
   }
 
   // Projects view with a project picked: its code and changes.
@@ -256,7 +257,12 @@ export function App() {
 
   return (
     <div
-      className={`layout${sidebarFolded ? ' sidebar-folded' : ''}${chatFolded ? ' chat-folded' : ''}`}
+      className={`layout${sidebarFolded ? ' sidebar-folded' : ''}${chatFolded ? ' chat-folded' : ''}${
+        state.blendedBar ? ' blended-bar' : ''
+      }${state.fullScreen ? ' full-screen' : ''}`}
+      // The room kept for the window buttons is in the window's own points,
+      // so it shrinks as the UI size grows (see index.css).
+      style={{ '--ui-scale': state.settings.uiScale } as CSSProperties}
     >
       <Sidebar
         collapsed={sidebarFolded}
@@ -279,7 +285,7 @@ export function App() {
       />
 
       <main className="workspace">
-        <header className="workspace-header">
+        <header className="workspace-header top-bar">
           <button
             type="button"
             className="panel-toggle"

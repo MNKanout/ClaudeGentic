@@ -1,11 +1,22 @@
 import type { AuthState } from '../shared/types';
 import { SparkleIcon, WaveformIcon } from './icons';
 
-export function Login({ auth }: { auth: AuthState }) {
+export function Login({
+  auth,
+  blendedBar = false,
+}: {
+  auth: AuthState;
+  // The window has no title bar of its own (a Mac): the space around the
+  // card moves the window instead.
+  blendedBar?: boolean;
+}) {
   const busy = auth.status === 'checking' || auth.status === 'signing-in';
 
   return (
-    <main className="login-screen" data-testid="login-screen">
+    <main
+      className={`login-screen${blendedBar ? ' blended-bar' : ''}`}
+      data-testid="login-screen"
+    >
       <section className="login-card" aria-labelledby="login-title">
         <div className="login-brand">
           <span className="login-mark" aria-hidden="true">

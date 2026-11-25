@@ -53,6 +53,9 @@ export type ApprovalView = {
   // A shell command's other fields ("run_in_background: true"), shown
   // apart so they can't scroll out of sight.
   extras?: string;
+  // Why Claude Code asked, in short ("Reads outside the working
+  // directories are blocked…"), when it says. Never spoken.
+  reason?: string;
   time: number;
 };
 

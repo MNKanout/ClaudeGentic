@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentManager,
+  askReason,
   LEAD_DECIDES,
   type QueryFn,
   fullInput,
@@ -4119,6 +4120,66 @@ describe('settleWaiting', () => {
       ['agent', 'Waiting for approval: Bash: rm x'],
       ['note', 'Allowed: Bash: rm x'],
     ]);
+  });
+
+  it('matches an answer to a waiting line that says why it asked', () => {
+    expect(
+      settleWaiting([
+        {
+          time: 1,
+          kind: 'note',
+          text: 'Waiting for approval: Bash: rm x (why: Reads are blocked)',
+        },
+        { time: 2, kind: 'note', text: 'Allowed: Bash: rm x' },
+        {
+          time: 3,
+          kind: 'note',
+          text: 'Waiting for approval: Bash: ls (why: classifier)',
+        },
+      ]).map((e) => e.text),
+    ).toEqual([
+      'Allowed: Bash: rm x',
+      'Was waiting for approval: Bash: ls (why: classifier)',
+    ]);
+  });
+});
+
+// Nothing showed why a call waited, so seven asks inside the agent's own
+// folder could not be explained afterwards.
+describe('askReason (why Claude Code asked)', () => {
+  it('keeps it short, hides a token, and leaves out the app’s own note', () => {
+    expect(askReason(undefined)).toBeUndefined();
+    expect(askReason(LEAD_DECIDES)).toBeUndefined();
+    expect(askReason('  ')).toBeUndefined();
+    expect(askReason('python build_html.py --token abc123secret --out x')).toBe(
+      'python build_html.py --token … --out x',
+    );
+    expect(askReason('x'.repeat(500))!.length).toBeLessThanOrEqual(160);
+    expect(askReason('a‮b')).toBe('a⟨U+202E⟩b');
+  });
+
+  it('shows it on the waiting line and the request, never in what is spoken', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const canUseTool = sessions[0].options.canUseTool!;
+    void canUseTool('Bash', { command: 'ls' }, {
+      signal: new AbortController().signal,
+      toolUseID: 't',
+      requestId: 'r',
+      decisionReason:
+        'Reads outside the working directories are blocked (permissions.blockReadsOutsideWorkingDirectories).',
+    } as never);
+    await tick();
+    const [request] = manager.get('billing')!.approvals;
+    expect(request.reason).toContain('Reads outside the working directories');
+    expect(request.action).toBe('run ls');
+    expect(texts(manager, 'billing').at(-1)).toBe(
+      `Waiting for approval: Bash: ls (why: ${request.reason})`,
+    );
   });
 });
 

@@ -1300,6 +1300,9 @@ export class AgentManager extends EventEmitter {
       });
     const decided = this.underLeadMode(agent, toolName, input, request);
     if (decided) return Promise.resolve(decided);
+    // Why it asks (outside its folder, the classifier, a rule…): the
+    // only way to tell later why a call waited.
+    const reason = askReason(request?.decisionReason);
     return new Promise((resolve) => {
       const view: ApprovalView = {
         id: randomUUID(),
@@ -1307,6 +1310,7 @@ export class AgentManager extends EventEmitter {
         detail: visible(describeTool(toolName, input)),
         full: fullInput(input, toolName),
         extras: inputExtras(input, toolName),
+        ...(reason ? { reason } : {}),
         time: Date.now(),
       };
       agent.pending.set(view.id, { view, toolName, input, resolve });
@@ -1320,7 +1324,10 @@ export class AgentManager extends EventEmitter {
           }),
         { once: true },
       );
-      this.log(agent, `Waiting for approval: ${view.detail}`);
+      this.log(
+        agent,
+        `${WAITING}${view.detail}${reason ? `${WHY}${reason})` : ''}`,
+      );
       this.emit('approval', agent.view.id, view);
     });
   }
@@ -1955,6 +1962,8 @@ function keptOf(agent: Agent): KeptThread {
 }
 
 const WAITING = 'Waiting for approval: ';
+// After the call on that line: why Claude Code asked (askReason).
+const WHY = ' (why: ';
 
 // Approvals never outlast a session. In a kept thread, a request that was
 // still waiting becomes a plain note (the thread hides the waiting line,
@@ -1973,14 +1982,17 @@ export function settleWaiting(activity: ActivityEntry[]): ActivityEntry[] {
       kept.push(entry);
       continue;
     }
-    const detail = entry.text.slice(WAITING.length);
+    const rest = entry.text.slice(WAITING.length);
+    // Its answer names the call without why it was asked.
+    const cut = rest.endsWith(')') ? rest.lastIndexOf(WHY) : -1;
+    const detail = cut >= 0 ? rest.slice(0, cut) : rest;
     const times = answered.get(detail) ?? 0;
     if (times > 0) answered.set(detail, times - 1);
     else
       kept.push({
         ...entry,
         kind: 'note',
-        text: `Was waiting for approval: ${detail}`,
+        text: `Was waiting for approval: ${rest}`,
       });
   }
   return kept.reverse();
@@ -2059,6 +2071,19 @@ export function inputExtras(
     ),
     500,
   );
+}
+
+// Claude Code's reason for asking, short and shown as text only. It can
+// quote the command, so a --token value is hidden. Not the app's own
+// LEAD_DECIDES note, which isn't Claude Code's.
+const MAX_REASON = 160;
+export function askReason(reason: unknown): string | undefined {
+  if (typeof reason !== 'string' || reason === LEAD_DECIDES) return undefined;
+  const short = truncate(
+    visible(reason.replace(/(--token[=\s]+)\S+/gi, '$1…')),
+    MAX_REASON,
+  );
+  return short || undefined;
 }
 
 function truncate(text: string, max = MAX_TEXT): string {

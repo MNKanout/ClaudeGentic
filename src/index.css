@@ -1225,12 +1225,17 @@ button.nav-empty:hover {
   margin-top: 1px;
 }
 
+/* One line, however narrow the panel: the full text is in its tooltip. */
 .approval-title {
+  flex: 1;
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
-  overflow-wrap: anywhere;
 }
 
 .approval .extras,

@@ -596,7 +596,13 @@ export function approvalKind(
   const known = TOOL_KIND[toolName];
   if (known) return known;
   const mcp = mcpTool(toolName, labels);
-  return mcp ? `${mcp.server} · ${mcp.tool}` : oneLine(toolName, 60);
+  if (mcp) return `${mcp.server} · ${mcp.tool}`;
+  // Another built-in tool: "ExitPlanMode" reads "Exit plan mode".
+  const words = toolName
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .toLowerCase();
+  return oneLine(words.charAt(0).toUpperCase() + words.slice(1), 60);
 }
 
 // What the call may touch, from the call itself: short chips such as
@@ -824,8 +830,13 @@ function shellEffects(
   home: string,
   found: Set<string>,
 ): void {
-  // Quotes are dropped, so "bash -c 'rm x'" reads as "bash -c rm x".
-  const text = command.replace(/\\\r?\n/g, ' ').replace(/['"]/g, '');
+  // Quotes and backslashes are dropped, as the shell drops them: "bash -c
+  // 'rm x'" reads as "bash -c rm x", and "\rm" or "r\m" (the usual way past
+  // an alias) still reads as rm. Dropping too much can only add a chip.
+  const text = command
+    .replace(/\\\r?\n/g, ' ')
+    .replace(/\\(.)/g, '$1')
+    .replace(/['"]/g, '');
   // A web address, or bash's own network paths (/dev/tcp/host/port).
   if (/\b(https?|ftp|sftp|ssh|wss?):\/\/|\/dev\/(tcp|udp)\//i.test(text))
     found.add(EFFECT.internet);
@@ -877,7 +888,6 @@ function programAt(words: string[], found: Set<string>): number {
 function programEffects(words: string[], found: Set<string>): void {
   const program = path.basename(words[0]);
   const args = words.slice(1);
-  const sub = args.find((a) => !a.startsWith('-')) ?? '';
   if (DELETERS.has(program)) found.add(EFFECT.deletes);
   if (CHANGERS.has(program)) found.add(EFFECT.changes);
   if (NETWORKERS.has(program)) found.add(EFFECT.internet);
@@ -906,19 +916,40 @@ function programEffects(words: string[], found: Set<string>): void {
   if (/^python[\d.]*$/.test(program) && args[0] === '-m' && args[1])
     return programEffects(args.slice(1), found);
   const installs = INSTALLERS[program];
-  if (installs) {
-    if (installs.has(sub)) {
-      found.add(EFFECT.installs);
-      found.add(EFFECT.internet);
-    } else if (UNINSTALL.has(sub)) found.add(EFFECT.changes);
-    else if (sub === 'publish') found.add(EFFECT.internet);
-    // "npm exec", "pnpm dlx": fetch a package and run it.
-    else if (
-      (sub === 'exec' || sub === 'dlx') &&
-      ['npm', 'pnpm', 'yarn'].includes(program)
-    )
-      found.add(EFFECT.internet);
+  if (!installs) return;
+  const subs = subcommands(args);
+  // "yarn workspace web add x" runs "yarn add x" in one workspace.
+  if (program === 'yarn' && subs.at(-1) === 'workspace') {
+    const at = args.indexOf('workspace');
+    return programEffects([program, ...args.slice(at + 2)], found);
   }
+  if (subs.some((sub) => installs.has(sub))) {
+    found.add(EFFECT.installs);
+    found.add(EFFECT.internet);
+  } else if (subs.some((sub) => UNINSTALL.has(sub))) found.add(EFFECT.changes);
+  else if (subs.includes('publish')) found.add(EFFECT.internet);
+  // "npm exec", "pnpm dlx": fetch a package and run it.
+  else if (
+    subs.some((sub) => sub === 'exec' || sub === 'dlx') &&
+    ['npm', 'pnpm', 'yarn'].includes(program)
+  )
+    found.add(EFFECT.internet);
+}
+
+// The words that may be a package manager's subcommand. A word right after
+// an option may be that option's value ("pnpm --filter web add", "npm
+// --prefix sub install"), so the next word is a candidate too, until one
+// stands clear of an option. "" means none came, as in a bare "yarn".
+function subcommands(args: string[]): string[] {
+  const subs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i].startsWith('-')) continue;
+    subs.push(args[i]);
+    const before = args[i - 1];
+    if (!before?.startsWith('-') || before.includes('=')) return subs;
+  }
+  subs.push('');
+  return subs;
 }
 
 function gitEffects(args: string[], found: Set<string>): void {
@@ -931,12 +962,15 @@ function gitEffects(args: string[], found: Set<string>): void {
   if (GIT_CHANGES.has(sub)) found.add(EFFECT.changes);
 }
 
-// Where output is written: "> file", ">> file", "&> file", "2> file". Not
-// a copy of another output ("2>&1", ">&2"), the null device, "<<" (a
-// heredoc) or an arrow ("=>", "->").
+// Where output is written: "> file", ">> file", "&> file", "2> file", ">|
+// file" (overwrites even with noclobber set). Not a copy of another output
+// ("2>&1", ">&2"), the null device, "<<" (a heredoc) or an arrow ("=>",
+// "->").
 function redirectTargets(text: string): string[] {
   const targets: string[] = [];
-  for (const match of text.matchAll(/(\d*|&)>>?(?!&|\()\s*([^\s;&|<>()]*)/g)) {
+  for (const match of text.matchAll(
+    /(\d*|&)>(?:>|\|)?(?!&|\()\s*([^\s;&|<>()]*)/g,
+  )) {
     const before = text[(match.index ?? 0) - 1];
     if (match[1] === '' && (before === '=' || before === '-')) continue;
     const target = match[2];
@@ -945,6 +979,8 @@ function redirectTargets(text: string): string[] {
   }
   return targets;
 }
+
+const MAX_LOOKUP = 400;
 
 // True if a word of a command is a path that leads outside the folder:
 // absolute, from home (~ or $HOME), or climbing out with "..". "--out=/x"
@@ -956,6 +992,11 @@ function namesOutside(word: string, cwd: string, home: string): boolean {
   value = value.replace(/^\$\{?HOME\}?(?=\/|$)/, home);
   if (!/^(\/|~)/.test(value) && !/(^|\/)\.\.(\/|$)/.test(value)) return false;
   if (HARMLESS_PATHS.test(value) || NETWORK_PATHS.test(value)) return false;
+  // A path that doesn't exist is looked up one folder at a time, each step
+  // resolving the whole string, in the main process. A very long one is
+  // flagged without touching the disk, so a huge command can't freeze the
+  // app; at worst that adds a chip.
+  if (value.length > MAX_LOOKUP) return true;
   return outsideFolder(value, cwd, home);
 }
 

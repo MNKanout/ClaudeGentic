@@ -15,18 +15,24 @@ export function ApprovalSummary({
   icon?: ReactNode;
 }) {
   const effects = approval.effects ?? [];
+  const kind = approval.kind ?? `Wants to ${approval.action}`;
+  // Kept to one line; the whole of it shows on hover.
   return (
     <>
       <div className="approval-head">
         {icon}
-        <p className="approval-title" data-testid="approval-title">
-          {approval.kind ?? `Wants to ${approval.action}`}
+        <p
+          className="approval-title"
+          title={approval.purpose ? `${kind} · “${approval.purpose}”` : kind}
+          data-testid="approval-title"
+        >
+          {kind}
           {approval.purpose && (
             <>
               {' · '}
               <q
                 className="approval-purpose"
-                title="In the agent's own words"
+                title={`In the agent's own words: ${approval.purpose}`}
                 data-testid="approval-purpose"
               >
                 {approval.purpose}

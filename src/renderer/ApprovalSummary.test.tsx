@@ -46,7 +46,11 @@ describe('the short approval card', () => {
       }),
     );
     expect(html).toContain(
-      'Shell command · <q class="approval-purpose" title="In the agent&#x27;s own words" data-testid="approval-purpose">Count the files in the folder</q>',
+      'Shell command · <q class="approval-purpose" title="In the agent&#x27;s own words: Count the files in the folder" data-testid="approval-purpose">Count the files in the folder</q>',
+    );
+    // One line on the card; the whole of it on hover.
+    expect(html).toContain(
+      'title="Shell command · “Count the files in the folder”"',
     );
     expect(html).toContain(
       '<ul class="approval-effects" data-testid="approval-effects"><li class="approval-effect">uses the internet</li><li class="approval-effect">changes files</li></ul>',

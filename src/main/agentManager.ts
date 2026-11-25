@@ -66,7 +66,7 @@ import {
   settingsFiles,
   userMessage,
 } from './sdk';
-import { resolveCommand, usableCommands } from './slashCommands';
+import { resolveCommand, skillRefused, usableCommands } from './slashCommands';
 
 export type QuerySession = AsyncIterable<SDKMessage> & {
   close(): void;
@@ -280,6 +280,8 @@ const OUTSIDE_MESSAGE =
 // same call again and the new mode's own checks decide.
 const retryMessage = (mode: Mode) =>
   `Not run yet: the user just switched you to ${MODE_LABEL[mode]} mode. Do the same step again now.`;
+const SKILL_MESSAGE =
+  "That skill isn't available to agents in this app: it could reach past the agent's folder or change what it may do.";
 
 export class AgentManager extends EventEmitter {
   private agents = new Map<string, Agent>();
@@ -1441,6 +1443,8 @@ export class AgentManager extends EventEmitter {
       if (mode && !looseHelper && this.tooLoose(agent, mode))
         return deny('The agent is in a mode the app did not set.');
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+      if (input.tool_name === 'Skill' && skillRefused(toolInput.skill))
+        return deny(SKILL_MESSAGE);
       if (this.ownToolOutput(agent, input.tool_name, toolInput)) return {};
       if (
         this.touchesProtected(

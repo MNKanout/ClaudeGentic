@@ -4,6 +4,7 @@ import {
   MAX_COMMAND_ARGS,
   commandRequest,
   resolveCommand,
+  skillRefused,
   usableCommands,
 } from './slashCommands';
 
@@ -271,5 +272,30 @@ describe('usableCommands (what the chat box lists)', () => {
     expect(shown.description).not.toContain('\n');
     expect(shown.description).toContain('⟨U+202E⟩');
     expect(shown.description.length).toBeLessThanOrEqual(160);
+  });
+});
+
+describe('skillRefused (the Skill tool, which the model calls itself)', () => {
+  it('refuses the built-in prompts the chat box refuses, by any spelling', () => {
+    for (const skill of [
+      'init',
+      'INIT',
+      '/init',
+      ' review ',
+      'code-review',
+      'security-review',
+      'simplify',
+      'ultrareview',
+      'add-dir',
+      'update-config',
+      'loop',
+    ])
+      expect(skillRefused(skill)).toBe(true);
+  });
+
+  it("lets a plugin's or the project's own skill load", () => {
+    for (const skill of ['jobagento:find-and-apply', 'proj', 'dataviz'])
+      expect(skillRefused(skill)).toBe(false);
+    expect(skillRefused(undefined)).toBe(false);
   });
 });

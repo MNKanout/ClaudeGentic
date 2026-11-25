@@ -1,3 +1,4 @@
+import { ApprovalSummary } from './ApprovalSummary';
 import { Avatar, avatarState } from './Avatar';
 import { Dropdown } from './Dropdown';
 import { useState } from 'react';
@@ -321,16 +322,10 @@ export function AgentCard({
 
       {agent.approvals.map((approval) => (
         <div key={approval.id} className="approval" data-testid="approval">
-          <div className="approval-head">
-            <AlertIcon size={14} className="approval-icon" />
-            <p className="approval-title">Wants to {approval.action}</p>
-          </div>
-          {approval.extras && (
-            <p className="extras" data-testid="approval-extras">
-              With {approval.extras}
-            </p>
-          )}
-          <pre data-testid="approval-full">{approval.full}</pre>
+          <ApprovalSummary
+            approval={approval}
+            icon={<AlertIcon size={14} className="approval-icon" />}
+          />
           <div className="approval-actions">
             <button
               type="button"

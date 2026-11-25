@@ -59,6 +59,15 @@ export type ApprovalView = {
   // Why Claude Code asked, in short ("Reads outside the working
   // directories are blocked…"), when it says. Never spoken.
   reason?: string;
+  // The short card's first line: what it is ("Shell command", "Job Agento
+  // · save cv") and what it's for, in the agent's own words (its
+  // description: model text, shown as a quote, never spoken).
+  kind?: string;
+  purpose?: string;
+  // The second line: what it may touch, worked out by the app from the
+  // call itself ("uses the internet", "edits src/x.ts"). Empty never
+  // means safe.
+  effects?: string[];
   time: number;
 };
 

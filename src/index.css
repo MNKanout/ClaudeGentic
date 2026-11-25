@@ -715,6 +715,21 @@ button.nav-empty:hover {
   color: var(--text-primary);
 }
 
+/* The agent's own words: a quote, never the app's. */
+.nav-approval-purpose {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+/* What the app spotted the call may touch. */
+.nav-approval-effects {
+  margin: 0 0 2px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
 .nav-approval-allow,
 .nav-approval-deny {
   flex-shrink: 0;
@@ -1200,23 +1215,31 @@ button.nav-empty:hover {
 
 .approval-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
 }
 
 .approval-icon {
   color: var(--warn);
   flex-shrink: 0;
+  margin-top: 1px;
 }
 
+/* One line, however narrow the panel: the full text is in its tooltip. */
 .approval-title {
+  flex: 1;
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.approval .extras {
+.approval .extras,
+.thread-approval .extras {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
@@ -1224,7 +1247,49 @@ button.nav-empty:hover {
   overflow-wrap: anywhere;
 }
 
-.approval pre {
+/* The agent's own words: a quote, never the app's. */
+.approval-purpose {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* What the call may touch, worked out by the app. */
+.approval-effects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.approval-effect {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-border);
+  background: var(--bg-panel);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.approval-call summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.approval-call summary:hover {
+  color: var(--text-primary);
+}
+
+.approval-call[open] summary {
+  margin-bottom: 6px;
+}
+
+.approval-call pre {
   margin: 0;
   max-height: 180px;
   overflow: auto;
@@ -2082,24 +2147,13 @@ button.danger:hover:not(:disabled) {
 
 .thread-approval {
   align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: var(--radius-md, 10px);
   border: 1px solid var(--warn-border);
   background: var(--warn-soft);
-}
-
-.thread-approval-title {
-  margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--warn);
-}
-
-.thread-approval pre {
-  margin: 0 0 8px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 11.5px;
 }
 
 /* ---------- Login Screen ---------- */

@@ -15,6 +15,7 @@ import type {
   SlashCommandView,
   TranscriptEntry,
 } from '../shared/types';
+import { ApprovalSummary } from './ApprovalSummary';
 import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, MicOffIcon, WaveformIcon, XIcon } from './icons';
 import { Dropdown } from './Dropdown';
@@ -411,10 +412,7 @@ export function Transcript(props: {
                 className="thread-approval"
                 data-testid="thread-approval"
               >
-                <p className="thread-approval-title">
-                  Wants to {approval.action}
-                </p>
-                <pre>{approval.full}</pre>
+                <ApprovalSummary approval={approval} />
                 <div className="approval-actions">
                   <button
                     type="button"

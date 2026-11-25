@@ -1078,6 +1078,36 @@ describe('Commands, round 3: prompts the user may not have heard', () => {
   });
 });
 
+describe('Commands: a turn said over the app that may be its own words', () => {
+  it('a bare yes or go-ahead may be: nothing should take it as the go-ahead', () => {
+    const { commands } = setup();
+    expect(commands.mayBeEcho('Go ahead.')).toBe(true);
+    expect(commands.mayBeEcho('yes')).toBe(true);
+  });
+
+  it('a bare stop, or a no the app did not just say, is how the user cuts in: it goes', () => {
+    const { commands } = setup();
+    commands.spokeOther('Stop me if that is wrong.');
+    expect(commands.mayBeEcho('No.')).toBe(false);
+    expect(commands.mayBeEcho('stop')).toBe(false);
+  });
+
+  it('a bare no the app just said may be its own voice', () => {
+    const { commands } = setup();
+    commands.spokeOther('No tests cover the old API. Should I keep it?');
+    expect(commands.mayBeEcho('No.')).toBe(true);
+  });
+
+  it('two or more words from anywhere in a recent line may be', () => {
+    const { commands, later } = setup();
+    commands.spokeOther('I can push the fix to main, or stop here.');
+    expect(commands.mayBeEcho('push the fix')).toBe(true);
+    expect(commands.mayBeEcho("Stop, that's wrong.")).toBe(false);
+    later(ECHO_MS); // long after: no longer anything just said
+    expect(commands.mayBeEcho('push the fix')).toBe(false);
+  });
+});
+
 describe("Commands, round 3: the app's own words coming back", () => {
   it('counts only how a line ended, word for word', async () => {
     const { commands, speech, ask } = setup();

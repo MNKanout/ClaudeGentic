@@ -15,8 +15,11 @@ Control messages (JSON over the WebSocket at /ws):
                      when it connects
                  {"type": "session", "up": bool, "epoch": n, "id": n}
                      a voice session started or ended (id: which one)
-                 {"type": "user-speaking", "epoch": n, "interrupted": bool}
-                     the user started talking (interrupted: over the app's speech)
+                 {"type": "user-speaking", "epoch": n, "interrupted": bool,
+                  "playing": id?}
+                     the user started talking (interrupted: over the app's
+                     speech; playing: the id of the line they talked over,
+                     if it had one)
                  {"type": "transcript", "text": ..., "epoch": n, "overlap": bool}
                      their turn ended (overlap: some of it began while the app
                      was speaking, or within OVERLAP_AFTER_SECS after; it may
@@ -298,6 +301,16 @@ class ElectronBridge(UserTurnProcessor):
         # A check for held lines, should queued speech never play.
         self._release_task: asyncio.Task | None = None
         self._speaking_at_turn_start = False
+        # The ids of the lines handed to Kokoro that haven't started playing
+        # (None for a line without one), oldest first, and the id of the
+        # line playing now. Each line's start comes in the order they were
+        # handed over. The count can slip as _line_started describes; each
+        # turn the user starts clears what was queued (the interruption
+        # drops it). Snapshotted when the user's speech begins: the line
+        # they talked over.
+        self._queued_ids: list[str | None] = []
+        self._playing_id: str | None = None
+        self._playing_at_turn_start: str | None = None
         # When the app last stopped speaking (monotonic seconds).
         self._bot_stopped_at: float | None = None
         # Some speech in the current turn began over or just after the app.
@@ -357,6 +370,7 @@ class ElectronBridge(UserTurnProcessor):
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
             self._line_started()
+            self._playing_id = self._queued_ids.pop(0) if self._queued_ids else None
             # The app began speaking while the user already was (an
             # announcement on its own schedule, say): that counts too.
             if self._user_speaking:
@@ -377,6 +391,7 @@ class ElectronBridge(UserTurnProcessor):
             # Talking over the app also counts when its reply is queued but
             # not audible yet: the interruption drops it all the same.
             self._speaking_at_turn_start = self._bot_speaking or self._speech_queued
+            self._playing_at_turn_start = self._playing_id if self._bot_speaking else None
             just_stopped = (
                 self._bot_stopped_at is not None
                 and time.monotonic() - self._bot_stopped_at < self.overlap_after_secs
@@ -445,6 +460,7 @@ class ElectronBridge(UserTurnProcessor):
         # not count as the one it played in.
         epoch = self._control.epoch
         self._remember_said(text)
+        self._queued_ids.append(line_id)
         self._speech_queued = True
         self._queued_at = time.monotonic()
         await self.push_frame(TTSSpeakFrame(text))
@@ -537,16 +553,22 @@ class ElectronBridge(UserTurnProcessor):
         self._control.epoch += 1
         self._speech_queued = False  # the interruption drops it
         del self._said[self._said_started :]  # never heard: dropped too
+        self._queued_ids.clear()
+        self._playing_id = None
         self._in_turn = True
         await super()._on_user_turn_started(controller, strategy, params)
 
     async def _on_turn_started(self, _processor, _strategy) -> None:
         self._parts = []
+        # Which line they talked over, so Electron can stop the rest of what
+        # it belongs to (a report read out in several lines).
+        playing = self._playing_at_turn_start
         await self._control.send(
             {
                 "type": "user-speaking",
                 "epoch": self._control.epoch,
                 "interrupted": self._speaking_at_turn_start,
+                **({"playing": playing} if playing else {}),
             }
         )
 

@@ -97,6 +97,9 @@ export class Orchestrator extends EventEmitter {
   // Claude at a time, so a report and the user's words never share a turn:
   // the report guard (tools.ts) always knows which it is answering.
   private inFlight?: Kind;
+  // Counts the turns sent to Claude, so a turn the user cut off can be told
+  // from the one after it.
+  private turns = 0;
   private waiting: { text: string; kind: Kind }[] = [];
   // The session's slash commands (supportedCommands, then each
   // commands_changed), unfiltered: Home runs only a few (slashCommands.ts).
@@ -212,6 +215,11 @@ export class Orchestrator extends EventEmitter {
     return this.inFlight === 'command' ? 'user' : this.inFlight;
   }
 
+  // Which turn is being answered: a new number for each one.
+  turnNumber(): number {
+    return this.turns;
+  }
+
   // Send what the user typed or said: both are the user's own words, so both
   // are stamped as human input. Starts the session on first use, or again
   // after a failure.
@@ -278,6 +286,7 @@ export class Orchestrator extends EventEmitter {
   private dispatch(text: string, kind: Kind): void {
     const queue = this.queue!;
     this.inFlight = kind;
+    this.turns++;
     this.sendChain = this.sendChain.then(async () => {
       const reason = await this.ready;
       if (reason || this.queue !== queue) return;

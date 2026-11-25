@@ -94,6 +94,23 @@ describe('parseIncoming', () => {
     expect(
       parseIncoming('{"type":"user-speaking","epoch":3,"interrupted":true}'),
     ).toEqual({ type: 'user-speaking', epoch: 3, interrupted: true });
+    // The line talked over, when it had an id; anything else is left out.
+    expect(
+      parseIncoming(
+        '{"type":"user-speaking","epoch":3,"interrupted":true,"playing":"report-2-1"}',
+      ),
+    ).toEqual({
+      type: 'user-speaking',
+      epoch: 3,
+      interrupted: true,
+      playing: 'report-2-1',
+    });
+    for (const playing of ['""', '7', `"${'x'.repeat(65)}"`])
+      expect(
+        parseIncoming(
+          `{"type":"user-speaking","epoch":3,"interrupted":true,"playing":${playing}}`,
+        ),
+      ).toEqual({ type: 'user-speaking', epoch: 3, interrupted: true });
     expect(
       parseIncoming('{"type":"transcript","text":" hi ","epoch":3}'),
     ).toEqual({

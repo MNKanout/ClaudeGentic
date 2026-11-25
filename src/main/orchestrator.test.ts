@@ -114,9 +114,20 @@ describe('Orchestrator', () => {
     expect(contents().at(-1)).toEqual(['yes, go ahead', { kind: 'human' }]);
     answered(sessions[0]);
     await tick();
-    // The next report is answered as a report again.
+    // The next report is answered as a report again, in a turn of its own:
+    // one the user cut off is told from the one after it.
+    const before = orchestrator.turnNumber();
     expect(orchestrator.currentTurn()).toBe('report');
     expect(contents()).toHaveLength(4);
+    answered(sessions[0]);
+    await tick();
+    expect(orchestrator.turnNumber()).toBe(before);
+    orchestrator.report(
+      '[Report from Beacon, the lead of the chat jobs]\nAgain.',
+    );
+    expect(orchestrator.turnNumber()).toBe(before + 1);
+    await tick();
+    expect(contents()).toHaveLength(5);
     answered(sessions[0]);
     await tick();
     expect(orchestrator.isBusy()).toBe(false);

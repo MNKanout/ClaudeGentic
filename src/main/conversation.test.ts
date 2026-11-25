@@ -15,8 +15,12 @@ class FakeOrchestrator extends EventEmitter {
   interrupts = 0;
   busy = false;
   turn: 'user' | 'report' | undefined;
+  turnId = 0;
   currentTurn() {
     return this.busy ? this.turn : undefined;
+  }
+  turnNumber() {
+    return this.turnId;
   }
   send(text: string) {
     this.sent.push(text);
@@ -34,9 +38,19 @@ class FakeBridge extends EventEmitter {
   latestEpoch = 0;
   said: [string, number][] = [];
   announced: string[] = [];
-  say(text: string, epoch: number, options?: { announce?: boolean }) {
+  ids: string[] = [];
+  unsaid: string[][] = [];
+  say(
+    text: string,
+    epoch: number,
+    options?: { announce?: boolean; id?: string },
+  ) {
     this.said.push([text, epoch]);
     if (options?.announce) this.announced.push(text);
+    if (options?.id) this.ids.push(options.id);
+  }
+  unsay(ids: string[]) {
+    this.unsaid.push(ids);
   }
 }
 
@@ -63,7 +77,27 @@ describe('Conversation', () => {
     expect(bridge.said).toEqual([['On it, starting vo-sandbox.', 4]]);
   });
 
-  it("says what a lead reported at the user's next pause, and never cuts it off", () => {
+  it('at Home, holds back a turn over the app that may be its own words', () => {
+    const orchestrator = new FakeOrchestrator();
+    const bridge = new FakeBridge();
+    const transcript: [string, string][] = [];
+    new Conversation(orchestrator, bridge, (s, t) => transcript.push([s, t]), {
+      handle: () => false,
+      spokeOther: () => {},
+      mayBeEcho: (text) => text === 'go ahead',
+    });
+    bridge.emit('transcript', 'go ahead', 3, true);
+    expect(orchestrator.sent).toEqual([]);
+    expect(bridge.said).toEqual([[LINES.overlap, 3]]);
+    expect(transcript.at(-1)).toEqual(['system', LINES.overlap]);
+    // The user's own words over the app go, and so does go ahead said
+    // after it.
+    bridge.emit('transcript', 'no, the other project', 4, true);
+    bridge.emit('transcript', 'go ahead', 5, false);
+    expect(orchestrator.sent).toEqual(['no, the other project', 'go ahead']);
+  });
+
+  it("says what a lead reported at the user's next pause, and doesn't cut off one they haven't heard", () => {
     const { orchestrator, bridge, transcript } = setup();
     orchestrator.busy = true;
     orchestrator.turn = 'report';
@@ -72,9 +106,87 @@ describe('Conversation', () => {
     // Held like an announcement while the user talks, not dropped.
     expect(bridge.announced).toEqual(['Billing found two bugs.']);
     expect(bridge.said).toEqual([['Billing found two bugs.', 7]]);
+    // The user started talking while nothing was being said.
     bridge.emit('user-speaking', 8, false);
     expect(orchestrator.interrupts).toBe(0);
     expect(transcript).toEqual([]);
+    orchestrator.emit('sentence', 'Both are fixed.');
+    expect(bridge.announced).toEqual([
+      'Billing found two bugs.',
+      'Both are fixed.',
+    ]);
+  });
+
+  it('stops a report the user talks over, held lines and all', () => {
+    const { orchestrator, bridge, transcript } = setup();
+    orchestrator.busy = true;
+    orchestrator.turn = 'report';
+    orchestrator.turnId = 3;
+    orchestrator.emit('sentence', 'Billing found two bugs.');
+    orchestrator.emit('sentence', 'The first is in checkout.');
+    expect(bridge.ids).toEqual(['report-3-1', 'report-3-2']);
+    // Talking over its first line while it plays.
+    bridge.emit('user-speaking', 8, true, 'report-3-1');
+    expect(orchestrator.interrupts).toBe(1);
+    // The lines the voice process still holds go.
+    expect(bridge.unsaid).toEqual([['report-3-1', 'report-3-2']]);
+    expect(transcript).toEqual([['system', 'Reply interrupted.', undefined]]);
+    // What the turn still writes before it stops isn't said.
+    orchestrator.emit('sentence', 'The second is in billing.');
+    expect(bridge.announced).toHaveLength(2);
+    // Talking over it again changes nothing more.
+    bridge.emit('user-speaking', 9, true, 'report-3-1');
+    expect(orchestrator.interrupts).toBe(1);
+    expect(bridge.unsaid).toHaveLength(1);
+    // The next report is said.
+    orchestrator.turnId = 4;
+    orchestrator.emit('sentence', 'Docs is done.');
+    expect(bridge.announced.at(-1)).toBe('Docs is done.');
+    expect(bridge.ids.at(-1)).toBe('report-4-1');
+  });
+
+  it('stops a report whose turn already ended while its lines still play', () => {
+    const { orchestrator, bridge, transcript } = setup();
+    orchestrator.busy = true;
+    orchestrator.turn = 'report';
+    orchestrator.turnId = 3;
+    orchestrator.emit('sentence', 'Billing found two bugs.');
+    orchestrator.emit('sentence', 'Both are fixed.');
+    // Written in full: the turn is over, its lines are still being said.
+    orchestrator.busy = false;
+    bridge.emit('user-speaking', 8, true, 'report-3-1');
+    expect(orchestrator.interrupts).toBe(0);
+    expect(bridge.unsaid).toEqual([['report-3-1', 'report-3-2']]);
+    expect(transcript).toEqual([['system', 'Reply interrupted.', undefined]]);
+  });
+
+  it('cuts only the report being heard, not the next one being written', () => {
+    const { orchestrator, bridge } = setup();
+    orchestrator.busy = true;
+    orchestrator.turn = 'report';
+    orchestrator.turnId = 3;
+    orchestrator.emit('sentence', 'Billing found two bugs.');
+    // Report 3 is written; report 4 is being written while 3 is heard.
+    orchestrator.turnId = 4;
+    bridge.emit('user-speaking', 8, true, 'report-3-1');
+    expect(bridge.unsaid).toEqual([['report-3-1']]);
+    expect(orchestrator.interrupts).toBe(0);
+    orchestrator.emit('sentence', 'Docs is done.');
+    expect(bridge.announced.at(-1)).toBe('Docs is done.');
+  });
+
+  it('talking over other speech leaves a report being written alone', () => {
+    const { orchestrator, bridge, transcript } = setup();
+    orchestrator.busy = true;
+    orchestrator.turn = 'report';
+    orchestrator.turnId = 3;
+    // An approval prompt was playing (its own id), not the report.
+    bridge.emit('user-speaking', 8, true, 'req-1');
+    expect(orchestrator.interrupts).toBe(0);
+    expect(bridge.unsaid).toEqual([]);
+    expect(transcript).toEqual([]);
+    orchestrator.emit('sentence', 'Billing found two bugs.');
+    expect(bridge.announced).toEqual(['Billing found two bugs.']);
   });
 
   it('interrupts a busy orchestrator when the user starts talking', () => {
@@ -622,6 +734,7 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     const handled: string[] = [];
     const commands = {
       echo: false,
+      maybe: false,
       handle: (text: string) => {
         if (text.startsWith('allow ')) {
           handled.push(text);
@@ -632,6 +745,9 @@ describe('Conversation, Phase 5: a targeted agent', () => {
       spokeOther: () => {},
       isEcho(_text: string) {
         return this.echo;
+      },
+      mayBeEcho(_text: string) {
+        return this.maybe;
       },
     };
     const notices: [string, string | undefined][] = [];
@@ -702,11 +818,11 @@ describe('Conversation, Phase 5: a targeted agent', () => {
     expect(orchestrator.sent).toEqual([]);
   });
 
-  it("never sends a turn that may be the app's own voice", () => {
+  it("never sends a turn that is the app's own voice coming back", () => {
     const { bridge, sent, transcript, commands, notices } = targeted();
-    bridge.emit('transcript', 'billing is done', 3, true); // overlap
     commands.echo = true;
-    bridge.emit('transcript', 'billing is done', 4, false); // echo of a line
+    bridge.emit('transcript', 'billing is done', 3, true); // over the app
+    bridge.emit('transcript', 'billing is done', 4, false); // just after it
     expect(sent).toEqual([]);
     // Said, and shown in billing's conversation, not at Home.
     expect(bridge.said).toEqual([
@@ -718,6 +834,27 @@ describe('Conversation, Phase 5: a targeted agent', () => {
       ['billing', LINES.overlap],
     ]);
     expect(transcript).toEqual([]);
+  });
+
+  // The user talks over a long or wrong answer to stop it and say
+  // something else: their words go, without waiting for the app to finish.
+  it('sends what the user said over the app to the agent', () => {
+    const { bridge, sent, notices } = targeted();
+    bridge.emit('transcript', "stop, that's not what I meant", 3, true);
+    expect(sent).toEqual([['billing', "stop, that's not what I meant"]]);
+    expect(bridge.said).toEqual([]);
+    expect(notices).toEqual([['billing', undefined]]);
+  });
+
+  it('holds back a turn over the app that may be its own words, and only over it', () => {
+    const { bridge, sent, commands, notices } = targeted();
+    commands.maybe = true;
+    bridge.emit('transcript', 'go ahead', 3, true);
+    expect(sent).toEqual([]);
+    expect(notices).toEqual([['billing', LINES.overlap]]);
+    // Not over the app: the user's own words.
+    bridge.emit('transcript', 'go ahead', 4, false);
+    expect(sent).toEqual([['billing', 'go ahead']]);
   });
 
   it('approval answers and mode commands still go to main first', () => {

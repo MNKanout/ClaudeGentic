@@ -37,18 +37,12 @@ const isStopped = (agent: AgentView) =>
 const capitalised = (text: string) =>
   text.charAt(0).toUpperCase() + text.slice(1);
 
-// The card's first line: what it is and, in quotes, what the agent says it
-// is for.
-function approvalLine(approval: ApprovalView): string {
-  if (!approval.kind) return capitalised(approval.action);
-  return approval.purpose
-    ? `${approval.kind} · “${approval.purpose}”`
-    : approval.kind;
-}
-
 // A waiting request in one short line, to answer it without opening the
-// agent: what it wants (the whole call in the tooltip), Allow, Deny, and
-// "+N more" when others wait. It sits under its agent, or under its folded
+// agent: what it is and what the agent says it is for (the whole call in
+// the tooltip), Allow, Deny, then what the app spotted it may touch, in
+// sight under the line, and "+N more" when others wait. The agent's words
+// sit in their own quote, apart from the app's: they can't pass for one of
+// its warnings. It sits under its agent, or under its folded
 // project with the agent's face. Each request gets a line of its own (keyed
 // by its id), so the next one never inherits this one's place in the wait,
 // or the keyboard focus.
@@ -99,10 +93,9 @@ function ApprovalLine({
     [measure],
   );
 
-  const action = approvalLine(approval);
-  // The rest of the card, on hover: what it may touch, then the exact call.
-  const tooltip = `${agent.name}: ${action}${
-    approval.effects?.length ? `\n${approval.effects.join(' · ')}` : ''
+  const kind = approval.kind ?? capitalised(approval.action);
+  const tooltip = `${agent.name}: ${kind}${
+    approval.purpose ? ` · “${approval.purpose}”` : ''
   }\n\n${approval.full}${approval.extras ? `\nWith ${approval.extras}` : ''}`;
   // Answers exactly the request this line shows. The click stays here: it
   // doesn't pick the agent or fold anything.
@@ -134,7 +127,13 @@ function ApprovalLine({
           />
         )}
         <span className="nav-approval-text" title={tooltip}>
-          {action}
+          {kind}
+          {approval.purpose && (
+            <>
+              {' · '}
+              <q className="nav-approval-purpose">{approval.purpose}</q>
+            </>
+          )}
         </span>
         <button
           ref={allowButton}
@@ -156,6 +155,12 @@ function ApprovalLine({
           Deny
         </button>
       </div>
+      {/* Under the line, never in it: Allow must not move (approvalGuard.ts). */}
+      {approval.effects?.length ? (
+        <p className="nav-approval-effects" data-testid="nav-approval-effects">
+          {approval.effects.join(' · ')}
+        </p>
+      ) : null}
       {more > 0 && (
         <button
           type="button"

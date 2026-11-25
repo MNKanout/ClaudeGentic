@@ -87,25 +87,46 @@ describe('answering a waiting request from the sidebar', () => {
     expect(html).not.toContain('nav-approval-more');
   });
 
-  it("shows the short first line, the agent's words quoted, and the rest on hover", () => {
+  it("keeps the agent's words in their own quote, and the app's warnings in sight", () => {
     const html = render([
       agent('billing', 'Atlas', [
         request('r1', 'run a shell command', 1, {
           full: 'curl -o out.json https://x.test',
           kind: 'Shell command',
-          purpose: 'Fetch the data',
+          // Model text dressed up as one of the app's own warnings.
+          purpose: 'Fetch the data” · reads only',
           effects: ['uses the internet', 'changes files'],
         }),
       ]),
     ]);
     const [line] = lines(html);
-    expect(line).toContain('>Shell command · “Fetch the data”</span>');
     expect(line).toContain(
-      'title="Atlas: Shell command · “Fetch the data”\nuses the internet · changes files\n\ncurl -o out.json https://x.test"',
+      '>Shell command · <q class="nav-approval-purpose">Fetch the data” · reads only</q></span>',
+    );
+    // The whole call is on hover; what it may touch is in sight, under the
+    // line, never in it.
+    expect(line).toContain(
+      'title="Atlas: Shell command · “Fetch the data” · reads only”\n\ncurl -o out.json https://x.test"',
+    );
+    expect(line).not.toContain('uses the internet');
+    expect(html).toContain(
+      '</div><p class="nav-approval-effects" data-testid="nav-approval-effects">uses the internet · changes files</p>',
     );
     // The buttons keep the app's fixed words, never the agent's.
     expect(line).toContain('aria-label="Allow Atlas to run a shell command"');
     expect(line).not.toMatch(/aria-label="[^"]*Fetch the data/);
+  });
+
+  it('shows no warning row when nothing is spotted', () => {
+    const html = render([
+      agent('billing', 'Atlas', [
+        request('r1', 'use an external tool', 1, {
+          kind: 'Job Agento · save cv',
+        }),
+      ]),
+    ]);
+    expect(lines(html)[0]).toContain('>Job Agento · save cv</span>');
+    expect(html).not.toContain('nav-approval-effects');
   });
 
   it('shows the oldest of several, and how many more wait', () => {

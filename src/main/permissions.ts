@@ -666,6 +666,8 @@ function outsideFolder(file: string, cwd: string, home: string): boolean {
 // Places a shell command may name without leaving its folder in any way
 // that matters: nothing is read or kept there.
 const HARMLESS_PATHS = /^\/dev\/(null|stdin|stdout|stderr|tty|fd\/\d+)$/;
+// Bash's network connections: the internet, not a file.
+const NETWORK_PATHS = /^\/dev\/(tcp|udp)\//;
 
 // Words that run the program after them: "sudo rm", "xargs rm", "bash -c
 // rm". Their own flags are skipped too.
@@ -824,18 +826,24 @@ function shellEffects(
 ): void {
   // Quotes are dropped, so "bash -c 'rm x'" reads as "bash -c rm x".
   const text = command.replace(/\\\r?\n/g, ' ').replace(/['"]/g, '');
-  if (/\b(https?|ftp|sftp|ssh|wss?):\/\//i.test(text))
+  // A web address, or bash's own network paths (/dev/tcp/host/port).
+  if (/\b(https?|ftp|sftp|ssh|wss?):\/\/|\/dev\/(tcp|udp)\//i.test(text))
     found.add(EFFECT.internet);
+  // Each path is looked up on disk, in the app's main process: stop once
+  // one leads out, and after enough of them (a long heredoc).
+  let checks = 200;
+  const leads = (word: string) =>
+    !found.has(EFFECT.outside) && checks-- > 0 && namesOutside(word, cwd, home);
   for (const target of redirectTargets(text)) {
+    if (NETWORK_PATHS.test(target)) continue;
     found.add(EFFECT.changes);
-    if (namesOutside(target, cwd, home)) found.add(EFFECT.outside);
+    if (leads(target)) found.add(EFFECT.outside);
   }
   for (const part of text.split(/\|\||&&|\$\(|[;|&\n()`]/)) {
     const words = part.trim().split(/\s+/).filter(Boolean);
     const at = programAt(words, found);
     if (at >= words.length) continue;
-    if (words.slice(at + 1).some((word) => namesOutside(word, cwd, home)))
-      found.add(EFFECT.outside);
+    if (words.slice(at + 1).some(leads)) found.add(EFFECT.outside);
     programEffects(words.slice(at), found);
   }
 }
@@ -947,7 +955,7 @@ function namesOutside(word: string, cwd: string, home: string): boolean {
     value = value.slice(value.indexOf('=') + 1);
   value = value.replace(/^\$\{?HOME\}?(?=\/|$)/, home);
   if (!/^(\/|~)/.test(value) && !/(^|\/)\.\.(\/|$)/.test(value)) return false;
-  if (HARMLESS_PATHS.test(value)) return false;
+  if (HARMLESS_PATHS.test(value) || NETWORK_PATHS.test(value)) return false;
   return outsideFolder(value, cwd, home);
 }
 

@@ -1607,6 +1607,9 @@ describe('the short approval card', () => {
     // A heredoc written to a file changes it; one fed to a shell runs.
     ["cat > notes.md <<'EOF'\nhello\nEOF", [changes]],
     ['bash <<EOF\nrm -rf build\nEOF', [deletes]],
+    // Bash's own network paths.
+    ['cat < /dev/tcp/example.com/80', [internet]],
+    ['echo hi > /dev/tcp/example.com/80', [internet]],
   ])('%s', (command, effects) => {
     expect(shell(command)).toEqual(effects);
   });

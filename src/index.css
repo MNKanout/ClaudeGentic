@@ -715,6 +715,21 @@ button.nav-empty:hover {
   color: var(--text-primary);
 }
 
+/* The agent's own words: a quote, never the app's. */
+.nav-approval-purpose {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+/* What the app spotted the call may touch. */
+.nav-approval-effects {
+  margin: 0 0 2px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
 .nav-approval-allow,
 .nav-approval-deny {
   flex-shrink: 0;

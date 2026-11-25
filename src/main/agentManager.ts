@@ -67,20 +67,22 @@ import {
   userMessage,
 } from './sdk';
 import { resolveCommand, skillRefused, usableCommands } from './slashCommands';
+import { type PlanLimits, type UsageSession, contextPercent } from './usage';
 
-export type QuerySession = AsyncIterable<SDKMessage> & {
-  close(): void;
-  interrupt(): Promise<unknown>;
-  setPermissionMode(mode: PermissionMode): Promise<void>;
-  accountInfo(): Promise<AccountInfo>;
-  setModel?(model?: string): Promise<void>;
-  setEffort?(effort: EffortLevel | null): Promise<void>;
-  applyFlagSettings?(settings: {
-    effortLevel?: EffortLevel | null;
-  }): Promise<void>;
-  supportedModels?(): Promise<Array<ModelOption | RawModelInfo>>;
-  supportedCommands?(): Promise<SlashCommand[]>;
-};
+export type QuerySession = AsyncIterable<SDKMessage> &
+  UsageSession & {
+    close(): void;
+    interrupt(): Promise<unknown>;
+    setPermissionMode(mode: PermissionMode): Promise<void>;
+    accountInfo(): Promise<AccountInfo>;
+    setModel?(model?: string): Promise<void>;
+    setEffort?(effort: EffortLevel | null): Promise<void>;
+    applyFlagSettings?(settings: {
+      effortLevel?: EffortLevel | null;
+    }): Promise<void>;
+    supportedModels?(): Promise<Array<ModelOption | RawModelInfo>>;
+    supportedCommands?(): Promise<SlashCommand[]>;
+  };
 
 export type QueryFn = (params: {
   prompt: AsyncIterable<SDKUserMessage>;
@@ -205,6 +207,8 @@ export type ModeSettings = {
   maxAgents?: () => number;
   // Where in the name pool this run starts (tests fix it; else random).
   nameStart?: number;
+  // The plan's limits, asked of an agent's session after its turns.
+  limits?: PlanLimits;
   // Default model and effort for newly started agents. Read at every start.
   agentModel?: () => string | undefined;
   agentEffort?: () => EffortLevel | undefined;
@@ -297,6 +301,7 @@ export class AgentManager extends EventEmitter {
   private names = new Map<string, string>();
   // The next name in the pool to hand out.
   private nameCursor: number;
+  private limits?: PlanLimits;
   private modelOverrides = new Map<string, string>();
   private effortOverrides = new Map<string, EffortLevel>();
   private protectedDir?: string;
@@ -347,6 +352,7 @@ export class AgentManager extends EventEmitter {
     this.supportedEfforts = settings.supportedEfforts;
     this.plugins = settings.plugins ?? (() => NO_PLUGINS);
     this.history = settings.history ?? (() => undefined);
+    this.limits = settings.limits;
     this.nameCursor =
       settings.nameStart ?? Math.floor(Math.random() * NAMES.length);
   }
@@ -1566,6 +1572,17 @@ export class AgentManager extends EventEmitter {
     this.emit('finished', agent.view.id, outcome, answer);
   }
 
+  // After a turn: how full its context is now, and the plan's limits (at
+  // most once a minute, across every session).
+  private async measure(agent: Agent, session: QuerySession): Promise<void> {
+    void this.limits?.refresh(session);
+    const percent = await contextPercent(session);
+    if (percent === undefined || agent.session !== session) return;
+    if (agent.view.contextPercent === percent) return;
+    agent.view.contextPercent = percent;
+    this.changed();
+  }
+
   private async consume(agent: Agent, session: QuerySession): Promise<void> {
     try {
       for await (const message of session) {
@@ -1574,6 +1591,9 @@ export class AgentManager extends EventEmitter {
         // A session replaced by a new one (its resume failed) is done.
         if (agent.retired || agent.session !== session) break;
         this.handle(agent, message, session);
+        if (message.type === 'result') void this.measure(agent, session);
+        else if (message.type === 'rate_limit_event')
+          void this.limits?.refresh(session, true);
       }
       if (agent.session !== session || this.resumeFailed(agent, session))
         return;

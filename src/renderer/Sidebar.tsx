@@ -1,3 +1,4 @@
+import { UsageMeters } from './UsageMeters';
 import {
   type MouseEvent,
   useCallback,
@@ -180,6 +181,7 @@ export function Sidebar({
   onOpenPlugins,
   collapsed = false,
   defaultFolded = [],
+  usage,
 }: {
   auth: AuthState;
   projects: ProjectInfo[];
@@ -195,6 +197,8 @@ export function Sidebar({
   collapsed?: boolean;
   // Projects and chats that start folded (a project starts open).
   defaultFolded?: string[];
+  // The meters under Settings.
+  usage?: React.ComponentProps<typeof UsageMeters>;
 }) {
   // Folded projects, by name.
   const [folded, setFolded] = useState<Set<string>>(
@@ -586,6 +590,7 @@ export function Sidebar({
           <SettingsIcon size={15} />
           <span>Settings</span>
         </button>
+        {usage && <UsageMeters {...usage} />}
       </footer>
     </aside>
   );

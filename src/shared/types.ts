@@ -121,6 +121,8 @@ export type AgentView = {
   // up to the orchestrator (the Flow view's moving links).
   lastOrder?: number;
   lastReport?: number;
+  // How full its context is, 0 to 100, as of its last turn.
+  contextPercent?: number;
   // A chat's lead from before the app restarted: nothing runs, its thread
   // is kept, and a message to its chat continues the conversation.
   restored?: true;
@@ -229,7 +231,15 @@ export type AppState = {
   commands?: SlashCommandView[];
   // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
   configError?: string;
+  // How full the orchestrator's context is (0 to 100), as of its last turn.
+  homeContext?: number;
+  // The plan's 5-hour and weekly usage, as of the last turn anywhere.
+  planUsage?: PlanUsage;
 };
+
+// One usage limit: how much is used (0 to 100), and when it starts over.
+export type UsageWindow = { percent: number; resetsAt?: number };
+export type PlanUsage = { fiveHour?: UsageWindow; weekly?: UsageWindow };
 
 // The most agents the Settings panel lets run at once. Each one is a Claude
 // Code process, so too many can exhaust the Mac's memory.

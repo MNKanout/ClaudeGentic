@@ -14,6 +14,7 @@ import type {
 import type { EffortLevel, SlashCommandView } from '../shared/types';
 import { normalizeSupportedModels } from '../shared/models';
 import type { QueryFn } from './agentManager';
+import { type PlanLimits, contextPercent } from './usage';
 import {
   MessageQueue,
   checkAccount,
@@ -120,6 +121,19 @@ export class Orchestrator extends EventEmitter {
         paidSettings(
           settingsFiles(undefined, undefined, this.claudeConfigDir),
         ));
+  }
+
+  // The plan's limits, asked of its session after its turns.
+  private limits?: PlanLimits;
+  private context?: number;
+
+  useLimits(limits: PlanLimits): void {
+    this.limits = limits;
+  }
+
+  // How full its context is (0 to 100), as of its last turn.
+  contextPercent(): number | undefined {
+    return this.context;
   }
 
   getModel(): string | undefined {
@@ -408,9 +422,23 @@ export class Orchestrator extends EventEmitter {
     }
   }
 
+  private async measure(session: ReturnType<QueryFn>): Promise<void> {
+    void this.limits?.refresh(session);
+    const percent = await contextPercent(session);
+    if (percent === undefined || this.session !== session) return;
+    if (percent === this.context) return;
+    this.context = percent;
+    this.emit('context');
+  }
+
   private async consume(session: ReturnType<QueryFn>): Promise<void> {
     try {
-      for await (const msg of session) this.handle(session, msg);
+      for await (const msg of session) {
+        this.handle(session, msg);
+        if (msg.type === 'result') void this.measure(session);
+        else if (msg.type === 'rate_limit_event')
+          void this.limits?.refresh(session, true);
+      }
     } catch (err) {
       this.emit('failure', `The orchestrator failed: ${message(err)}`);
     }

@@ -53,6 +53,7 @@ import {
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
+import { PlanLimits } from './main/usage';
 import { ChatHistory } from './main/chatHistory';
 import {
   type ChatPlugin,
@@ -215,6 +216,9 @@ const MAX_TRANSCRIPT = 200;
 let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
+// The plan's 5-hour and weekly usage, for the meters under Settings.
+const planLimits = new PlanLimits();
+planLimits.on('change', () => broadcast());
 // Leads' reports on their way up to the orchestrator.
 let reports: Reports | undefined;
 let voice: VoiceProcess | undefined;
@@ -318,6 +322,10 @@ function state(): AppState {
       ? { targetNotice: targetNotice.text }
       : {}),
     ...(commandList ? { commands: commandList } : {}),
+    ...(orchestrator?.contextPercent() !== undefined
+      ? { homeContext: orchestrator.contextPercent() }
+      : {}),
+    planUsage: planLimits.current(),
     ...(configError ? { configError } : {}),
   };
 }
@@ -401,6 +409,7 @@ async function startCore(): Promise<void> {
   const sdk = await loadSdk();
   const queryFn = sdk.query as unknown as QueryFn;
   manager = new AgentManager(queryFn, {
+    limits: planLimits,
     globalMode: config.defaultPermissionMode,
     projectModes,
     // Agents may not touch the app folder (config and the Claude login).
@@ -579,6 +588,8 @@ async function startCore(): Promise<void> {
     broadcast();
   });
   orchestrator.on('model-change', broadcast);
+  orchestrator.on('context', broadcast);
+  orchestrator.useLimits(planLimits);
   if (!TEST_ECHO) {
     const agents = manager;
     conversation = new Conversation(

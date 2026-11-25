@@ -70,6 +70,17 @@ function sortAgents(agents: AgentView[]): AgentView[] {
 
 type View = 'projects' | 'agents';
 
+// The meters' readings: the context of whom the chat talks to (the main
+// boss at Home), and the plan's limits.
+function usageFor(state: AppState) {
+  const agent = agentForTarget(state.agents, state.target);
+  return {
+    context: state.target ? agent?.contextPercent : state.homeContext,
+    contextOf: state.target ? (agent?.name ?? 'the agent') : 'the main boss',
+    ...(state.planUsage ? { plan: state.planUsage } : {}),
+  };
+}
+
 export function App() {
   const [state, setState] = useState<AppState>(EMPTY);
   const [mic, setMic] = useState<{ status: MicStatus; detail?: string }>({
@@ -264,6 +275,7 @@ export function App() {
           setPluginsOpen(true);
           setShowSettings(false);
         }}
+        usage={usageFor(state)}
       />
 
       <main className="workspace">

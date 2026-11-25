@@ -262,7 +262,7 @@ describe('renderer UI components', () => {
     );
     expect(orchHtml).toContain('<span class="chat-target">Main boss</span>');
     expect(orchHtml).toContain('spoken');
-    expect(orchHtml).toContain('Orchestrator is thinking…');
+    expect(orchHtml).toContain('Main boss is thinking…');
     expect(orchHtml).toContain('data-testid="chat-model"');
     expect(orchHtml).not.toContain('data-testid="chat-effort"');
     expect(orchHtml).not.toContain('data-testid="target-bar"');

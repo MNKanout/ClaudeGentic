@@ -508,7 +508,7 @@ export function Transcript(props: {
                   <span />
                   <span />
                 </span>
-                <span>Orchestrator is thinking…</span>
+                <span>Main boss is thinking…</span>
               </div>
             )}
           </>

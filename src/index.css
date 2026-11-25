@@ -297,9 +297,9 @@ code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
+  background: #0b0e1f;
   color: var(--accent);
-  border: 1px solid var(--accent-ring);
+  border: 1px solid rgba(157, 123, 255, 0.35);
   flex-shrink: 0;
 }
 
@@ -2142,9 +2142,9 @@ button.danger:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
+  background: #0b0e1f;
   color: var(--accent);
-  border: 1px solid var(--accent-ring);
+  border: 1px solid rgba(157, 123, 255, 0.35);
 }
 
 .login-eyebrow {

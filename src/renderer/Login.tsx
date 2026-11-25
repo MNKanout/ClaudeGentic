@@ -1,5 +1,5 @@
 import type { AuthState } from '../shared/types';
-import { SparkleIcon, WaveformIcon } from './icons';
+import { BrandMark, SparkleIcon } from './icons';
 
 export function Login({ auth }: { auth: AuthState }) {
   const busy = auth.status === 'checking' || auth.status === 'signing-in';
@@ -9,7 +9,7 @@ export function Login({ auth }: { auth: AuthState }) {
       <section className="login-card" aria-labelledby="login-title">
         <div className="login-brand">
           <span className="login-mark" aria-hidden="true">
-            <WaveformIcon size={20} />
+            <BrandMark size={22} />
           </span>
           <span className="login-eyebrow">ClaudeGentic</span>
         </div>

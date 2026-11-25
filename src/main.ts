@@ -1359,6 +1359,10 @@ const createWindow = () => {
 
 app.whenReady().then(() => {
   allowMicrophoneOnly();
+  // A packaged app takes its icon from the bundle; run from the source
+  // (npm start), the Dock would show Electron's own, so it gets ours here.
+  if (process.platform === 'darwin' && !app.isPackaged)
+    app.dock?.setIcon(path.join(app.getAppPath(), 'assets', 'icon.png'));
   // Voice starts off; the user turns it on. Tests use a fake mic.
   if (TEST_MODE) setVoice(true);
   createWindow();

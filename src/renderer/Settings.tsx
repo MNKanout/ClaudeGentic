@@ -246,10 +246,10 @@ export function Settings({
         </div>
 
         <div className="setting-row">
-          <span className="setting-name">Global mode</span>
+          <span className="setting-name">Default mode for new agents</span>
           <div className="setting-control-stack">
             <Dropdown
-              label="Global mode"
+              label="Default mode for new agents"
               value={globalMode}
               onChange={(value) => window.api.setGlobalMode(value as Mode)}
               options={GLOBAL_MODES.map((mode) => ({
@@ -259,7 +259,9 @@ export function Settings({
               testId="global-mode"
             />
             <p className="setting-help">
-              The mode agents get unless their card or project sets one.
+              New agents and their helpers start in it unless their project sets
+              one. Running agents without a mode of their own switch too, and a
+              stricter choice brings looser running agents down to it.
             </p>
           </div>
         </div>

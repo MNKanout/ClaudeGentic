@@ -607,3 +607,29 @@ describe('appearance settings', () => {
       expect(html).toContain(`>${size}<`);
   });
 });
+
+describe('the default mode setting', () => {
+  it('says it is the mode new agents and their helpers start in', () => {
+    const html = renderToStaticMarkup(
+      <Settings
+        auth={{ status: 'signed-in' }}
+        settings={{
+          maxAgents: 4,
+          theme: 'system',
+          uiScale: 1,
+          orchestratorModel: 'haiku',
+        }}
+        globalMode="auto"
+        availableModels={CLAUDE_FALLBACK_MODELS}
+      />,
+    );
+    expect(html).toContain(
+      '<span class="setting-name">Default mode for new agents</span>',
+    );
+    expect(html).toContain('data-testid="global-mode"');
+    expect(html).toContain(
+      'New agents and their helpers start in it unless their project sets one.',
+    );
+    expect(html).not.toContain('Global mode');
+  });
+});

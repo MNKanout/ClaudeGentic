@@ -1903,3 +1903,148 @@ describe('Commands: fast-path and multi-subagent handling', () => {
     manager.closeAll();
   });
 });
+
+// Telling the boss a lead's mode, by its name too. The app parses it; the
+// old rules hold: no Bypass by voice, no loosening from a turn that may be
+// the app's own voice, and nothing the orchestrator says counts.
+describe('Commands: telling the boss a lead mode', () => {
+  function two() {
+    const ctx = setup();
+    ctx.manager.start('billing', '/dev/billing', 'task');
+    ctx.manager.start('billing', '/dev/billing', 'other task', {
+      newAgent: true,
+    });
+    const first = ctx.manager.get('billing')!;
+    const second = ctx.manager.get('billing#2')!;
+    return { ...ctx, first, second };
+  }
+
+  it("sets one lead by its name, politely, with speech-to-text's spelling of auto", () => {
+    const { commands, manager, sessions, speech, first } = two();
+    expect(
+      commands.handle(`Can you put ${first.name} in odo mode, please?`, {
+        epoch: 11,
+        overlap: false,
+      }),
+    ).toBe(true);
+    // Only that agent, not the other one of its project.
+    expect(manager.get('billing')).toMatchObject({
+      mode: 'auto',
+      modeSource: 'agent',
+    });
+    expect(manager.get('billing#2')!.mode).toBe('manual');
+    expect(sessions[0].modes).toEqual(['auto']);
+    expect(sessions[1].modes).toEqual([]);
+    expect(speech.said.at(-1)).toBe(LINES.modeSet(first.name, 'auto'));
+  });
+
+  it('works typed too, in the other forms', () => {
+    const { commands, manager, second } = two();
+    expect(
+      commands.handle(`use accept edits for ${second.name}`, {
+        overlap: false,
+      }),
+    ).toBe(true);
+    expect(manager.get('billing#2')!.mode).toBe('acceptEdits');
+    expect(commands.handle('billing in auto mode', { overlap: false })).toBe(
+      true,
+    );
+    expect(manager.get('billing')!.mode).toBe('auto');
+    expect(manager.get('billing#2')!.mode).toBe('auto');
+  });
+
+  it('never Bypass by voice, in any form', () => {
+    const { commands, manager, speech, first } = two();
+    for (const text of [
+      `use bypass for ${first.name}`,
+      `${first.name} in bypass mode`,
+      `make ${first.name} by pass`,
+    ]) {
+      expect(commands.handle(text, { epoch: 11, overlap: false })).toBe(true);
+      expect(speech.said.at(-1)).toBe(LINES.noBypass);
+    }
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+
+  it('an overlapping turn may tighten, never loosen', () => {
+    const { commands, manager, speech, first } = two();
+    commands.handle(`auto mode for ${first.name}`, {
+      epoch: 11,
+      overlap: true,
+    });
+    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    expect(manager.get('billing')!.mode).toBe('manual');
+    manager.setAgentMode('billing', 'auto', 'click');
+    commands.handle(`manual mode for ${first.name}`, {
+      epoch: 12,
+      overlap: true,
+    });
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+
+  it('the words the orchestrator tells the user to say, heard back, change nothing', () => {
+    const { commands, manager, speech, first } = two();
+    commands.spokeOther(
+      `I can't change modes myself. Say: switch ${first.name} to auto.`,
+    );
+    expect(
+      commands.handle(`switch ${first.name} to auto`, {
+        epoch: 11,
+        overlap: false,
+      }),
+    ).toBe(true);
+    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+
+  it('nor do they from the middle of what the orchestrator said', () => {
+    const { commands, manager, speech, first } = two();
+    commands.spokeOther(
+      `Just say switch ${first.name} to auto and the app will do it.`,
+    );
+    commands.handle(`switch ${first.name} to auto`, {
+      epoch: 11,
+      overlap: false,
+    });
+    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    commands.spokeOther(`You can say ${first.name} in auto mode, or click.`);
+    commands.handle(`${first.name} in auto mode`, {
+      epoch: 12,
+      overlap: false,
+    });
+    expect(speech.said.at(-1)).toBe(LINES.overlap);
+    expect(manager.get('billing')!.mode).toBe('manual');
+    // Tightening still works, as when talking over the app.
+    manager.setAgentMode('billing', 'auto', 'click');
+    commands.spokeOther(`Say switch ${first.name} to manual to stop that.`);
+    commands.handle(`switch ${first.name} to manual`, {
+      epoch: 13,
+      overlap: false,
+    });
+    expect(manager.get('billing')!.mode).toBe('manual');
+    // Typed, the user's words are their own.
+    commands.spokeOther(`Just say switch ${first.name} to auto and it's done.`);
+    commands.handle(`switch ${first.name} to auto`, { overlap: false });
+    expect(manager.get('billing')!.mode).toBe('auto');
+  });
+
+  it('a looser form that names no agent goes to the orchestrator', () => {
+    const { commands, manager } = two();
+    expect(commands.handle('auto mode for payroll', { overlap: false })).toBe(
+      false,
+    );
+    expect(commands.handle('make it auto', { overlap: false })).toBe(false);
+    expect(manager.get('billing')!.mode).toBe('manual');
+  });
+
+  it('says so when the named agent has stopped', async () => {
+    const { commands, sessions, speech, first } = two();
+    sessions[0].fail(new Error('gone'));
+    await tick();
+    commands.handle(`switch ${first.name} to auto`, {
+      epoch: 11,
+      overlap: false,
+    });
+    expect(speech.said.at(-1)).toBe(LINES.stoppedAgent(first.name));
+  });
+});

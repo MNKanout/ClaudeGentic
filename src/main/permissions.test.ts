@@ -16,6 +16,7 @@ import {
   approvalPrompt,
   boundaryOptions,
   checkWorkspace,
+  editsInside,
   leavesDir,
   describeRequest,
   isLooser,
@@ -1340,5 +1341,189 @@ describe("an allowed plugin's read-only folders", () => {
       ),
     ).toBe(true);
     expect(withoutReadDirs('ls', [])).toBe('ls');
+  });
+});
+
+describe('editsInside', () => {
+  it('only a file inside the folder, and in nothing hidden', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'vo-edits-'));
+    const cwd = path.join(home, 'billing');
+    mkdirSync(path.join(cwd, 'src'), { recursive: true });
+    symlinkSync(home, path.join(cwd, 'up'));
+    const inside = (file_path: unknown) =>
+      editsInside({ file_path }, cwd, home);
+    expect(inside(path.join(cwd, 'src', 'a.ts'))).toBe(true);
+    expect(inside('src/new.ts')).toBe(true);
+    expect(editsInside({ notebook_path: 'n.ipynb' }, cwd, home)).toBe(true);
+    for (const file of [
+      path.join(home, 'other.txt'),
+      '../other.txt',
+      'up/other.txt',
+      '.mcp.json',
+      '.claude/settings.json',
+      'src/.env',
+      cwd,
+      undefined,
+    ])
+      expect(inside(file), String(file)).toBe(false);
+  });
+});
+
+// Telling the boss a lead's mode: more ways to say it, still the app's own
+// parsing of a whole short turn.
+describe('parseModeCommand: more ways to say it', () => {
+  const projects = ['billing', 'vo-sandbox', 'jobagento'];
+  // Each agent's made-up name, to its id.
+  const names = { Atlas: 'billing#2', Whirly: 'billing', 'Rotor 2': 'web' };
+  const atlas = { target: 'billing#2', mode: 'auto', byName: true };
+
+  it.each([
+    [
+      'Can you switch billing to auto, please?',
+      { target: 'billing', mode: 'auto' },
+    ],
+    ['could you put Atlas in auto mode', atlas],
+    ['Hey, would you set Atlas to auto now?', atlas],
+    ['make Atlas auto', atlas],
+    ['use auto mode for Atlas', atlas],
+    ['Atlas in auto mode', atlas],
+    ['auto mode for Atlas', atlas],
+    ['set the Atlas agent to the auto mode', atlas],
+    [
+      'switch rotor 2 to manual',
+      { target: 'web', mode: 'manual', byName: true },
+    ],
+    ['set vo sandbox to odo', { target: 'vo-sandbox', mode: 'auto' }],
+    ['set vo sandbox to oto mode', { target: 'vo-sandbox', mode: 'auto' }],
+    ['put billing in audo', { target: 'billing', mode: 'auto' }],
+    ['billing to otto', { target: 'billing', mode: 'auto' }],
+    ['use automatic for billing', { target: 'billing', mode: 'auto' }],
+    [
+      'set the jobagento chat to auto please',
+      { target: 'jobagento', mode: 'auto' },
+    ],
+    ['set billing to manuel', { target: 'billing', mode: 'manual' }],
+    ['manual mode for everyone', { target: ALL, mode: 'manual' }],
+    ['everything in manual mode', { target: ALL, mode: 'manual' }],
+    [
+      'move billing to accepted edits',
+      { target: 'billing', mode: 'acceptEdits' },
+    ],
+    [
+      'put billing on except edits mode',
+      { target: 'billing', mode: 'acceptEdits' },
+    ],
+    ['use bypass for Atlas', { ...atlas, mode: 'bypass' }],
+    ['switch billing to bye pass', { target: 'billing', mode: 'bypass' }],
+    // The verb first says so when the name matches no one.
+    ['switch payroll to odo', { target: undefined, mode: 'auto' }],
+    // The mode it is in now is not part of the name.
+    ['switch Atlas from manual to auto', atlas],
+    [
+      'set billing from accept edits to manual mode',
+      { target: 'billing', mode: 'manual' },
+    ],
+    ['make Atlas automatic mode', atlas],
+  ])('%s', (text, expected) => {
+    expect(parseModeCommand(text, projects, names)).toEqual(expected);
+  });
+
+  // Made-up names that are ordinary nouns, and "automatic", in everyday
+  // requests: not a switch to Auto.
+  describe('everyday requests that only look like one', () => {
+    const nouns = {
+      Banner: 'web',
+      Echo: 'billing',
+      Flash: 'jobagento',
+      Ribbon: 'web#2',
+      Beacon: 'billing#2',
+    };
+    const agents = ['billing', 'web', 'jobagento'];
+
+    it.each([
+      'make billing automatic',
+      'make the banner automatic',
+      'make the web automatic',
+      'the banner on auto',
+      'the echo in auto mode',
+      'auto mode for the ribbon',
+      'billing to automatic',
+    ])('%s is not a mode command', (text) => {
+      expect(parseModeCommand(text, agents, nouns)).toBeUndefined();
+    });
+
+    // A verb first is a command, but "the <noun>" names no agent, so the
+    // app switches nothing (as it always did for an unknown name).
+    it.each([
+      'change the banner to automatic',
+      'set the beacon to automatic',
+      'put the echo on auto',
+    ])('%s switches no one', (text) => {
+      expect(parseModeCommand(text, agents, nouns)).toEqual({
+        target: undefined,
+        mode: 'auto',
+      });
+    });
+
+    it('a name still counts on its own, or as "the <name> agent"', () => {
+      expect(parseModeCommand('put Echo on auto', agents, nouns)).toEqual({
+        target: 'billing',
+        mode: 'auto',
+        byName: true,
+      });
+      expect(
+        parseModeCommand('set the Banner agent to manual', agents, nouns),
+      ).toEqual({ target: 'web', mode: 'manual', byName: true });
+    });
+  });
+
+  it.each([
+    // The looser forms need a name that matches: otherwise the turn is the
+    // orchestrator's.
+    'auto mode for payroll',
+    'payroll in auto mode',
+    'make it auto',
+    'use auto for the tests',
+    'make the tests run in auto mode',
+    'what is Atlas doing in auto mode',
+    'Atlas and billing to auto',
+    'billing in the morning',
+    'can you',
+    'please now',
+    // Still a short whole turn: polite words don't make room for more.
+    'can you please switch billing to auto and then delete everything in the repo',
+  ])('%s is not a mode command', (text) => {
+    expect(parseModeCommand(text, projects, names)).toBeUndefined();
+  });
+
+  it('a name that is both a project and another agent means no one', () => {
+    expect(
+      parseModeCommand('switch atlas to auto', ['atlas', 'billing'], {
+        Atlas: 'billing',
+      }),
+    ).toEqual({ target: undefined, mode: 'auto' });
+    expect(
+      parseModeCommand('atlas in auto mode', ['atlas', 'billing'], {
+        Atlas: 'billing',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('no tail of what the app says back is a command, names included', () => {
+    const tails = (text: string) => {
+      const words = normalise(text).split(' ');
+      return words.map((_, i) => words.slice(i).join(' '));
+    };
+    for (const said of ['Atlas', 'billing', 'jobagento', 'Rotor 2'])
+      for (const line of [
+        ...MODES.map((m) => LINES.modeSet(said, m)),
+        LINES.stoppedAgent(said),
+        ...MODES.map((m) => LINES.globalSet(m)),
+        LINES.noBypass,
+        LINES.overlap,
+        LINES.unknownAgent,
+      ])
+        for (const tail of tails(line))
+          expect(parseModeCommand(tail, projects, names), tail).toBeUndefined();
   });
 });

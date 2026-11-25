@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentManager,
+  LEAD_DECIDES,
   type QueryFn,
   fullInput,
   inputExtras,
@@ -581,7 +582,8 @@ describe('AgentManager, modes', () => {
     });
     sessions[0].fail(new Error('gone'));
     await tick();
-    manager.start('billing', '/dev/billing', 'again');
+    // Start again on its card.
+    manager.restart('billing', '/dev/billing');
     expect(sessions[1].options.permissionMode).toBe('acceptEdits');
     // Clearing the override goes back to the default.
     manager.setAgentMode('billing', undefined, 'click');
@@ -1559,11 +1561,11 @@ describe('AgentManager, QA round 1', () => {
     await tick();
     manager.start('vo-sandbox', '/dev/vo-sandbox', 'again');
     expect(sessions[1].options.permissionMode).toBe('default');
-    // Other overrides stay.
+    // Other overrides stay for Start again on its card.
     manager.setAgentMode('vo-sandbox', 'acceptEdits', 'click');
     sessions[1].close();
     await tick();
-    manager.start('vo-sandbox', '/dev/vo-sandbox', 'third');
+    manager.restart('vo-sandbox', '/dev/vo-sandbox');
     expect(sessions[2].options.permissionMode).toBe('acceptEdits');
   });
 
@@ -4268,5 +4270,358 @@ describe('AgentManager, slash commands', () => {
     expect(sent(sessions[1])).toEqual([
       { content: '/add-dir /', origin: undefined, composed: true },
     ]);
+  });
+});
+
+// Claude Code switches a lead's helpers with it (probed on SDK 0.3.326), so
+// the app only steps in for a helper defined in the project's own
+// .claude/agents files with a looser mode of its own: its calls are decided
+// under the lead's mode, and the lead is not stopped.
+describe('AgentManager: helpers in a looser mode of their own', () => {
+  const appDir = '/Users/me/.voice-orchestrator';
+  function started(globalMode: 'manual' | 'acceptEdits' | 'auto' = 'manual') {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode,
+      projectModes: {},
+      protectedDir: appDir,
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const session = sessions[0];
+    const hook = session.options.hooks!.PreToolUse![0].hooks[0];
+    const call = (
+      tool_name: string,
+      tool_input: Record<string, unknown>,
+      permission_mode: string,
+      // null: the lead's own call.
+      agent_id: string | null = 'helper-1',
+    ) =>
+      hook(
+        {
+          hook_event_name: 'PreToolUse',
+          tool_name,
+          tool_input,
+          cwd: '/dev/billing',
+          permission_mode,
+          ...(agent_id ? { agent_id, agent_type: 'projauto' } : {}),
+        } as never,
+        't',
+        { signal: new AbortController().signal },
+      );
+    const ask = (
+      toolName: string,
+      input: Record<string, unknown>,
+      extra: Record<string, unknown> = {
+        agentID: 'helper-1',
+        decisionReason: LEAD_DECIDES,
+      },
+    ) =>
+      session.options.canUseTool!(toolName, input, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        ...extra,
+      } as never);
+    return { manager, session, call, ask };
+  }
+  const decision = (result: unknown) =>
+    (result as { hookSpecificOutput?: { permissionDecision?: string } })
+      ?.hookSpecificOutput?.permissionDecision;
+
+  it('sends a looser helper to the user under a Manual lead, without stopping the lead', async () => {
+    const { manager, call } = started();
+    const result = await call('Bash', { command: 'npm test' }, 'auto');
+    expect(result).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'ask',
+        permissionDecisionReason: LEAD_DECIDES,
+      },
+    });
+    expect(
+      decision(await call('Write', { file_path: 'a.txt' }, 'acceptEdits')),
+    ).toBe('ask');
+    expect(manager.isRunning('billing')).toBe(true);
+    // Said once in the lead's activity, not for every call.
+    expect(
+      texts(manager, 'billing').filter((t) => t.startsWith('A helper set')),
+    ).toEqual([
+      "A helper set its own Auto mode: the lead's Manual mode decides its calls.",
+    ]);
+  });
+
+  it('lets such a helper read, keep its to-do list and report back without asking', async () => {
+    const { call } = started();
+    for (const [tool, input] of [
+      ['Read', { file_path: '/dev/billing/src/a.ts' }],
+      ['Grep', { pattern: 'todo' }],
+      ['TodoWrite', { todos: [] }],
+      ['ToolSearch', { query: 'select:Read' }],
+      ['SubagentHandback', { message: 'done' }],
+    ] as const)
+      expect(await call(tool, input, 'auto')).toEqual({});
+  });
+
+  it('still refuses the app folder and paths outside the folder first', async () => {
+    const { call } = started();
+    for (const input of [
+      { file_path: `${appDir}/config.json` },
+      { file_path: '/dev/other/notes.txt' },
+    ])
+      expect(decision(await call('Write', input, 'auto'))).toBe('deny');
+    expect(
+      decision(
+        await call('Read', { file_path: '/dev/secret/keys.txt' }, 'auto'),
+      ),
+    ).toBe('deny');
+  });
+
+  it('leaves a helper that is no looser than its lead to Claude Code', async () => {
+    const { manager, call } = started('auto');
+    expect(await call('Bash', { command: 'npm test' }, 'auto')).toEqual({});
+    expect(await call('Bash', { command: 'npm test' }, 'default')).toEqual({});
+    expect(await call('Write', { file_path: 'a.txt' }, 'acceptEdits')).toEqual(
+      {},
+    );
+    expect(manager.isRunning('billing')).toBe(true);
+  });
+
+  it('follows the lead when it switches: no longer looser once the lead is in Auto', async () => {
+    const { manager, call } = started();
+    expect(decision(await call('Bash', { command: 'ls' }, 'auto'))).toBe('ask');
+    manager.setAgentMode('billing', 'auto', 'voice');
+    await tick();
+    expect(await call('Bash', { command: 'ls' }, 'auto')).toEqual({});
+    // And back: under Manual again, the helper's own Auto is not enough.
+    manager.setAgentMode('billing', 'manual', 'voice');
+    await tick();
+    expect(decision(await call('Bash', { command: 'ls' }, 'auto'))).toBe('ask');
+    expect(manager.isRunning('billing')).toBe(true);
+  });
+
+  it('a helper in Bypass, or the lead itself in a looser mode, still stops the agent', async () => {
+    const helper = started();
+    expect(
+      decision(
+        await helper.call('Bash', { command: 'ls' }, 'bypassPermissions'),
+      ),
+    ).toBe('deny');
+    expect(helper.manager.isRunning('billing')).toBe(false);
+
+    const unknown = started();
+    expect(
+      decision(await unknown.call('Bash', { command: 'ls' }, 'somethingNew')),
+    ).toBe('deny');
+    expect(unknown.manager.isRunning('billing')).toBe(false);
+
+    const lead = started();
+    expect(
+      decision(await lead.call('Bash', { command: 'ls' }, 'auto', null)),
+    ).toBe('deny');
+    expect(lead.manager.isRunning('billing')).toBe(false);
+  });
+
+  it("under an Accept edits lead, allows the helper's file edits inside the folder and logs them", async () => {
+    const { manager, ask } = started('acceptEdits');
+    const input = { file_path: '/dev/billing/src/a.ts', content: 'x' };
+    expect(await ask('Write', input)).toEqual({
+      behavior: 'allow',
+      updatedInput: input,
+    });
+    expect(
+      await ask('Edit', {
+        file_path: 'src/b.ts',
+        old_string: 'a',
+        new_string: 'b',
+      }),
+    ).toMatchObject({ behavior: 'allow' });
+    expect(texts(manager, 'billing')).toContain(
+      "Allowed under the lead's Accept edits mode: Write: /dev/billing/src/a.ts",
+    );
+    expect(manager.get('billing')!.approvals).toEqual([]);
+  });
+
+  it('leaves the rest to the user: other tools, hidden files, ask rules, other reasons, a Manual lead', async () => {
+    const { manager, ask } = started('acceptEdits');
+    void ask('Bash', { command: 'npm test' });
+    void ask('Write', { file_path: '/dev/billing/.claude/settings.json' });
+    void ask('Write', { file_path: '/dev/billing/.mcp.json' });
+    void ask('Edit', { file_path: '/dev/billing/.github/ci.yml' });
+    void ask(
+      'Write',
+      { file_path: '/dev/billing/a.txt' },
+      {
+        agentID: 'helper-1',
+        decisionReason: LEAD_DECIDES,
+        matchedAskRule: { source: 'userSettings', toolName: 'Write' },
+      },
+    );
+    // Not one the guard sent: Claude Code's own ask stays the user's.
+    void ask(
+      'Write',
+      { file_path: '/dev/billing/b.txt' },
+      { agentID: 'helper-1', decisionReason: 'Needs approval' },
+    );
+    void ask('Write', { file_path: '/dev/billing/c.txt' }, {});
+    await tick();
+    expect(manager.get('billing')!.approvals).toHaveLength(7);
+
+    const manual = started('manual');
+    void manual.ask('Write', { file_path: '/dev/billing/a.txt' });
+    await tick();
+    expect(manual.manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('the folder checks still come first in canUseTool', async () => {
+    const { ask } = started('acceptEdits');
+    expect(
+      await ask('Write', { file_path: `${appDir}/config.json` }),
+    ).toMatchObject({ behavior: 'deny' });
+  });
+});
+
+// The global mode in Settings ("Default mode for new agents") is what new
+// leads start in, and so their helpers, unless their project has one.
+describe('AgentManager: the default mode for new agents', () => {
+  it('a new lead starts in the mode set in Settings, even one set mid-session', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: { web: 'acceptEdits' },
+    });
+    manager.setGlobalMode('auto');
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    expect(sessions[0].options.permissionMode).toBe('auto');
+    expect(sessions[1].options.permissionMode).toBe('acceptEdits');
+    expect(manager.get('billing')).toMatchObject({
+      mode: 'auto',
+      modeSource: 'global',
+    });
+  });
+});
+
+// A mode set for one lead (on its card, by voice, or by "everything to
+// Manual") was for that lead: the next lead of the project starts in the
+// default mode. Start again on a stopped card keeps it.
+describe('AgentManager: a new lead does not inherit an old mode', () => {
+  it('a mode the global switch wrote does not outlive a looser Settings choice', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+    });
+    manager.start('jobagento', '/dev/jobagento', 'task');
+    manager.setAgentMode('jobagento', 'auto', 'click');
+    manager.setGlobalMode('manual');
+    manager.setGlobalMode('auto');
+    // The running lead keeps what it was brought down to.
+    expect(manager.modeOf('jobagento')).toEqual({
+      mode: 'manual',
+      source: 'agent',
+    });
+    manager.stopAgent('jobagento');
+    manager.start('jobagento', '/dev/jobagento', 'next task');
+    expect(sessions[1].options.permissionMode).toBe('auto');
+    expect(manager.get('jobagento')).toMatchObject({
+      mode: 'auto',
+      modeSource: 'global',
+    });
+  });
+
+  it("an old lead's own mode does not carry into the next lead", () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: { web: 'acceptEdits' },
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    manager.setAgentMode('billing', 'manual', 'voice');
+    manager.setAgentMode('web', 'auto', 'click');
+    manager.stopAgent('billing');
+    manager.stopAgent('web');
+    manager.start('billing', '/dev/billing', 'again');
+    manager.start('web', '/dev/web', 'again');
+    expect(sessions[2].options.permissionMode).toBe('auto');
+    expect(manager.get('billing')!.modeSource).toBe('global');
+    // The project's own mode, not the old click.
+    expect(sessions[3].options.permissionMode).toBe('acceptEdits');
+    expect(manager.get('web')!.modeSource).toBe('project');
+  });
+
+  it('Start again on a stopped card keeps its own mode', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'manual', 'voice');
+    manager.stopAgent('billing');
+    manager.restart('billing', '/dev/billing');
+    expect(sessions[1].options.permissionMode).toBe('default');
+    expect(manager.get('billing')).toMatchObject({
+      mode: 'manual',
+      modeSource: 'agent',
+    });
+  });
+});
+
+// The lead's Accept edits decides a looser helper's edits only once the
+// session has reached it: while the switch is in flight (it may fail), the
+// user decides.
+describe('AgentManager: a helper during a switch to Accept edits', () => {
+  function started() {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const session = sessions[0];
+    const ask = (input: Record<string, unknown>) =>
+      session.options.canUseTool!('Write', input, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        agentID: 'h1',
+        decisionReason: LEAD_DECIDES,
+      } as never);
+    return { manager, session, ask };
+  }
+
+  it('asks while the switch is in flight, and keeps asking when it fails', async () => {
+    const { manager, session, ask } = started();
+    let release = () => {};
+    session.modeGate = new Promise((resolve) => (release = resolve));
+    session.modeFailure = new Error('refused');
+    manager.setAgentMode('billing', 'acceptEdits', 'click');
+    void ask({ file_path: '/dev/billing/src/a.ts' });
+    await tick();
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    release();
+    await tick();
+    expect(manager.modeOf('billing')).toEqual({
+      mode: 'manual',
+      source: 'agent',
+    });
+    void ask({ file_path: '/dev/billing/src/b.ts' });
+    await tick();
+    expect(manager.get('billing')!.approvals).toHaveLength(2);
+    expect(
+      texts(manager, 'billing').some((t) => t.startsWith('Allowed under')),
+    ).toBe(false);
+  });
+
+  it('decides under Accept edits once the switch is done', async () => {
+    const { manager, ask } = started();
+    manager.setAgentMode('billing', 'acceptEdits', 'click');
+    await tick();
+    const input = { file_path: '/dev/billing/src/a.ts' };
+    expect(await ask(input)).toEqual({
+      behavior: 'allow',
+      updatedInput: input,
+    });
   });
 });

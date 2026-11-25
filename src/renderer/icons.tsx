@@ -1,4 +1,4 @@
-import type { SVGProps } from 'react';
+import { type SVGProps, useId } from 'react';
 
 type IconProps = SVGProps<SVGSVGElement>;
 
@@ -34,6 +34,46 @@ export function WaveformIcon(props: IconProps & { size?: number }) {
       <path d="M16 7v10" />
       <path d="M20 10v4" />
     </Icon>
+  );
+}
+
+// The app's own mark, as in its icon: a sound wave (your voice) that runs
+// into three linked nodes (the agents it hands work to), purple to teal.
+export function BrandMark({ size = 16 }: { size?: number }) {
+  const id = useId();
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient
+          id={id}
+          x1="1"
+          y1="12"
+          x2="23"
+          y2="12"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0" stopColor="#9d7bff" />
+          <stop offset="0.55" stopColor="#5cc8ff" />
+          <stop offset="1" stopColor="#2de2c5" />
+        </linearGradient>
+      </defs>
+      <g stroke={`url(#${id})`}>
+        <path d="M1.5 12h1.5c1 0 1-3.5 2-3.5s1 8 2 8 1-11 2-11 1 9 2 9 1-4 2-4h3" />
+        <path d="M18 7.2 21.2 12 18 16.8M18 7.2v9.6M17 12h4.2" />
+        <circle cx="18" cy="7.2" r="1.6" />
+        <circle cx="21.2" cy="12" r="1.6" />
+        <circle cx="18" cy="16.8" r="1.6" />
+      </g>
+    </svg>
   );
 }
 

@@ -24,7 +24,7 @@ import {
   PlusIcon,
   PuzzleIcon,
   SettingsIcon,
-  WaveformIcon,
+  BrandMark,
   XIcon,
 } from './icons';
 
@@ -452,7 +452,7 @@ export function Sidebar({
       <div className="sidebar-brand top-bar">
         <div className="brand-row">
           <span className="brand-mark" aria-hidden="true">
-            <WaveformIcon size={16} />
+            <BrandMark size={18} />
           </span>
           <span className="brand-title">ClaudeGentic</span>
         </div>

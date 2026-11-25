@@ -1402,12 +1402,33 @@ describe('parseModeCommand: more ways to say it', () => {
       'set the jobagento chat to auto please',
       { target: 'jobagento', mode: 'auto' },
     ],
-    // The app and the boss call them leads, so the user does too.
+    // The boss calls them leads, and the app mini bosses, so the user may
+    // say either.
     [
       'set the vo sandbox lead to auto please',
       { target: 'vo-sandbox', mode: 'auto' },
     ],
     ['set the Atlas lead to auto', atlas],
+    [
+      'set the vo sandbox mini boss to auto',
+      { target: 'vo-sandbox', mode: 'auto' },
+    ],
+    ['set the Atlas mini boss to auto', atlas],
+    [
+      'put the billing mini-boss in manual mode',
+      {
+        target: 'billing',
+        mode: 'manual',
+      },
+    ],
+    ['switch the Atlas miniboss back to auto', atlas],
+    [
+      'use accept edits for the jobagento mini boss',
+      {
+        target: 'jobagento',
+        mode: 'acceptEdits',
+      },
+    ],
     ['set billing to manuel', { target: 'billing', mode: 'manual' }],
     ['manual mode for everyone', { target: ALL, mode: 'manual' }],
     ['everything in manual mode', { target: ALL, mode: 'manual' }],
@@ -1531,5 +1552,40 @@ describe('parseModeCommand: more ways to say it', () => {
       ])
         for (const tail of tails(line))
           expect(parseModeCommand(tail, projects, names), tail).toBeUndefined();
+  });
+
+  // "mini boss" is only a way to name a lead in a mode command: it never
+  // answers a request, and never sets Bypass (the parse says bypass, and
+  // the app refuses it: see commands.test.ts).
+  it('the mini boss wording never answers a request', () => {
+    for (const text of [
+      'allow the billing mini boss',
+      'approve the vo sandbox mini boss',
+      'yes allow the Atlas mini boss',
+      'allow billing miniboss',
+      'set the billing mini boss to auto',
+      'the billing mini boss',
+      'mini boss',
+      'yes mini boss',
+    ])
+      expect(parseAnswer(text, projects), text).toBeUndefined();
+  });
+
+  it('says Bypass for the mini boss wording only as Bypass, which the app refuses', () => {
+    expect(
+      parseModeCommand('set the billing mini boss to bypass', projects, names),
+    ).toEqual({ target: 'billing', mode: 'bypass' });
+    expect(
+      parseModeCommand('use by pass for the Atlas mini boss', projects, names),
+    ).toEqual({ ...atlas, mode: 'bypass' });
+  });
+
+  it('"the mini boss" on its own names no one', () => {
+    expect(
+      parseModeCommand('set the mini boss to auto', projects, names),
+    ).toEqual({ target: undefined, mode: 'auto' });
+    expect(parseModeCommand('mini boss in auto mode', projects, names)).toBe(
+      undefined,
+    );
   });
 });

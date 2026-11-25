@@ -453,7 +453,7 @@ export function Sidebar({
           className={`nav-item${atHome ? ' active' : ''}`}
           aria-current={atHome ? 'page' : undefined}
           onClick={() => onTarget(undefined)}
-          title="Talk to the orchestrator"
+          title="Talk to the main boss"
           data-testid="nav-home"
         >
           <span className="nav-item-main">

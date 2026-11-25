@@ -473,7 +473,7 @@ export function Transcript(props: {
               <div className="messages-empty">
                 <p className="messages-empty-title">Home</p>
                 <p className="messages-empty-hint">
-                  Talk to the orchestrator here, for example “start an agent in
+                  Talk to the main boss here, for example “start an agent in
                   billing to fix the failing test”, or pick a project on the
                   left to talk to it.
                 </p>
@@ -603,12 +603,12 @@ export function Transcript(props: {
             }
             placeholder={
               targetStopped
-                ? `${props.target} has stopped. Clear the target to talk to the orchestrator.`
+                ? `${props.target} has stopped. Clear the target to talk to the main boss.`
                 : props.voice?.dictating
                   ? 'Listening…'
                   : props.target
                     ? `Message ${thread?.name ?? props.target}…`
-                    : 'Talk to the orchestrator…'
+                    : 'Talk to the main boss…'
             }
             disabled={targetStopped}
             data-testid="composer-input"

@@ -168,7 +168,8 @@ try {
 // fields take effect when the app restarts. Automated tests may point at
 // their own config file.
 const CONFIG_FILE = TEST_DIR
-  ? process.env.VO_TEST_CONFIG || path.join(TEST_DIR, 'app', 'config.json')
+  ? process.env.VO_TEST_CONFIG ||
+    path.join(TEST_DIR, '.claudegentic', 'config.json')
   : configPath();
 const APP_DIR = path.dirname(CONFIG_FILE);
 const CLAUDE_DIR = claudeDataDir(APP_DIR);

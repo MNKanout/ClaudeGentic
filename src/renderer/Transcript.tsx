@@ -307,7 +307,7 @@ export function Transcript(props: {
       aria-label="Conversation"
       inert={props.folded === true}
     >
-      <header className="transcript-header">
+      <header className="transcript-header top-bar">
         <div className="transcript-title-row">
           <span className="pane-title-row">
             {thread ? (

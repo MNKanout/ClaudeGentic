@@ -449,17 +449,17 @@ export function Sidebar({
 
   return (
     <aside className="sidebar" aria-label="Projects" inert={collapsed}>
-      <div className="sidebar-brand">
+      <div className="sidebar-brand top-bar">
         <div className="brand-row">
           <span className="brand-mark" aria-hidden="true">
             <WaveformIcon size={16} />
           </span>
           <span className="brand-title">Voice Orchestrator</span>
         </div>
-        <div className="brand-provider">
-          <span className="provider-chip">Claude</span>
-          {auth.plan && <span className="plan-chip">{auth.plan}</span>}
-        </div>
+      </div>
+      <div className="brand-provider">
+        <span className="provider-chip">Claude</span>
+        {auth.plan && <span className="plan-chip">{auth.plan}</span>}
       </div>
 
       <div className="sidebar-nav">

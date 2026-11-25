@@ -60,6 +60,11 @@
   --radius-md: 10px;
   --radius-lg: 12px;
   --transition: 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* The app's top bar: the sidebar's, the middle's and the chat's headers,
+     one height so they read as one bar. Keep it equal to TOP_BAR_HEIGHT in
+     src/main/windowChrome.ts, which centres the Mac window buttons in it. */
+  --top-bar-h: 52px;
 }
 
 /* Aurora, dark: neon violet and teal on blue-black. */
@@ -265,6 +270,64 @@ code {
   }
 }
 
+/* ---------- Top bar ---------- */
+
+.top-bar {
+  height: var(--top-bar-h);
+  flex-shrink: 0;
+}
+
+/* On a Mac the window has no title bar of its own: the top bar moves the
+   window (and a double-click on it zooms it, as macOS does), and the
+   window buttons sit at its left. */
+.blended-bar .top-bar {
+  -webkit-app-region: drag;
+}
+
+/* What's clickable in the bar stays clickable. Menus and lists that open
+   over the bar too: the system decides where a drag starts before the page
+   sees the click, so anything over a drag area must say it isn't one. */
+.blended-bar
+  .top-bar
+  :is(
+    button,
+    input,
+    select,
+    textarea,
+    a,
+    label,
+    summary,
+    [role='button'],
+    [role='tab'],
+    [role='radio'],
+    [role='switch'],
+    [role='checkbox']
+  ),
+.blended-bar
+  :is([role='menu'], [role='listbox'], .dropdown, .segmented, .slash-menu) {
+  -webkit-app-region: no-drag;
+}
+
+/* Room for the window buttons: in the sidebar's bar, or the middle's when
+   the sidebar is folded away. In full screen macOS hides the buttons. They
+   are placed in the window's own points, which don't grow with the UI size
+   (the page's zoom, --ui-scale, set on .layout), so the room is divided by
+   it to stay the same on screen. */
+.layout.blended-bar:not(.full-screen) .sidebar-brand,
+.layout.blended-bar.sidebar-folded:not(.full-screen) .workspace-header {
+  padding-left: calc(80px / var(--ui-scale, 1));
+}
+
+/* The sign-in screen has no bar: the space around the card moves the
+   window. */
+.login-screen.blended-bar {
+  -webkit-app-region: drag;
+}
+
+.login-screen.blended-bar .login-card {
+  -webkit-app-region: no-drag;
+}
+
 /* ---------- Left Sidebar ---------- */
 
 .sidebar {
@@ -277,17 +340,17 @@ code {
 }
 
 .sidebar-brand {
-  padding: 16px 14px 12px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
 }
 
 .brand-row {
   display: flex;
   align-items: center;
   gap: 9px;
+  min-width: 0;
 }
 
 .brand-mark {
@@ -308,13 +371,19 @@ code {
   font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
+/* Under the bar, so the bar keeps one height across the window. */
 .brand-provider {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  padding: 10px 14px 0;
 }
 
 .provider-chip {
@@ -875,7 +944,7 @@ button.nav-empty:hover {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 24px;
+  padding: 0 24px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   flex-shrink: 0;
@@ -1702,12 +1771,16 @@ button.danger:hover:not(:disabled) {
 }
 
 .transcript-header {
-  padding: 14px 18px 12px;
+  display: flex;
+  align-items: center;
+  padding: 0 18px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .transcript-title-row {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;

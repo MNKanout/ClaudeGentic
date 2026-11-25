@@ -211,3 +211,23 @@ describe('answering a waiting request from the sidebar', () => {
     ).not.toContain('nav-approval');
   });
 });
+
+describe('the top of the sidebar', () => {
+  it('is part of the top bar, with the Claude and plan chips under it', () => {
+    const html = renderToStaticMarkup(
+      <Sidebar
+        auth={{ status: 'signed-in', plan: 'Max' }}
+        projects={[]}
+        agents={[]}
+        onTarget={() => {}}
+        showSettings={false}
+        onToggleSettings={() => {}}
+      />,
+    );
+    // The bar holds only the name, so it keeps one height across the window.
+    expect(html).toMatch(
+      /<div class="sidebar-brand top-bar"><div class="brand-row">[\s\S]*?Voice Orchestrator<\/span><\/div><\/div><div class="brand-provider">/,
+    );
+    expect(html).toContain('<span class="plan-chip">Max</span>');
+  });
+});

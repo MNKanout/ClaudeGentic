@@ -250,6 +250,13 @@ export type AppState = {
   homeContext?: number;
   // The plan's 5-hour and weekly usage, as of the last turn anywhere.
   planUsage?: PlanUsage;
+  // On a Mac the window has no title bar of its own: the app's top bar moves
+  // the window, and the window buttons sit at its left. Not set: the
+  // system's normal frame.
+  blendedBar?: boolean;
+  // The window fills the screen. macOS hides the window buttons then, so
+  // the top bar needn't leave room for them.
+  fullScreen?: boolean;
 };
 
 // One usage limit: how much is used (0 to 100), and when it starts over.

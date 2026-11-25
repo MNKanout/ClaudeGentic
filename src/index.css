@@ -225,6 +225,7 @@ code {
   --chat-w: 390px;
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--chat-w);
+  position: relative;
   height: 100vh;
   overflow: hidden;
   background: var(--bg-canvas);
@@ -263,6 +264,60 @@ code {
   .layout {
     transition: none;
   }
+}
+
+/* The lines between the panels, to drag. Out of the grid: each sits on its
+   panel's edge, with a wider hit area than the thin line it shows. Under
+   dropdown menus (z-index 50), over the code editor. */
+.panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 30;
+  width: 9px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.panel-resizer--sidebar {
+  left: var(--sidebar-w);
+}
+
+.panel-resizer--chat {
+  left: calc(100% - var(--chat-w));
+}
+
+.panel-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--transition);
+}
+
+.panel-resizer:hover::after,
+.panel-resizer:focus-visible::after,
+.panel-resizer.dragging::after {
+  opacity: 1;
+}
+
+/* While dragging: the panels follow the pointer at once, nothing gets
+   selected, and the cursor stays the resize one over anything. */
+.panel-resizing .layout {
+  transition: none;
+}
+
+.panel-resizing,
+.panel-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 /* ---------- Left Sidebar ---------- */

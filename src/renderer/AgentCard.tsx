@@ -5,6 +5,7 @@ import {
   EFFORT_LABEL,
   findModelOption,
   modelDisplayName,
+  modelLabel,
   supportedEffortsFor,
   withCurrentModel,
 } from '../shared/models';
@@ -112,7 +113,11 @@ export function AgentCard({
   const toggleTarget = () =>
     window.api.setTarget(targeted ? undefined : { agent: agent.id });
 
+  const modeValue = agent.modeSource === 'agent' ? agent.mode : INHERIT;
   const choose = (value: string) => {
+    // The current choice picked again sends it again (Claude Code may have
+    // turned it off), but never Bypass: that only a new start brings back.
+    if (value === modeValue && agent.mode === 'bypass') return;
     if (value === 'bypass') return setConfirmBypass('bypass');
     if (value === INHERIT && agent.defaultMode === 'bypass')
       return setConfirmBypass('default');
@@ -404,8 +409,9 @@ export function AgentCard({
               <Dropdown
                 size="sm"
                 label={`${agent.name} mode`}
-                value={agent.modeSource === 'agent' ? agent.mode : INHERIT}
+                value={modeValue}
                 onChange={choose}
+                allowSame
                 options={[
                   {
                     value: INHERIT,
@@ -433,7 +439,7 @@ export function AgentCard({
                   },
                   ...models.map((model) => ({
                     value: model.id,
-                    label: model.name,
+                    label: modelLabel(model, agent.mode),
                   })),
                 ]}
                 testId="agent-model"

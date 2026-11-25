@@ -238,7 +238,89 @@ export const SYSTEM_READ_PATHS = [
   '/opt/homebrew',
   '/etc',
   '/private/etc',
+  // Apple's developer tools: the python3 a plugin's venv links to lands
+  // here (venv/bin/python -> /Library/Developer/CommandLineTools/...).
+  '/Library/Developer/CommandLineTools',
+  '/Applications/Xcode.app/Contents/Developer',
 ];
+
+// The system folders programs live in (no /etc or /dev): where a plugin's
+// own programs, such as its venv's python, really land once their links
+// are followed. Only for agents that run an allowed plugin (readAllowRules).
+export const PROGRAM_PATHS = [
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/opt/homebrew',
+  '/Library/Developer/CommandLineTools',
+  '/Applications/Xcode.app/Contents/Developer',
+];
+
+// Where a path really is, both ways Node can say it: through links, and
+// with the letter case on disk. Nothing for a path that doesn't exist yet.
+function realSpellings(p: string): string[] {
+  const out: string[] = [];
+  try {
+    out.push(realpathSync(p));
+  } catch {
+    // not there (yet)
+  }
+  try {
+    out.push(realpathSync.native(p));
+  } catch {
+    // not there (yet)
+  }
+  return out;
+}
+
+// Every spelling a read of these folders may arrive by: each as written,
+// then where it really is. Claude Code compares paths as written, letter
+// case included, and follows no link in a listed path, so a folder reached
+// through a link (/var -> /private/var) must be listed both ways.
+export function pathSpellings(
+  paths: string[],
+  resolve: (p: string) => string[] = realSpellings,
+): string[] {
+  return [...new Set(paths.flatMap((p) => [p, ...resolve(p)]))];
+}
+
+// Claude Code's read block (blockReadsOutsideWorkingDirectories) asks about
+// any shell command that hands a path outside the agent's folder to a
+// program, in every mode, Bypass included, and neither Auto nor Bypass
+// can answer it. Exempting a plugin's folders (blockReadsExemptPaths) is
+// not enough: that only lets a Read allow rule decide. So an agent running
+// an allowed plugin gets these rules: its plugins' own folders and the
+// system program folders, every spelling, so
+//   "<data>/venv/bin/python" "<plugin>/scripts/build_html.py"
+// stops asking just for naming them. They lift only that check: the shell
+// command itself still goes through the mode (Manual still asks, Auto's
+// classifier still decides), and the sandbox still lets it write only in
+// its folder. In Manual, reading those folders with Read, Grep or Glob no
+// longer asks: they are read-only grants the user made by allowing the
+// plugin. Likely too (not checked against Claude Code): a read-only shell
+// command it lets run unasked, such as cat, ls or grep, naming only these
+// folders (the plugin's, or /usr, /opt/homebrew and the developer tools)
+// no longer asks in Manual either. The sandbox still lets it write only
+// in its folder, with no network. No rules at all without an allowed plugin.
+//
+// A path a rule could read as a pattern (* ? [ ] { } ( ) \ or white space)
+// gets no rule, so the call still asks rather than matching more.
+export function readAllowRules(
+  readDirs: string[],
+  resolve: (p: string) => string[] = realSpellings,
+): string[] {
+  if (readDirs.length === 0) return [];
+  return pathSpellings([...readDirs, ...PROGRAM_PATHS], resolve)
+    .filter(
+      (p) =>
+        p.startsWith('/') &&
+        p !== '/' &&
+        !/[*?[\]{}()\\\s]/.test(p) &&
+        !p.split('/').includes('..'),
+    )
+    .map((p) => p.replace(/\/+$/, ''))
+    .flatMap((p) => [`Read(/${p})`, `Read(/${p}/**)`]);
+}
 
 // Paths in the home folder that everyday tools need to read: git's own
 // config, and programs installed for this user. Only those that exist are
@@ -269,13 +351,17 @@ export const HOME_TOOL_PATHS = [
 // the Mac would drop managed settings, never these.
 //
 // `readDirs`: folders the agent may also read, never write (an allowed
-// plugin's folder and data folder, pluginAccess.ts).
+// plugin's folder and data folder, pluginAccess.ts). They are exempt from
+// the read block by every spelling (pathSpellings); the Read allow rules
+// that let a shell command name them are in the managed tier
+// (readAllowRules), where the app's other rules are.
 export function boundaryOptions(
   cwd: string,
   protectedDir?: string,
   home = os.homedir(),
   exists: (p: string) => boolean = existsSync,
   readDirs: string[] = [],
+  resolve: (p: string) => string[] = realSpellings,
 ): Pick<Options, 'sandbox' | 'settings'> {
   const tools = HOME_TOOL_PATHS.map((p) => path.join(home, p)).filter(exists);
   const protectedPaths = protectedDir ? [protectedDir] : [];
@@ -295,7 +381,12 @@ export function boundaryOptions(
       permissions: {
         blockReadsOutsideWorkingDirectories: true,
         blockWritesOutsideWorkingDirectories: true,
-        blockReadsExemptPaths: [...SYSTEM_READ_PATHS, ...readDirs],
+        blockReadsExemptPaths: [
+          ...new Set([
+            ...SYSTEM_READ_PATHS,
+            ...pathSpellings(readDirs, resolve),
+          ]),
+        ],
         workingDirectoriesAsGiven: [cwd],
       },
     },

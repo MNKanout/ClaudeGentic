@@ -11,6 +11,9 @@ export type ModelOption = {
   // Supported thinking/effort levels for this model; empty/undefined if fixed
   // or unsupported.
   efforts?: EffortLevel[];
+  // Whether it can run Auto mode, when Claude Code says (it turns Auto off
+  // on a model that can't).
+  supportsAutoMode?: boolean;
 };
 
 export type AuthStatus =
@@ -53,6 +56,9 @@ export type ApprovalView = {
   // A shell command's other fields ("run_in_background: true"), shown
   // apart so they can't scroll out of sight.
   extras?: string;
+  // Why Claude Code asked, in short ("Reads outside the working
+  // directories are blocked…"), when it says. Never spoken.
+  reason?: string;
   time: number;
 };
 

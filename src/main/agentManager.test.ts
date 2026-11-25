@@ -4,11 +4,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentManager,
+  askReason,
   LEAD_DECIDES,
   type QueryFn,
   fullInput,
   inputExtras,
   settleWaiting,
+  waitingLine,
 } from './agentManager';
 import type { EffortLevel } from '../shared/types';
 import { NAMES } from '../shared/agentLook';
@@ -706,6 +708,278 @@ describe('AgentManager, modes', () => {
     expect(manager.get('billing')!.error).toContain(
       'could not switch to Manual',
     );
+  });
+
+  // Claude Code turns Auto off by itself after a switch to a model that
+  // can't run it; the card kept saying Auto while every call asked.
+  const status = (session: FakeSession, permissionMode: string) =>
+    session.emit({
+      type: 'system',
+      subtype: 'status',
+      status: null,
+      permissionMode,
+    });
+
+  it('says so when the session drops out of Auto by itself, once, and sends Auto again when picked', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('auto'));
+    manager.start('billing', '/dev/billing', 'task');
+    status(sessions[0], 'default');
+    status(sessions[0], 'default');
+    await tick();
+    expect(manager.isRunning('billing')).toBe(true);
+    const off = texts(manager, 'billing').filter((t) =>
+      t.startsWith('Auto is off'),
+    );
+    expect(off).toHaveLength(1);
+    expect(off[0]).toContain('Manual');
+    // The card keeps the user's choice.
+    expect(manager.get('billing')!.mode).toBe('auto');
+    // Picking Auto again sends it, though the card already says Auto.
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto']);
+    status(sessions[0], 'auto');
+    status(sessions[0], 'default');
+    await tick();
+    expect(
+      texts(manager, 'billing').filter((t) => t.startsWith('Auto is off')),
+    ).toHaveLength(2);
+  });
+
+  it('says nothing while a switch to a looser mode is still on its way', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('manual'));
+    manager.start('billing', '/dev/billing', 'task');
+    let release = () => {};
+    sessions[0].modeGate = new Promise((resolve) => (release = resolve));
+    manager.setAgentMode('billing', 'auto', 'click');
+    status(sessions[0], 'default');
+    await tick();
+    expect(texts(manager, 'billing').some((t) => t.includes('is off'))).toBe(
+      false,
+    );
+    release();
+    await tick();
+    // Nor for Plan mode: the agent planning, back to Auto after.
+    status(sessions[0], 'plan');
+    await tick();
+    expect(texts(manager, 'billing').some((t) => t.includes('is off'))).toBe(
+      false,
+    );
+  });
+
+  it('never sends Bypass again by itself', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(
+      queryFn,
+      settings('manual', { billing: 'bypass' as const }),
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    status(sessions[0], 'default');
+    await tick();
+    const off = texts(manager, 'billing').find((t) =>
+      t.startsWith('Bypass is off'),
+    );
+    expect(off).toContain('Start it again');
+    expect(off).not.toContain('Pick Bypass');
+    manager.setGlobalMode('auto');
+    await tick();
+    expect(sessions[0].modes).toEqual([]);
+  });
+
+  it('sends a dropped Auto again only on the user’s own pick, not on a global change', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('manual'));
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    status(sessions[0], 'default');
+    await tick();
+    manager.setGlobalMode('acceptEdits');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto']);
+    expect(manager.get('billing')!.mode).toBe('auto');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto', 'auto']);
+  });
+
+  describe('a model switch while in Auto', () => {
+    const withModel = (calls: string[], failAuto = () => false) => {
+      const base = fakeQuery();
+      const queryFn: QueryFn = (params) => {
+        const s = base.queryFn(params) as FakeSession & {
+          setModel?: (model?: string) => Promise<void>;
+        };
+        s.setModel = async (model?: string) => {
+          calls.push(`setModel:${model}`);
+        };
+        const setMode = s.setPermissionMode.bind(s);
+        s.setPermissionMode = async (mode: string) => {
+          calls.push(`mode:${mode}`);
+          if (mode === 'auto' && failAuto())
+            throw new Error('auto mode is unavailable for this model');
+          await setMode(mode);
+        };
+        return s;
+      };
+      return { queryFn, sessions: base.sessions };
+    };
+
+    it('sends Auto again after the model, so the switch does not turn it off', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'claude-haiku-4-5-20251001');
+      await tick();
+      await tick();
+      expect(calls).toEqual([
+        'setModel:claude-haiku-4-5-20251001',
+        'mode:auto',
+      ]);
+    });
+
+    it('says so when the new model cannot run Auto, and keeps the model', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls, () => true);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      await tick();
+      expect(manager.get('billing')!.model).toBe('haiku');
+      expect(manager.isRunning('billing')).toBe(true);
+      expect(texts(manager, 'billing').at(-1)).toContain(
+        'Auto may be off: it could not be turned back on',
+      );
+    });
+
+    const pending = (session: FakeSession) =>
+      session.options.canUseTool!('Bash', { command: 'npm test' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+
+    it('retries the requests waiting once Auto is back, after a re-send that failed', async () => {
+      const calls: string[] = [];
+      let fail = true;
+      const { queryFn, sessions } = withModel(calls, () => fail);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      await tick();
+      // Asked while the session was really in Manual.
+      status(sessions[0], 'default');
+      const decision = pending(sessions[0]);
+      await tick();
+      expect(manager.get('billing')!.approvals).toHaveLength(1);
+      // Said once: the session's report of Manual adds no second line.
+      expect(
+        texts(manager, 'billing').filter((t) => / is off|may be off/.test(t)),
+      ).toHaveLength(1);
+      fail = false;
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls.at(-1)).toBe('mode:auto');
+      expect((await decision)?.behavior).toBe('deny');
+      expect(manager.get('billing')!.approvals).toEqual([]);
+      expect(texts(manager, 'billing')).toContain(
+        'Not run yet (now in Auto mode): Bash: npm test',
+      );
+    });
+
+    it('says before the switch when the model is listed without Auto, and does not send Auto to it', async () => {
+      const calls: string[] = [];
+      const { queryFn, sessions } = withModel(calls);
+      const manager = new AgentManager(queryFn, {
+        ...settings('auto'),
+        runsAuto: (model?: string) =>
+          model === 'claude-haiku-4-5-20251001' ? false : undefined,
+      });
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'claude-haiku-4-5-20251001');
+      expect(texts(manager, 'billing').at(-1)).toBe(
+        "Auto is off: claude-haiku-4-5-20251001 can't run Auto, so its calls ask as in Manual. Pick another model to turn it back on.",
+      );
+      await tick();
+      await tick();
+      expect(calls).toEqual(['setModel:claude-haiku-4-5-20251001']);
+      status(sessions[0], 'default');
+      const decision = pending(sessions[0]);
+      await tick();
+      expect(
+        texts(manager, 'billing').filter((t) => t.includes('is off')),
+      ).toHaveLength(1);
+      // Even if the session said Auto in between, the line after it
+      // never asks to pick Auto again on this model.
+      status(sessions[0], 'auto');
+      status(sessions[0], 'default');
+      await tick();
+      expect(texts(manager, 'billing').at(-1)).toContain(
+        'Pick another model to turn it back on.',
+      );
+      // Back on a model that runs Auto: sent again, and the waiting call
+      // retried.
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls.slice(1)).toEqual(['setModel:sonnet', 'mode:auto']);
+      expect((await decision)?.behavior).toBe('deny');
+    });
+
+    it('says nothing about Auto for a model that runs it, or outside Auto', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, {
+        ...settings('manual'),
+        runsAuto: () => false,
+      });
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      expect(texts(manager, 'billing').some((t) => t.includes('Auto'))).toBe(
+        false,
+      );
+    });
+
+    it('leaves Plan mode alone', async () => {
+      const calls: string[] = [];
+      const { queryFn, sessions } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      // The agent planning, waiting on its plan.
+      status(sessions[0], 'plan');
+      await tick();
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls).toEqual(['setModel:sonnet']);
+    });
+
+    it('does not send Auto in another mode, or over a click made meanwhile', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('manual'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      expect(calls).toEqual(['setModel:haiku']);
+
+      calls.length = 0;
+      manager.setAgentMode('billing', 'auto', 'click');
+      await tick();
+      manager.setAgentModel('billing', 'sonnet');
+      // Manual clicked while the model switch is on its way.
+      manager.setAgentMode('billing', 'manual', 'click');
+      await tick();
+      await tick();
+      // No Auto after the model: the click's Manual stands.
+      expect(calls).toEqual(['mode:auto', 'setModel:sonnet', 'mode:default']);
+    });
   });
 });
 
@@ -1421,6 +1695,61 @@ describe('AgentManager, review: the protected folder', () => {
       }),
     ).toBe(true);
     expect(await denies('Read', { file_path: '/etc/hosts' })).toBe(true);
+  });
+
+  // Claude Code's read block asks, in every mode Bypass included, about a
+  // shell command that hands a plugin's own file to a program
+  // ("<data>/venv/bin/python" "<plugin>/scripts/build_html.py") unless a
+  // Read allow rule covers it. Only the managed tier's rules count here.
+  it("gives an agent running a plugin Read rules for the plugin's folders, and others none", () => {
+    const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
+    const data = '/Users/me/.voice-orchestrator/claude/plugins/data/job-inline';
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+      protectedDir: '/Users/me/.voice-orchestrator',
+      rules: () => ({ deny: ['Read(/x/.env)'], ask: [] }),
+      billing: () => undefined,
+      plugins: () => ({
+        plugins: [],
+        mcpServers: {},
+        readDirs: [plugin, data],
+        remote: [],
+      }),
+    }).start('billing', '/Users/me/dev/billing', 'task');
+    const managed = sessions[0].options.managedSettings!;
+    expect(managed.allowManagedPermissionRulesOnly).toBe(true);
+    expect(managed.permissions?.deny).toEqual(['Read(/x/.env)']);
+    const allow = managed.permissions?.allow ?? [];
+    for (const dir of [plugin, data, '/Library/Developer/CommandLineTools'])
+      expect(allow).toEqual(
+        expect.arrayContaining([`Read(/${dir})`, `Read(/${dir}/**)`]),
+      );
+    // Only reads: nothing that runs, writes or reaches the home folder.
+    expect(allow.every((r) => r.startsWith('Read(//'))).toBe(true);
+    expect(allow).not.toContain('Read(//Users/me/**)');
+    // The same folders are exempt from the read block.
+    expect(
+      (
+        sessions[0].options.settings as {
+          permissions: { blockReadsExemptPaths: string[] };
+        }
+      ).permissions.blockReadsExemptPaths,
+    ).toEqual(expect.arrayContaining([plugin, data]));
+
+    // Without an allowed plugin: no allow rule.
+    const other = fakeQuery();
+    new AgentManager(other.queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    }).start('billing', '/Users/me/dev/billing', 'task');
+    expect(other.sessions[0].options.managedSettings).toEqual({
+      allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
+    });
   });
 
   it('loads no plugins or tool servers unless the user allowed some', () => {
@@ -3921,6 +4250,118 @@ describe('settleWaiting', () => {
       ['agent', 'Waiting for approval: Bash: rm x'],
       ['note', 'Allowed: Bash: rm x'],
     ]);
+  });
+
+  it('matches an answer to a waiting line that says why it asked', () => {
+    expect(
+      settleWaiting([
+        {
+          time: 1,
+          kind: 'note',
+          text: 'Waiting for approval: Bash: rm x (why: Reads are blocked)',
+        },
+        { time: 2, kind: 'note', text: 'Allowed: Bash: rm x' },
+        {
+          time: 3,
+          kind: 'note',
+          text: 'Waiting for approval: Bash: ls (why: classifier)',
+        },
+      ]).map((e) => e.text),
+    ).toEqual([
+      'Allowed: Bash: rm x',
+      'Was waiting for approval: Bash: ls (why: classifier)',
+    ]);
+  });
+
+  it('matches a call that itself ends like a reason', () => {
+    const call = 'Bash: echo "done (why: test)"';
+    expect(
+      settleWaiting([
+        { time: 1, kind: 'note', text: `Waiting for approval: ${call}` },
+        { time: 2, kind: 'note', text: `Allowed: ${call}` },
+      ]).map((e) => e.text),
+    ).toEqual([`Allowed: ${call}`]);
+  });
+});
+
+describe('waitingLine', () => {
+  it('keeps the line whole, its reason cut to the room left', () => {
+    const detail = `Bash: ${'a'.repeat(120)}`;
+    const line = waitingLine(detail, 'r'.repeat(160));
+    expect(line.length).toBeLessThanOrEqual(300);
+    expect(line.startsWith(`Waiting for approval: ${detail} (why: r`)).toBe(
+      true,
+    );
+    expect(line.endsWith('…)')).toBe(true);
+    expect(waitingLine('Bash: ls')).toBe('Waiting for approval: Bash: ls');
+    // No room left: the reason stays on the card only.
+    const long = `x: ${'b'.repeat(265)}`;
+    expect(waitingLine(long, 'why')).toBe(`Waiting for approval: ${long}`);
+  });
+
+  it('settles a long call with a long reason once it is answered', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    void sessions[0].options.canUseTool!(
+      'Bash',
+      { command: `echo ${'a'.repeat(120)}` },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        decisionReason: 'r'.repeat(160),
+      } as never,
+    );
+    await tick();
+    const [request] = manager.get('billing')!.approvals;
+    manager.answer('billing', request.id, true);
+    const activity = manager.get('billing')!.activity;
+    expect(activity.some((e) => e.text.includes('(why: r'))).toBe(true);
+    expect(
+      settleWaiting(activity).some((e) => e.text.startsWith('Was waiting')),
+    ).toBe(false);
+  });
+});
+
+// Nothing showed why a call waited, so seven asks inside the agent's own
+// folder could not be explained afterwards.
+describe('askReason (why Claude Code asked)', () => {
+  it('keeps it short, hides a token, and leaves out the app’s own note', () => {
+    expect(askReason(undefined)).toBeUndefined();
+    expect(askReason(LEAD_DECIDES)).toBeUndefined();
+    expect(askReason('  ')).toBeUndefined();
+    expect(askReason('python build_html.py --token abc123secret --out x')).toBe(
+      'python build_html.py --token … --out x',
+    );
+    expect(askReason('x'.repeat(500))!.length).toBeLessThanOrEqual(160);
+    expect(askReason('a‮b')).toBe('a⟨U+202E⟩b');
+  });
+
+  it('shows it on the waiting line and the request, never in what is spoken', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const canUseTool = sessions[0].options.canUseTool!;
+    void canUseTool('Bash', { command: 'ls' }, {
+      signal: new AbortController().signal,
+      toolUseID: 't',
+      requestId: 'r',
+      decisionReason:
+        'Reads outside the working directories are blocked (permissions.blockReadsOutsideWorkingDirectories).',
+    } as never);
+    await tick();
+    const [request] = manager.get('billing')!.approvals;
+    expect(request.reason).toContain('Reads outside the working directories');
+    expect(request.action).toBe('run ls');
+    expect(texts(manager, 'billing').at(-1)).toBe(
+      `Waiting for approval: Bash: ls (why: ${request.reason})`,
+    );
   });
 });
 

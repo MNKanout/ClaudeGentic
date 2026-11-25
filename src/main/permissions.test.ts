@@ -12,7 +12,9 @@ import { MODES } from '../shared/types';
 import {
   ALL,
   LINES,
+  PROGRAM_PATHS,
   SYSTEM_READ_PATHS,
+  readAllowRules,
   approvalPrompt,
   boundaryOptions,
   checkWorkspace,
@@ -1127,6 +1129,80 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
   it('lets no part of the home folder through as a system path', () => {
     for (const p of SYSTEM_READ_PATHS)
       expect(p.startsWith('/Users')).toBe(false);
+    for (const p of PROGRAM_PATHS) {
+      expect(p.startsWith('/Users')).toBe(false);
+      // A program folder is a system read path too: the rule alone would
+      // still meet the read block.
+      expect(SYSTEM_READ_PATHS).toContain(p);
+    }
+  });
+
+  // The venv python of a plugin is a link chain that ends in Apple's
+  // developer tools; each spelling a read arrives by must be exempt.
+  it("exempts the developer tools a plugin's venv python lands in", () => {
+    expect(SYSTEM_READ_PATHS).toContain('/Library/Developer/CommandLineTools');
+  });
+
+  // mkdtemp's folder is reached through a link (/var -> /private/var):
+  // Claude Code follows no link in an exempt path, so both spellings count.
+  it('exempts a plugin folder by every spelling, with its letter case kept', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'vo-Plugin-'));
+    const real = realpathSync.native(dir);
+    const options = boundaryOptions(
+      '/Users/me/dev/billing',
+      undefined,
+      '/Users/me',
+      () => false,
+      [dir],
+    );
+    const exempt = options.settings as {
+      permissions: { blockReadsExemptPaths: string[] };
+    };
+    expect(exempt.permissions.blockReadsExemptPaths).toEqual(
+      expect.arrayContaining([dir, real]),
+    );
+    expect(real).toContain('vo-Plugin-');
+  });
+});
+
+describe('readAllowRules (shell commands naming a plugin folder)', () => {
+  const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
+  const data = '/Users/me/.voice-orchestrator/claude/plugins/data/job-inline';
+  const asWritten = () => [];
+
+  it('gives no rule at all without an allowed plugin', () => {
+    expect(readAllowRules([])).toEqual([]);
+  });
+
+  it("covers the plugin's folders and the program folders, the folder itself and all inside", () => {
+    const rules = readAllowRules([plugin, data], asWritten);
+    for (const dir of [plugin, data, ...PROGRAM_PATHS])
+      expect(rules).toEqual(
+        expect.arrayContaining([`Read(/${dir})`, `Read(/${dir}/**)`]),
+      );
+    expect(rules).toHaveLength((2 + PROGRAM_PATHS.length) * 2);
+    // Never the home folder, the app folder or the root.
+    expect(rules).not.toContain('Read(//Users/me/**)');
+    expect(rules).not.toContain('Read(//Users/me/.voice-orchestrator/**)');
+    expect(rules.some((r) => r === 'Read(///**)' || r === 'Read(//**)')).toBe(
+      false,
+    );
+  });
+
+  it('adds where a folder really is', () => {
+    const rules = readAllowRules([data], (p) =>
+      p === data ? ['/private/data/job-inline'] : [],
+    );
+    expect(rules).toContain('Read(//private/data/job-inline/**)');
+    expect(rules).toContain(`Read(/${data}/**)`);
+  });
+
+  it('gives no rule for a path a rule could read as a pattern', () => {
+    const rules = readAllowRules(
+      ['/Users/me/plug*', '/Users/me/a b', '/Users/me/x(1)', '/Users/me/../x'],
+      asWritten,
+    );
+    expect(rules.filter((r) => r.includes('/Users/me'))).toEqual([]);
   });
 });
 

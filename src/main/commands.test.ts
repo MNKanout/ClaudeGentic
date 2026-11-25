@@ -1069,11 +1069,17 @@ describe('Commands: a turn said over the app that may be its own words', () => {
     expect(commands.mayBeEcho('yes')).toBe(true);
   });
 
-  it('a bare no or stop is how the user cuts in: it goes', () => {
+  it('a bare stop, or a no the app did not just say, is how the user cuts in: it goes', () => {
     const { commands } = setup();
-    commands.spokeOther('No changes were needed. Stop me if that is wrong.');
+    commands.spokeOther('Stop me if that is wrong.');
     expect(commands.mayBeEcho('No.')).toBe(false);
     expect(commands.mayBeEcho('stop')).toBe(false);
+  });
+
+  it('a bare no the app just said may be its own voice', () => {
+    const { commands } = setup();
+    commands.spokeOther('No tests cover the old API. Should I keep it?');
+    expect(commands.mayBeEcho('No.')).toBe(true);
   });
 
   it('two or more words from anywhere in a recent line may be', () => {

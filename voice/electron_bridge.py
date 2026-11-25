@@ -301,10 +301,16 @@ class ElectronBridge(UserTurnProcessor):
         # A check for held lines, should queued speech never play.
         self._release_task: asyncio.Task | None = None
         self._speaking_at_turn_start = False
-        # The id of the line last handed to Kokoro (None for one without):
-        # while the app is speaking, the line playing or queued last. Held
-        # lines are handed over one at a time, once the app is quiet.
-        self._last_line_id: str | None = None
+        # The ids of the lines handed to Kokoro that haven't started playing
+        # (None for a line without one), oldest first, and the id of the
+        # line playing now. Each line's start comes in the order they were
+        # handed over. The count can slip as _line_started describes; each
+        # turn the user starts clears what was queued (the interruption
+        # drops it). Snapshotted when the user's speech begins: the line
+        # they talked over.
+        self._queued_ids: list[str | None] = []
+        self._playing_id: str | None = None
+        self._playing_at_turn_start: str | None = None
         # When the app last stopped speaking (monotonic seconds).
         self._bot_stopped_at: float | None = None
         # Some speech in the current turn began over or just after the app.
@@ -364,6 +370,7 @@ class ElectronBridge(UserTurnProcessor):
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
             self._line_started()
+            self._playing_id = self._queued_ids.pop(0) if self._queued_ids else None
             # The app began speaking while the user already was (an
             # announcement on its own schedule, say): that counts too.
             if self._user_speaking:
@@ -384,6 +391,7 @@ class ElectronBridge(UserTurnProcessor):
             # Talking over the app also counts when its reply is queued but
             # not audible yet: the interruption drops it all the same.
             self._speaking_at_turn_start = self._bot_speaking or self._speech_queued
+            self._playing_at_turn_start = self._playing_id if self._bot_speaking else None
             just_stopped = (
                 self._bot_stopped_at is not None
                 and time.monotonic() - self._bot_stopped_at < self.overlap_after_secs
@@ -452,7 +460,7 @@ class ElectronBridge(UserTurnProcessor):
         # not count as the one it played in.
         epoch = self._control.epoch
         self._remember_said(text)
-        self._last_line_id = line_id
+        self._queued_ids.append(line_id)
         self._speech_queued = True
         self._queued_at = time.monotonic()
         await self.push_frame(TTSSpeakFrame(text))
@@ -545,6 +553,8 @@ class ElectronBridge(UserTurnProcessor):
         self._control.epoch += 1
         self._speech_queued = False  # the interruption drops it
         del self._said[self._said_started :]  # never heard: dropped too
+        self._queued_ids.clear()
+        self._playing_id = None
         self._in_turn = True
         await super()._on_user_turn_started(controller, strategy, params)
 
@@ -552,7 +562,7 @@ class ElectronBridge(UserTurnProcessor):
         self._parts = []
         # Which line they talked over, so Electron can stop the rest of what
         # it belongs to (a report read out in several lines).
-        playing = self._last_line_id if self._speaking_at_turn_start else None
+        playing = self._playing_at_turn_start
         await self._control.send(
             {
                 "type": "user-speaking",

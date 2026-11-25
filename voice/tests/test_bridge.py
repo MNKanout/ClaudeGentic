@@ -1223,7 +1223,29 @@ def test_names_no_line_when_the_app_was_quiet_or_the_line_had_no_id():
         ],
     )
     assert control.sent[-1] == {"type": "user-speaking", "epoch": 1, "interrupted": False}
-    # A reply line (no id) handed after it: nothing is named.
+    # Over a reply line (no id) playing after it: nothing is named.
+    control = RecordingControl()
+    run_with_messages(
+        control,
+        bridge(control),
+        [
+            (0.05, {"text": "Billing found two bugs.", "epoch": 0, "announce": True, "id": "report-3-1"}),
+            (0.1, {"text": "Sure, starting it.", "epoch": 0}),
+        ],
+        [
+            SleepFrame(sleep=0.2),
+            *played(),  # the report line
+            BotStartedSpeakingFrame(),  # the reply line
+            VADUserStartedSpeakingFrame(),
+            SleepFrame(sleep=0.1),
+        ],
+    )
+    assert control.sent[-1] == {"type": "user-speaking", "epoch": 1, "interrupted": True}
+
+
+def test_names_the_line_playing_not_one_queued_behind_it():
+    # A reply handed over while a report line plays waits behind it: the
+    # user talking over the report still names the report's line.
     control = RecordingControl()
     run_with_messages(
         control,
@@ -1239,7 +1261,12 @@ def test_names_no_line_when_the_app_was_quiet_or_the_line_had_no_id():
             SleepFrame(sleep=0.1),
         ],
     )
-    assert control.sent[-1] == {"type": "user-speaking", "epoch": 1, "interrupted": True}
+    assert control.sent[-1] == {
+        "type": "user-speaking",
+        "epoch": 1,
+        "interrupted": True,
+        "playing": "report-3-1",
+    }
 
 
 def test_an_announcement_waits_for_the_user_too():
@@ -1577,12 +1604,8 @@ def test_a_prompt_queued_behind_a_reply_counts_as_talked_over_once_the_reply_end
         ],
     )
     assert control.sent[0] == {"type": "spoken", "id": "a", "epoch": 0}
-    assert control.sent[1] == {
-        "type": "user-speaking",
-        "epoch": 1,
-        "interrupted": True,
-        "playing": "a",
-    }
+    # Not audible yet, so no line is named as talked over.
+    assert control.sent[1] == {"type": "user-speaking", "epoch": 1, "interrupted": True}
 
 
 # --- Phase 5 round 1: one held line at a time, after the app is quiet ------

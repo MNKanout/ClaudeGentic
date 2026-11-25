@@ -595,13 +595,17 @@ export class Commands {
 
   // For a turn that began while the app was speaking: true if it may be
   // the app's own voice coming back, so it isn't passed on as the user's
-  // words. A bare yes or go-ahead (the voice process never drops one as
-  // echo, and an agent or the orchestrator would take it as the user's
-  // say-so), or two or more words that are a run of something said lately.
-  // A bare "no" or "stop" still goes: it's how the user cuts in, and it
-  // gives nothing the go-ahead.
+  // words. The voice process never drops a bare yes or no as echo, and an
+  // agent or the orchestrator would take one as the user's answer to its
+  // question. So: a bare yes or go-ahead always; a bare no when the app
+  // said it lately (an agent's answer read out may start "No, …"); and two
+  // or more words that are a run of something said lately. A "stop" or
+  // "wait", or a "no" the app didn't just say, still goes: that's how the
+  // user cuts in.
   mayBeEcho(text: string): boolean {
-    if (parseAnswer(text, [])?.allow) return true;
+    const answer = parseAnswer(text, []);
+    if (answer?.allow) return true;
+    if (answer) return this.saidInside(text);
     return normalise(text).split(' ').length >= 2 && this.saidInside(text);
   }
 

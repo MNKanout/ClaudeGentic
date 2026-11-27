@@ -25,10 +25,11 @@ export const TOOL_NAMES = [
   'start_agent',
   'start_chat',
   'send_to_agent',
+  'stop_agent',
   'get_status',
 ];
 
-// The four orchestrator tools. restartAgent is for the app only.
+// The orchestrator's tools. restartAgent is for the app only.
 export type ToolHandlers = Omit<
   ReturnType<typeof createToolHandlers>,
   'restartAgent'
@@ -240,6 +241,45 @@ export function createToolHandlers(
       return `Sent to ${running[0].name} (${running[0].id}).`;
     },
 
+    // Stop a running agent, named the same ways sendToAgent takes: a
+    // subagent id or made-up name first, else the project's one running
+    // agent. Its work is kept; the user can start it again from its card.
+    async stopAgent(args: { project: string }): Promise<string> {
+      mayAct();
+      const reason = "Stopped on the user's request.";
+      const byId = agentNamed(args.project);
+      if (byId && byId.status !== 'stopped' && byId.status !== 'error') {
+        // A made-up name that is also a project's name could mean either:
+        // sending a message there would misdeliver, but stopping would
+        // destroy a session, so never guess.
+        const wanted = args.project.trim().toLowerCase();
+        const alsoProject =
+          byId.id.toLowerCase() !== wanted &&
+          listProjects().some((p) => p.name.toLowerCase() === wanted);
+        if (alsoProject)
+          return `"${args.project}" names both the agent ${byId.name} (${byId.id}) and a project. Use an agent ID (such as "${byId.id}") to say which to stop.`;
+        manager.stopAgent(byId.id, reason);
+        return `Stopped ${byId.name} (${byId.id}).`;
+      }
+      const { project } = await resolveProject(args.project);
+      const running = manager
+        .list()
+        .filter(
+          (a) =>
+            a.project === project &&
+            a.status !== 'stopped' &&
+            a.status !== 'error',
+        );
+      if (running.length === 0) {
+        return `No agent is running in ${project}.`;
+      }
+      if (running.length > 1) {
+        return `Multiple agents are running in ${project} (${running.map((a) => `${a.name}: ${a.id}`).join(', ')}). Specify the agent by name or ID.`;
+      }
+      manager.stopAgent(running[0].id, reason);
+      return `Stopped ${running[0].name} (${running[0].id}).`;
+    },
+
     async getStatus(args: { project?: string }): Promise<string> {
       if (args.project) {
         const byId = agentNamed(args.project);
@@ -397,6 +437,18 @@ export function buildToolServer(sdk: Sdk, handlers: ToolHandlers) {
           message: z.string().describe('The follow-up message'),
         },
         (args) => run(() => handlers.sendToAgent(args)),
+      ),
+      sdk.tool(
+        'stop_agent',
+        'Stop a running agent by project folder name, subagent ID (such as "billing#2") or the agent\'s name. Only when the user asks for it. The agent\'s work so far is kept, and the user can start it again from its card.',
+        {
+          project: z
+            .string()
+            .describe(
+              'Project folder name, subagent ID (e.g. "billing#2") or the agent\'s name (e.g. "Whirly")',
+            ),
+        },
+        (args) => run(() => handlers.stopAgent(args)),
       ),
       sdk.tool(
         'get_status',

@@ -250,6 +250,45 @@ describe('orchestrator tools', () => {
     ).toMatch(/^Sent to \w+ \(billing\)\.$/);
   });
 
+  it('stops a running lead, keeping its card for a restart', async () => {
+    expect(await tools.stopAgent({ project: 'billing' })).toBe(
+      'No agent is running in billing.',
+    );
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    const lead = manager.get('billing')!;
+    // The project name, ignoring case, like every tool.
+    expect(await tools.stopAgent({ project: 'BILLING' })).toBe(
+      `Stopped ${lead.name} (billing).`,
+    );
+    expect(manager.get('billing')?.status).toBe('stopped');
+    // Stopped is not an error: it can be started again.
+    await tools.startAgent({ project: 'billing', task: 'again' });
+    expect(manager.get('billing')?.status).not.toBe('stopped');
+  });
+
+  it('stops a lead by its made-up name', async () => {
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    const lead = manager.get('billing')!;
+    expect(await tools.stopAgent({ project: lead.name.toUpperCase() })).toBe(
+      `Stopped ${lead.name} (billing).`,
+    );
+    expect(manager.get('billing')?.status).toBe('stopped');
+  });
+
+  it('never guesses when a name is also a project: it asks for an ID', async () => {
+    // The made-up names are English words ("Dash") a project folder could
+    // share. Stopping destroys a session, so the clash is refused.
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    const lead = manager.get('billing')!;
+    const clash = path.join(root, lead.name.toLowerCase());
+    await mkdir(clash);
+    added.push({ path: clash });
+    const reply = await tools.stopAgent({ project: lead.name });
+    expect(reply).toContain('names both');
+    expect(reply).toContain('billing');
+    expect(manager.get('billing')?.status).not.toBe('stopped');
+  });
+
   it('reports status without calling any agent', async () => {
     expect(await tools.getStatus({})).toBe(
       'No agents have been started since the app started.',
@@ -445,10 +484,13 @@ describe("answering a lead's report", () => {
       () => tools.startAgent({ project: 'billing', task: 'rm -rf' }),
       () => tools.startChat({ task: 'x' }),
       () => tools.sendToAgent({ project: 'billing', message: 'go on' }),
+      () => tools.stopAgent({ project: 'billing' }),
     ])
       await expect(act()).rejects.toThrow(
         "This turn answers a mini boss's report",
       );
+    // The refused stop left the lead running.
+    expect(manager.get('billing')?.status).not.toBe('stopped');
     expect(await tools.getStatus({})).toContain('billing');
     expect(await tools.listProjects()).toContain('billing');
     await tick();
@@ -515,7 +557,7 @@ describe('orchestrator tool server', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it('is the server the orchestrator allows, with exactly its five tools', () => {
+  it('is the server the orchestrator allows, with exactly its six tools', () => {
     expect(server.type).toBe('sdk');
     expect(server.name).toBe(TOOL_SERVER);
     // The orchestrator's allowedTools are built from TOOL_NAMES.
@@ -525,6 +567,7 @@ describe('orchestrator tool server', () => {
       'start_agent',
       'start_chat',
       'send_to_agent',
+      'stop_agent',
       'get_status',
     ]);
   });

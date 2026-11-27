@@ -48,6 +48,7 @@ describe('Orchestrator', () => {
       'mcp__orchestrator__start_agent',
       'mcp__orchestrator__start_chat',
       'mcp__orchestrator__send_to_agent',
+      'mcp__orchestrator__stop_agent',
       'mcp__orchestrator__get_status',
     ]);
     expect(

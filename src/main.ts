@@ -5,10 +5,13 @@ import {
   type IpcMainEvent,
   ipcMain,
   nativeTheme,
+  safeStorage,
   session,
+  shell,
   systemPreferences,
 } from 'electron';
-import { realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 import {
@@ -20,6 +23,8 @@ import {
   MODES,
   type Mode,
   type ModelOption,
+  type ProjectInfo,
+  type SlashCommandView,
   type TranscriptEntry,
   type UiScale,
 } from './shared/types';
@@ -28,7 +33,13 @@ import {
   findModelOption,
   supportedEffortsFor,
 } from './shared/models';
-import { AgentManager, type Outcome, type QueryFn } from './main/agentManager';
+import {
+  AgentManager,
+  type Outcome,
+  type QueryFn,
+  type ThreadStore,
+} from './main/agentManager';
+import { moveToNewName } from './main/appRename';
 import { checkClaudeAuth, signInClaude, signOutClaude } from './main/auth';
 import { Commands } from './main/commands';
 import {
@@ -41,25 +52,64 @@ import {
   configPath,
   loadConfig,
   modelConfig,
+  oldConfigDir,
   saveConfig,
 } from './main/config';
 import { Orchestrator } from './main/orchestrator';
+import { PlanLimits } from './main/usage';
+import { ChatHistory } from './main/chatHistory';
+import {
+  type ChatPlugin,
+  chatFor,
+  chatSlugOf,
+  setChatsRootForTests,
+} from './main/chats';
+import {
+  consentDetail,
+  findPlugin,
+  installedPlugins,
+  pluginAccess,
+  pluginFingerprint,
+  pluginRun,
+  remoteServers,
+  signInKey,
+} from './main/pluginAccess';
+import {
+  checkRemote,
+  proxyServer,
+  type RemoteServer,
+} from './main/pluginProxy';
+import { SignInStore, StoredLogin, signIn } from './main/pluginSignIn';
+import { readPluginInventory } from './main/plugins';
 import { changedFiles, listFiles, readProjectFile } from './main/projectFiles';
 import {
   checkProjectFolder,
   codeViewRoot,
+  commandToTarget,
+  projectFolder,
   projectList,
   sendToTarget,
+  targetAgent,
   userClaudeMd,
 } from './main/projects';
 import { LINES } from './main/permissions';
-import { finishSpeech } from './main/spokenAnswer';
+import { Reports } from './main/reports';
+import { commandRequest } from './main/slashCommands';
+import { finishSpeech, summaryLine } from './main/spokenAnswer';
+import { SpokenDetails } from './main/spokenDetails';
+import { Summarizer } from './main/summarizer';
 import { loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
-import { buildToolServer, createToolHandlers } from './main/tools';
+import { buildToolServer, contextLine, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
 import { VoiceBridge } from './main/voiceBridge';
 import { VoiceProcess } from './main/voiceProcess';
+import { watchWindowDraws } from './main/windowWatch';
+import {
+  blendsTitleBar,
+  windowButtonsAt,
+  windowChrome,
+} from './main/windowChrome';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
@@ -89,26 +139,126 @@ if (TEST_AUDIO) {
 // One switch: a second disable-features would replace the first.
 app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
 
+// Automated tests get a fresh folder of their own for everything the app
+// keeps: Electron's data (it must be set before the app is ready), and the
+// config and chats unless the test gives its own. They never write into the
+// user's real folders: a config made at ~/.claudegentic by a test run would
+// also stop the real one from ever moving there (appRename.ts never merges).
+const TEST_DIR = TEST_MODE
+  ? realpathSync(mkdtempSync(path.join(os.tmpdir(), 'claudegentic-test-')))
+  : undefined;
+if (TEST_DIR) {
+  const userData = path.join(TEST_DIR, 'user-data');
+  mkdirSync(userData);
+  app.setPath('userData', userData);
+  setChatsRootForTests(
+    process.env.VO_TEST_CHATS || path.join(TEST_DIR, 'chats'),
+  );
+}
+// The app was renamed: move its folders from the old name, once, before
+// anything below reads them (appRename.ts). Never in automated tests. A
+// problem never stops the app: it starts with the new folders.
+try {
+  moveToNewName({
+    home: os.homedir(),
+    appData: app.getPath('appData'),
+    userData: app.getPath('userData'),
+    testMode: TEST_MODE,
+  });
+} catch (err) {
+  console.warn(`Could not move the app's folders to its new name: ${err}`);
+}
+
 // Read at startup. The Settings panel saves its changes back; most other
 // fields take effect when the app restarts. Automated tests may point at
 // their own config file.
-const CONFIG_FILE = (TEST_MODE && process.env.VO_TEST_CONFIG) || configPath();
+const CONFIG_FILE = TEST_DIR
+  ? process.env.VO_TEST_CONFIG ||
+    path.join(TEST_DIR, '.claudegentic', 'config.json')
+  : configPath();
 const APP_DIR = path.dirname(CONFIG_FILE);
 const CLAUDE_DIR = claudeDataDir(APP_DIR);
 // The Claude folder agents and the orchestrator run with. Automated tests
 // have no login in their own folder, so they use the user's normal Claude
 // login instead (as before the app had its own).
 const RUN_CLAUDE_DIR = TEST_MODE ? undefined : CLAUDE_DIR;
+// Sign-ins to plugins' online servers, encrypted with the Mac's keychain,
+// in the app's own folder (agents can't read it).
+const signIns = new SignInStore(path.join(APP_DIR, 'sign-ins.json'), {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (text) => safeStorage.encryptString(text),
+  decrypt: (data) => safeStorage.decryptString(data),
+});
+// An agent's (or a check's) use of a saved sign-in: never a new one.
+const savedLogin = (remote: RemoteServer) =>
+  new StoredLogin(signIns, remote.signInKey, remote.url, remote.label);
 const loaded = loadConfig(CONFIG_FILE);
 let config: Config = loaded.config;
 let configError = loaded.error;
-// The projects the user added; agents only ever work inside one of them.
+// The projects the user added, and the chats (folders the app made);
+// agents only ever work inside one of them.
 const projects = () => projectList(config.projects);
+// Each chat's history, kept with the chats (chatHistory.ts). An automated
+// test without a chats folder of its own keeps none.
+const chatHistory =
+  !TEST_MODE || process.env.VO_TEST_CHATS ? new ChatHistory() : undefined;
+// Where a chat's lead keeps its thread, by the name of the chat's folder.
+// Projects keep none.
+function chatThread(project: string): ThreadStore | undefined {
+  const chat = projects().find((p) => p.name === project && p.chat);
+  const slug = chat && chatSlugOf(chat.path);
+  if (!chatHistory || !chat || !slug) return undefined;
+  return {
+    // The folder's name stays when the chat's shown name changes.
+    key: slug,
+    load: () => chatHistory.load(slug),
+    save: (thread) => chatHistory.save(slug, thread),
+    // The same chat's folder, checked again like at any agent's start.
+    folder: () => {
+      const now = projects().find((p) => p.chat && p.path === chat.path);
+      if (!now) throw new Error(`${project} is no longer a chat.`);
+      return projectFolder(now);
+    },
+  };
+}
+
+// The chat for a plugin agents may use (named by its id or name), made the
+// first time; or a new chat without a plugin. From New chat in the sidebar
+// or the orchestrator's start_chat. Never turns a plugin on.
+function openChat(plugin?: string): ProjectInfo {
+  let chosen: ChatPlugin | undefined;
+  if (plugin) {
+    const wanted = plugin.trim().toLowerCase();
+    const found = installedPlugins().find((p) =>
+      [p.id, p.name, p.displayName].some((n) => n.toLowerCase() === wanted),
+    );
+    if (!found) throw new Error(`No plugin named ${plugin}.`);
+    if (pluginAccess(config.allowedPlugins)[found.id] !== 'allowed')
+      throw new Error(
+        `${found.displayName} isn't on for agents. The user can turn it on in the Plugins view.`,
+      );
+    chosen = { id: found.id, name: found.name, displayName: found.displayName };
+  }
+  const { path: dir, added } = chatFor(config.projects, chosen);
+  // A new chat starts with no history, even in a folder used before.
+  const slug = added && chatSlugOf(added.path);
+  if (slug) chatHistory?.remove(slug);
+  if (added && !updateConfig({ projects: [...config.projects, added] }))
+    throw new Error("The chat couldn't be saved.");
+  const chat = projects().find((p) => p.path === dir);
+  if (!chat) throw new Error("The chat couldn't be made.");
+  return chat;
+}
 const MAX_TRANSCRIPT = 200;
 
 let mainWindow: BrowserWindow | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
+// The plan's 5-hour and weekly usage, for the meters under Settings.
+const planLimits = new PlanLimits();
+planLimits.on('change', () => broadcast());
+// Leads' reports on their way up to the orchestrator.
+let reports: Reports | undefined;
 let voice: VoiceProcess | undefined;
 let auth: AuthState = { status: 'checking' };
 let coreBridgeCleanup: (() => void) | undefined;
@@ -147,32 +297,41 @@ let toolHandlers: ReturnType<typeof createToolHandlers> | undefined;
 let availableModels: ModelOption[] = [];
 function buildContextSnapshot(): string {
   const names = projects()
-    .filter((p) => !p.missing)
+    .filter((p) => !p.missing && !p.chat)
     .map((p) => p.name);
+  const chats = projects()
+    .filter((p) => !p.missing && p.chat)
+    .map((p) => p.name);
+  const access = pluginAccess(config.allowedPlugins);
+  const plugins = installedPlugins()
+    .filter((p) => access[p.id] === 'allowed')
+    .map((p) => p.displayName);
   const agents = manager?.list() ?? [];
   const agentSummary =
-    agents.length === 0
-      ? 'none'
-      : agents
-          .map((a) => {
-            const waiting = a.approvals.length
-              ? `, waiting ${a.approvals.length} approval`
-              : '';
-            const taskPart = a.task ? `, "${a.task}"` : '';
-            return `${a.name} = ${a.id} (${a.status}${waiting}${taskPart})`;
-          })
-          .join('; ');
-  return `[Context: projects: ${names.join(', ') || 'none (the user adds them in the sidebar)'}; active subagents: ${agentSummary}]`;
+    agents.length === 0 ? 'none' : agents.map(contextLine).join('; ');
+  return `[Context: projects: ${names.join(', ') || 'none (the user adds them in the sidebar)'}; chats: ${chats.join(', ') || 'none'}; plugins agents can use: ${plugins.join(', ') || 'none (the user turns them on in Plugins)'}; active subagents: ${agentSummary}]`;
+}
+
+// The slash commands the chat box offers: the running agent's it talks to
+// (the same one a command would go to), or Home's. Only ones main allows.
+function commandMenu(): SlashCommandView[] | undefined {
+  if (!target) return orchestrator?.commands();
+  const agent = manager && targetAgent(manager, target);
+  return agent ? manager?.commandsFor(agent.id) : undefined;
 }
 
 function state(): AppState {
   const modelCfg = modelConfig(config);
+  const commandList = commandMenu();
   return {
     auth,
     projects: projects(),
     agents: manager?.list() ?? [],
     transcript,
     orchestratorBusy: orchestrator?.isBusy() ?? false,
+    ...(orchestrator?.currentTurn()
+      ? { orchestratorTurn: orchestrator.currentTurn() }
+      : {}),
     voice: voice?.state ?? { status: 'stopped' },
     voiceOn,
     dictating,
@@ -200,7 +359,15 @@ function state(): AppState {
     ...(targetNotice && targetNotice.name === targetName()
       ? { targetNotice: targetNotice.text }
       : {}),
+    ...(commandList ? { commands: commandList } : {}),
+    ...(orchestrator?.contextPercent() !== undefined
+      ? { homeContext: orchestrator.contextPercent() }
+      : {}),
+    planUsage: planLimits.current(),
     ...(configError ? { configError } : {}),
+    ...(blendsTitleBar(process.platform)
+      ? { blendedBar: true, fullScreen: mainWindow?.isFullScreen() ?? false }
+      : {}),
   };
 }
 
@@ -210,6 +377,10 @@ function state(): AppState {
 function applyLook(): void {
   nativeTheme.themeSource = config.theme;
   mainWindow?.webContents.setZoomFactor(config.uiScale);
+  // The zoom changes the top bar's height but not the window buttons', so
+  // they are centred in it again.
+  if (blendsTitleBar(process.platform))
+    mainWindow?.setWindowButtonPosition(windowButtonsAt(config.uiScale));
 }
 
 function broadcast(): void {
@@ -239,11 +410,15 @@ async function stopCore(reason = 'Stopped.'): Promise<void> {
   conversation?.dispose();
   conversation = undefined;
   commands = undefined;
+  reports?.dispose();
+  reports = undefined;
   orchestrator?.close();
   orchestrator = undefined;
   manager?.stopAll(reason);
   manager?.closeAll();
   manager = undefined;
+  // Every chat's thread written now: the next core reads it back.
+  chatHistory?.flush();
   coreBridgeCleanup?.();
   coreBridgeCleanup = undefined;
 }
@@ -269,6 +444,9 @@ async function startCore(): Promise<void> {
       ? supportedEffortsFor(models, model)
       : undefined;
   };
+  // Whether Claude Code lists a model as able to run Auto.
+  const runsAuto = (model?: string) =>
+    findModelOption(availableModels, model)?.supportsAutoMode;
 
   // App agents follow the user's global CLAUDE.md, as Claude Code does.
   try {
@@ -279,21 +457,44 @@ async function startCore(): Promise<void> {
   const sdk = await loadSdk();
   const queryFn = sdk.query as unknown as QueryFn;
   manager = new AgentManager(queryFn, {
+    limits: planLimits,
     globalMode: config.defaultPermissionMode,
     projectModes,
-    // Agents may not touch the app folder (config and the Claude login).
-    protectedDir: APP_DIR,
+    // Agents may not touch the app folder (config and the Claude login), nor
+    // its folder from before the rename while that is still there: one that
+    // couldn't be moved may still hold the old config, login and sign-ins.
+    protectedDir: existsSync(oldConfigDir())
+      ? [APP_DIR, oldConfigDir()]
+      : APP_DIR,
     claudeConfigDir: RUN_CLAUDE_DIR,
     maxAgents: () => config.maxAgents,
     agentModel,
     agentEffort,
     supportedEfforts,
+    runsAuto,
+    // Only plugins the user allowed by a click, checked at every start.
+    // Their online servers are reached through the app, with its sign-in.
+    plugins: () => {
+      const run = pluginRun(config.allowedPlugins, RUN_CLAUDE_DIR);
+      for (const remote of run.remote)
+        run.mcpServers[remote.key] = proxyServer(remote, savedLogin(remote));
+      return run;
+    },
+    // Chats keep their thread and their Claude conversation.
+    history: chatThread,
   });
+  // Each chat shows its thread as it was, its lead stopped until the user
+  // writes to it again.
+  for (const chat of projects())
+    if (chat.chat && !chat.missing) manager.restore(chat.name);
   const handlers = (toolHandlers = createToolHandlers(
     manager,
     projects,
     TEST_MODE ? ['vo-sandbox'] : undefined,
     () => (availableModels.length > 0 ? availableModels : fallbackModels()),
+    openChat,
+    // While it answers a lead's report, it may tell the user, never act.
+    () => orchestrator?.currentTurn() !== 'report',
   ));
   orchestrator = new Orchestrator(
     queryFn,
@@ -318,6 +519,8 @@ async function startCore(): Promise<void> {
     {
       say: (text, options) => bridge.say(text, bridge.latestEpoch, options),
       epoch: () => bridge.latestEpoch,
+      // A new request: the window plays its chime, with voice on or off.
+      chime: () => mainWindow?.webContents.send('request-chime'),
     },
     (text, tone) => addTranscript('system', text, undefined, tone),
     undefined,
@@ -332,13 +535,25 @@ async function startCore(): Promise<void> {
   manager.on('approval', (project, approval) =>
     commands?.announce(project, approval),
   );
+  // A request stopped waiting (answered by click or voice, refused, its
+  // agent stopped, or a mode change): a prompt for it the voice process
+  // still holds must not be said late, and Commands forgets it.
+  manager.on('settled', (_agent: string, id: string) => {
+    bridge.unsay([id]);
+    commands?.forget(id);
+  });
+  // A looser mode retried an agent's waiting requests: say so in the
+  // transcript, where they were shown (the card logs it too).
+  manager.on('retry', (id: string, mode: Mode) =>
+    addTranscript('system', LINES.retried(id, mode)),
+  );
   // The voice process speaks prompts only once the user is quiet, and says
   // when: only then can a prompt be answered by voice.
   const onSpoken = (id: string, epoch: number) => commands?.spoken(id, epoch);
   // If the voice process went away, a prompt may not have been heard: a
   // bare yes must not answer it (named answers and clicks still work).
   const onVoiceLost = () => commands?.voiceLost();
-  // Voice is back: ask again about requests that were never heard.
+  // Voice is back: one chime if requests the user never heard still wait.
   const onVoiceBack = () => commands?.voiceBack();
   bridge.on('spoken', onSpoken);
   bridge.on('disconnected', onVoiceLost);
@@ -351,18 +566,64 @@ async function startCore(): Promise<void> {
     bridge.off('session-up', onVoiceBack);
   };
 
+  const summarizer = new Summarizer(queryFn, RUN_CLAUDE_DIR);
+  const spokenDetails = new SpokenDetails();
+
   // When an agent finishes: the one you're talking to (it, or its project,
   // is picked) answers you itself, read out; any other gets a short
   // announcement. Both go through the echo checks in commands.
+  const leadReports = (reports = new Reports((text) =>
+    orchestrator?.report(text),
+  ));
   manager.on(
     'finished',
     (id: string, outcome: Outcome, answer: string | undefined) => {
-      const project = manager?.get(id)?.project;
+      const view = manager?.get(id);
+      const project = view?.project;
       const focused =
         !!target &&
         ('agent' in target ? target.agent === id : target.project === project);
-      const { text, tone, log } = finishSpeech(id, outcome, answer, focused);
-      commands?.notify(text, tone, { log });
+      // A lead whose helpers still work in the background isn't done: it
+      // gets another turn as they finish, and reports then.
+      if (
+        !focused &&
+        outcome === 'done' &&
+        view?.helpers?.some((h) => h.status === 'working')
+      )
+        return;
+      // A lead the user isn't talking to reports up: the orchestrator tells
+      // them what came in, at their next pause, and asks for decisions.
+      if (!focused && outcome === 'done' && answer?.trim() && view) {
+        addTranscript(
+          'system',
+          `${view.name} (${view.project}) reported back.`,
+        );
+        manager?.markReported(id);
+        leadReports.add({
+          name: view.name,
+          project: view.project,
+          chat: Boolean(projects().find((p) => p.name === view.project)?.chat),
+          answer,
+        });
+        return;
+      }
+      const speech = finishSpeech(id, outcome, answer, focused);
+      if (speech.kind === 'say') {
+        commands?.notify(speech.text, speech.tone, { log: speech.log });
+        return;
+      }
+      // A long answer: a spoken summary, then "Do you want more details?".
+      // Without a summary (too slow, or no login), its first part instead.
+      const who = targetName();
+      void summarizer.summarize(speech.answer).then((summary) => {
+        const next = summary ? 0 : 1;
+        const { text, offer } = summaryLine(
+          summary ?? speech.parts[0],
+          next < speech.parts.length,
+        );
+        commands?.notify(text, undefined, { log: false });
+        if (offer && who) spokenDetails.offer(who, speech.parts, next);
+      });
     },
   );
   orchestrator.on('reply', (text: string) =>
@@ -372,11 +633,16 @@ async function startCore(): Promise<void> {
     addTranscript('system', text, undefined, 'error'),
   );
   orchestrator.on('busy', broadcast);
+  // A command's result line at Home ("Compacted the conversation.").
+  orchestrator.on('notice', (text: string) => addTranscript('system', text));
+  orchestrator.on('commands', broadcast);
   orchestrator.on('models', (models: ModelOption[]) => {
     availableModels = models;
     broadcast();
   });
   orchestrator.on('model-change', broadcast);
+  orchestrator.on('context', broadcast);
+  orchestrator.useLimits(planLimits);
   if (!TEST_ECHO) {
     const agents = manager;
     conversation = new Conversation(
@@ -387,6 +653,7 @@ async function startCore(): Promise<void> {
       {
         current: targetName,
         send: (_name, text) => sendToTarget(agents, projects(), target, text),
+        command: (name, args) => commandToTarget(agents, target, name, args),
         notice: (name, text) => {
           targetNotice = text === undefined ? undefined : { name, text };
           broadcast();
@@ -396,6 +663,7 @@ async function startCore(): Promise<void> {
         active: () => dictating,
         text: (text) => mainWindow?.webContents.send('dictation', text),
       },
+      spokenDetails,
     );
     orchestrator.start();
   }
@@ -630,6 +898,19 @@ ipcMain.on(
   },
 );
 
+// New chat in the sidebar: the chat for a plugin agents may use (its id),
+// or a new one without a plugin (null). Returns its name, to pick it.
+ipcMain.handle('add-chat', (event, plugin: unknown) => {
+  if (!fromApp(event)) return { error: 'Not allowed.' };
+  if (plugin !== null && typeof plugin !== 'string')
+    return { error: 'Not allowed.' };
+  try {
+    return { name: openChat(plugin ?? undefined).name };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
 // "Add project" in the sidebar: the user picks a folder in the Mac's own
 // dialog (the window never sends a path). Returns why a folder was refused.
 ipcMain.handle('add-project', async (event) => {
@@ -656,6 +937,119 @@ ipcMain.handle('add-project', async (event) => {
 // The code view, read-only. Only a project the user added, and only paths
 // inside its folder (checked in projectFiles).
 const projectRoot = (name: unknown) => codeViewRoot(projects(), name);
+
+// The Plugins view: what's installed in the user's Claude Code, and which
+// plugins agents may use. Listing starts nothing.
+ipcMain.handle('list-plugins', (event) => {
+  if (!fromApp(event)) throw new Error('Not allowed.');
+  const inventory = readPluginInventory();
+  const access = pluginAccess(config.allowedPlugins);
+  const remotes = remoteServers(config.allowedPlugins, RUN_CLAUDE_DIR);
+  return {
+    ...inventory,
+    plugins: inventory.plugins.map((p) =>
+      access[p.id]
+        ? {
+            ...p,
+            access: access[p.id],
+            servers: p.servers.map((s) => {
+              const remote = remotes.get(signInKey(p.id, s.name));
+              if (!remote) return s;
+              const signedIn = signIns.signedIn(remote.signInKey, remote.url);
+              return { ...s, signIn: signedIn ? 'signed-in' : 'signed-out' };
+            }),
+          }
+        : p,
+    ),
+  };
+});
+
+// An online server of an allowed plugin, as the window names it.
+const remoteFor = (id: unknown, server: unknown) =>
+  typeof id === 'string' && typeof server === 'string'
+    ? remoteServers(config.allowedPlugins, RUN_CLAUDE_DIR).get(
+        signInKey(id, server),
+      )
+    : undefined;
+
+// Sign in to a plugin's online server: only by a click on its Sign in
+// button, only for a plugin the user allowed. Opens its sign-in page in the
+// user's browser; one sign-in at a time.
+let cancelSignIn: (() => void) | undefined;
+ipcMain.handle('sign-in-plugin-server', async (event, id, server) => {
+  if (!fromApp(event)) return { error: 'Not allowed.' };
+  const remote = remoteFor(id, server);
+  if (!remote) return { error: 'Let agents use the plugin first.' };
+  cancelSignIn?.();
+  try {
+    await signIn(
+      signIns,
+      remote.signInKey,
+      remote.url,
+      remote.label,
+      (url) => shell.openExternal(url.href),
+      { onStart: (cancel) => (cancelSignIn = cancel) },
+    );
+    return { ok: true };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    cancelSignIn = undefined;
+  }
+});
+
+ipcMain.handle('sign-out-plugin-server', (event, id, server) => {
+  if (!fromApp(event)) return false;
+  const remote = remoteFor(id, server);
+  if (!remote) return false;
+  signIns.forget(remote.signInKey);
+  return true;
+});
+
+// Whether the server answers with the saved sign-in (the Plugins view's
+// live status). Never starts a sign-in.
+ipcMain.handle('check-plugin-server', (event, id, server) => {
+  if (!fromApp(event)) return { status: 'failed', reason: 'Not allowed.' };
+  const remote = remoteFor(id, server);
+  if (!remote)
+    return { status: 'failed', reason: 'Let agents use the plugin first.' };
+  return checkRemote(remote, savedLogin(remote));
+});
+
+// A plugin's switch in the Plugins view. Allowing it takes the user's own
+// click twice: the switch, then Allow in the Mac's dialog, which says what
+// the plugin runs. Neither the orchestrator nor voice can reach this.
+// Turning it off needs no dialog.
+ipcMain.handle('allow-plugin', async (event, id: unknown, allowed: unknown) => {
+  if (!fromApp(event) || !mainWindow || typeof allowed !== 'boolean')
+    return false;
+  if (typeof id !== 'string') return false;
+  if (!allowed) {
+    if (!(id in config.allowedPlugins)) return false;
+    const { [id]: _removed, ...rest } = config.allowedPlugins;
+    return updateConfig({ allowedPlugins: rest });
+  }
+  const plugin = findPlugin(id);
+  if (!plugin) return false;
+  const fingerprint = pluginFingerprint(plugin);
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    message: `Let agents use ${plugin.displayName}?`,
+    detail: consentDetail(plugin),
+    buttons: ['Allow', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (response !== 0) return false;
+  // What was shown is what's allowed: if the plugin changed while the
+  // dialog was open, ask again.
+  const now = findPlugin(id);
+  if (!now || pluginFingerprint(now) !== fingerprint) return false;
+  return updateConfig({
+    allowedPlugins: { ...config.allowedPlugins, [id]: fingerprint },
+  });
+});
 
 ipcMain.handle('list-files', (event, project: unknown, dir: unknown) => {
   if (!fromApp(event)) throw new Error('Not allowed.');
@@ -690,6 +1084,16 @@ ipcMain.on('remove-project', (event, name: unknown) => {
       : manager?.get(target.agent)?.project === name)
   )
     target = undefined;
+  // A chat's history goes with it: its lead's thread here (also under a
+  // name the chat had before), then its file (a save still waiting
+  // included), so nothing writes it back.
+  const slug = list[index].chat && chatSlugOf(list[index].path);
+  if (slug) {
+    const forgotten = manager?.forget(name, slug) ?? [];
+    if (target && 'agent' in target && forgotten.includes(target.agent))
+      target = undefined;
+    chatHistory?.remove(slug);
+  }
   updateConfig({ projects: config.projects.filter((_, i) => i !== index) });
 });
 
@@ -807,6 +1211,40 @@ ipcMain.on('send', async (event, text: unknown) => {
   }
 });
 
+// A slash command the user typed in the chat box, for whom it talks to:
+// the only way one runs (send above goes as plain text). The request is
+// checked here (a command name, one line of text after it), then against
+// the agent's (or Home's) own list as it is now and the app's allowlist
+// (slashCommands.ts).
+ipcMain.on('run-command', async (event, name: unknown, args: unknown) => {
+  if (!fromApp(event)) return;
+  const request = commandRequest(name, args);
+  if (!request) {
+    // The chat box has already cleared it: say why it went nowhere, where
+    // the user is looking.
+    const text =
+      "That command can't be sent: it's too long, or has a tab or line break in it.";
+    const shown = targetName();
+    if (shown) {
+      targetNotice = { name: shown, text };
+      broadcast();
+    } else addTranscript('system', text, undefined, 'error');
+    return;
+  }
+  await coreReady;
+  try {
+    if (!conversation) throw new Error('The orchestrator is not available.');
+    conversation.command(request.name, request.args);
+  } catch (err) {
+    addTranscript(
+      'system',
+      err instanceof Error ? err.message : String(err),
+      undefined,
+      'error',
+    );
+  }
+});
+
 // The app's own page: the Vite dev server, or the packaged index.html.
 const appPage: AppPage = {
   devServerUrl: MAIN_WINDOW_VITE_DEV_SERVER_URL || undefined,
@@ -876,8 +1314,8 @@ function setVoiceMode(mode: 'off' | 'dictation' | 'conversation'): void {
       void systemPreferences.askForMediaAccess('microphone');
     }
     voiceProcess().start();
-    // Back from dictation to voice mode: ask again about requests the user
-    // never heard while the app was quiet.
+    // Back from dictation to voice mode: one chime if requests the user
+    // never heard still wait.
     if (voiceOn && !wasSpeaking && bridge.canSpeak) commands?.voiceBack();
   } else {
     void voice?.stop();
@@ -905,7 +1343,9 @@ const createWindow = () => {
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
-    title: 'Voice Orchestrator',
+    title: 'ClaudeGentic',
+    // On a Mac, no title bar of its own: the app's top bar takes its place.
+    ...windowChrome(process.platform, config.uiScale),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0c16' : '#f6f6fc',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -917,6 +1357,8 @@ const createWindow = () => {
   // The theme and UI size from Settings, again after every reload (Cmd+R
   // or Cmd+0 reset the zoom).
   mainWindow.webContents.on('did-finish-load', applyLook);
+  // A window that stays blank (a first load cut short) is loaded again.
+  watchWindowDraws(mainWindow.webContents);
 
   // The window only ever shows the app: no navigating away (for example by
   // dropping a file on it) and no new windows.
@@ -931,10 +1373,18 @@ const createWindow = () => {
   mainWindow.on('closed', () => {
     mainWindow = undefined;
   });
+  // In full screen macOS hides the window buttons, so the page stops
+  // leaving room for them.
+  mainWindow.on('enter-full-screen', broadcast);
+  mainWindow.on('leave-full-screen', broadcast);
 };
 
 app.whenReady().then(() => {
   allowMicrophoneOnly();
+  // A packaged app takes its icon from the bundle; run from the source
+  // (npm start), the Dock would show Electron's own, so it gets ours here.
+  if (process.platform === 'darwin' && !app.isPackaged)
+    app.dock?.setIcon(path.join(app.getAppPath(), 'assets', 'icon.png'));
   // Voice starts off; the user turns it on. Tests use a fake mic.
   if (TEST_MODE) setVoice(true);
   createWindow();
@@ -955,6 +1405,7 @@ app.on('before-quit', (event) => {
   bridge.disconnect();
   orchestrator?.close();
   manager?.closeAll();
+  chatHistory?.flush();
   if (quitting) return;
   quitting = true;
   if (!voice) return;

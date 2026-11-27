@@ -56,9 +56,27 @@ describe('loadConfig', () => {
       theme: 'system',
       uiScale: 1,
       projects: [],
+      allowedPlugins: {},
       kokoroVoice: 'af_heart',
       whisperModel: 'mlx-community/whisper-large-v3-turbo',
     });
+  });
+
+  it('keeps allowed plugins, and refuses a grant that is not a fingerprint, or one from Settings', () => {
+    const grant = 'a'.repeat(64);
+    expect(
+      loadConfig(write({ allowedPlugins: { 'jobagento@jobagento': grant } }))
+        .config.allowedPlugins,
+    ).toEqual({ 'jobagento@jobagento': grant });
+    const bad = loadConfig(write({ allowedPlugins: { 'x@y': true } }));
+    expect(bad.error).toBeDefined();
+    expect(bad.config.allowedPlugins).toEqual({});
+    // The Settings panel can't grant one: only the plugin switch and the
+    // Mac's dialog do.
+    expect(
+      SettingsUpdateSchema.safeParse({ allowedPlugins: { 'x@y': grant } })
+        .success,
+    ).toBe(false);
   });
 
   it('keeps the theme and UI size, and refuses ones the app does not offer', () => {
@@ -329,8 +347,8 @@ describe('files from the version with Google agents', () => {
   });
 
   it('keeps the Claude login folder inside the app folder', () => {
-    expect(claudeDataDir('/Users/me/.voice-orchestrator')).toBe(
-      '/Users/me/.voice-orchestrator/claude',
+    expect(claudeDataDir('/Users/me/.claudegentic')).toBe(
+      '/Users/me/.claudegentic/claude',
     );
   });
 });
@@ -462,7 +480,7 @@ describe('linkUserClaudeMd', () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'vo-claudemd-'));
     mkdirSync(path.join(home, '.claude'));
     const source = path.join(home, '.claude', 'CLAUDE.md');
-    const claudeDir = path.join(home, '.voice-orchestrator', 'claude');
+    const claudeDir = path.join(home, '.claudegentic', 'claude');
     const link = path.join(claudeDir, 'CLAUDE.md');
     return { home, source, claudeDir, link };
   }

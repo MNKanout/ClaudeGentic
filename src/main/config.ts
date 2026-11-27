@@ -1,4 +1,4 @@
-// The config file, ~/.voice-orchestrator/config.json. It sets the startup
+// The config file, ~/.claudegentic/config.json. It sets the startup
 // permission mode, per-project modes, the orchestrator's model, the workspace
 // (the folder agents work in, and the only one they can reach), how many
 // agents may run at once, and the speech voice. It is
@@ -161,16 +161,27 @@ export const ConfigSchema = z.preprocess(
       uiScale: UiScaleSetting.default(1),
       // The projects the user added: folders anywhere (never the home folder
       // itself), each locked for its agents, with an optional own mode.
+      // Chats are kept here too, marked: folders the app made for them
+      // (chats.ts), with a name and the plugin they're for.
       projects: z
         .array(
           z
             .object({
               path: z.string().trim().min(1),
               permissionMode: z.enum(MODES).optional(),
+              chat: z.literal(true).optional(),
+              name: z.string().trim().min(1).max(80).optional(),
+              plugin: z.string().min(1).optional(),
             })
             .strict(),
         )
         .default([]),
+      // Claude Code plugins the user allowed for agents (by a click in the
+      // Plugins view): plugin id → a fingerprint of what it runs, so an
+      // update asks again (pluginAccess.ts).
+      allowedPlugins: z
+        .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
+        .default({}),
       kokoroVoice: z
         .enum(KOKORO_VOICES, {
           error: 'must be an English Kokoro voice such as "af_heart"',
@@ -247,6 +258,13 @@ export function applyModelUpdate(update: SettingsUpdate): Partial<Config> {
 export const DEFAULT_CONFIG: Config = ConfigSchema.parse({});
 
 export function configDir(home = os.homedir()): string {
+  return path.join(home, '.claudegentic');
+}
+
+// The app's folder from when it was called Voice Orchestrator. Startup moves
+// it to configDir (appRename.ts); if that failed it may still be there, with
+// the old login in it, so it stays off limits to agents too.
+export function oldConfigDir(home = os.homedir()): string {
   return path.join(home, '.voice-orchestrator');
 }
 

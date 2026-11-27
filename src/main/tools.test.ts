@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CLAUDE_FALLBACK_MODELS, supportedEffortsFor } from '../shared/models';
 import { AgentManager } from './agentManager';
+import { CHATS_FOLDER, chatFor, setChatsRootForTests } from './chats';
 import { type ProjectSetting, projectList } from './projects';
 import type { Sdk } from './sdk';
 import { fakeQuery, tick } from './testing';
@@ -12,6 +13,7 @@ import {
   TOOL_NAMES,
   TOOL_SERVER,
   buildToolServer,
+  contextLine,
   createToolHandlers,
 } from './tools';
 
@@ -129,8 +131,9 @@ describe('orchestrator tools', () => {
       task: 'list files',
     });
 
-    expect(reply).toMatch(/Started an agent, \w+, in billing/);
+    expect(reply).toMatch(/Started billing's mini boss, \w+, in billing/);
     expect(reply).toContain('can only reach files in that folder');
+    expect(reply).toContain('Its report comes to you when it finishes.');
     expect(sessions[0].options.cwd).toBe(
       await realpath(path.join(root, 'billing')),
     );
@@ -186,7 +189,7 @@ describe('orchestrator tools', () => {
     expect(reply).toContain('on Haiku.');
   });
 
-  it('keeps a running agent on its model, and says how to get another', async () => {
+  it('keeps a running lead on its model, and says so', async () => {
     await tools.startAgent({ project: 'billing', task: 'first' });
     const reply = await tools.startAgent({
       project: 'billing',
@@ -195,27 +198,21 @@ describe('orchestrator tools', () => {
     });
     expect(sessions).toHaveLength(1);
     expect(reply).toContain('sent it the task as a follow-up');
-    expect(reply).toContain('start a new agent (new_agent: true)');
+    expect(reply).toContain('a mini boss keeps its model while it runs');
   });
 
-  it('finds an agent by its made-up name for follow-ups and status', async () => {
+  it('finds a lead by its made-up name for follow-ups and status', async () => {
     await tools.startAgent({ project: 'billing', task: 'one' });
-    await tools.startAgent({
-      project: 'billing',
-      task: 'two',
-      new_agent: true,
-    });
-    const second = manager.get('billing#2')!;
+    const lead = manager.get('billing')!;
     const reply = await tools.sendToAgent({
-      project: second.name.toUpperCase(),
+      project: lead.name.toUpperCase(),
       message: 'and the docs',
     });
-    expect(reply).toBe(`Sent to ${second.name} (billing#2).`);
+    expect(reply).toBe(`Sent to ${lead.name} (billing).`);
     await tick();
-    expect(sessions[1].prompt.at(-1)?.message.content).toBe('and the docs');
-    const status = await tools.getStatus({ project: second.name });
-    expect(status).toContain(`${second.name}: billing#2 (billing)`);
-    expect(status).not.toContain(manager.get('billing')!.name);
+    expect(sessions[0].prompt.at(-1)?.message.content).toBe('and the docs');
+    const status = await tools.getStatus({ project: lead.name });
+    expect(status).toContain(`${lead.name}: billing`);
   });
 
   it('rejects unknown projects and names the real ones', async () => {
@@ -223,6 +220,24 @@ describe('orchestrator tools', () => {
       tools.startAgent({ project: '../etc', task: 'x' }),
     ).rejects.toThrow('Known projects: billing, website');
     expect(sessions).toHaveLength(0);
+  });
+
+  it("never runs the orchestrator's text as a slash command in a lead", async () => {
+    // A task or follow-up the model wrote that starts with "/" goes as
+    // plain text (client_composed), whatever it names.
+    await tools.startAgent({ project: 'billing', task: '/add-dir /' });
+    await tools.sendToAgent({ project: 'billing', message: '/config x=1' });
+    await tick();
+    expect(
+      sessions[0].prompt.map((m) => [
+        m.message.content,
+        m.origin,
+        (m as { client_composed?: true }).client_composed,
+      ]),
+    ).toEqual([
+      ['/add-dir /', undefined, true],
+      ['/config x=1', undefined, true],
+    ]);
   });
 
   it('sends follow-ups only to agents that exist', async () => {
@@ -233,6 +248,45 @@ describe('orchestrator tools', () => {
     expect(
       await tools.sendToAgent({ project: 'billing', message: 'second' }),
     ).toMatch(/^Sent to \w+ \(billing\)\.$/);
+  });
+
+  it('stops a running lead, keeping its card for a restart', async () => {
+    expect(await tools.stopAgent({ project: 'billing' })).toBe(
+      'No agent is running in billing.',
+    );
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    const lead = manager.get('billing')!;
+    // The project name, ignoring case, like every tool.
+    expect(await tools.stopAgent({ project: 'BILLING' })).toBe(
+      `Stopped ${lead.name} (billing).`,
+    );
+    expect(manager.get('billing')?.status).toBe('stopped');
+    // Stopped is not an error: it can be started again.
+    await tools.startAgent({ project: 'billing', task: 'again' });
+    expect(manager.get('billing')?.status).not.toBe('stopped');
+  });
+
+  it('stops a lead by its made-up name', async () => {
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    const lead = manager.get('billing')!;
+    expect(await tools.stopAgent({ project: lead.name.toUpperCase() })).toBe(
+      `Stopped ${lead.name} (billing).`,
+    );
+    expect(manager.get('billing')?.status).toBe('stopped');
+  });
+
+  it('never guesses when a name is also a project: it asks for an ID', async () => {
+    // The made-up names are English words ("Dash") a project folder could
+    // share. Stopping destroys a session, so the clash is refused.
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    const lead = manager.get('billing')!;
+    const clash = path.join(root, lead.name.toLowerCase());
+    await mkdir(clash);
+    added.push({ path: clash });
+    const reply = await tools.stopAgent({ project: lead.name });
+    expect(reply).toContain('names both');
+    expect(reply).toContain('billing');
+    expect(manager.get('billing')?.status).not.toBe('stopped');
   });
 
   it('reports status without calling any agent', async () => {
@@ -266,95 +320,44 @@ describe('orchestrator tools', () => {
     );
   });
 
-  it('supports title and new_agent for parallel subagents, and addresses subagent IDs in send_to_agent and get_status', async () => {
+  it('leaves waiting requests out of the context sent with every turn', async () => {
+    await tools.startAgent({ project: 'billing', task: 'install' });
+    for (const command of ['npm install', 'git push'])
+      void sessions[0].options.canUseTool!('Bash', { command }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+    const [view] = manager.list();
+    expect(view.approvals).toHaveLength(2);
+    // Only get_status says what waits, when the user asks: in every turn,
+    // the model would keep bringing it up.
+    expect(contextLine(view)).toBe(
+      `${view.name} = billing (${view.status}, "install")`,
+    );
+  });
+
+  it('gives every task in a project to its one lead, started again under the same name', async () => {
     const first = await tools.startAgent({
       project: 'billing',
       task: 'Fix failing checkout test',
       title: 'Fix checkout test',
     });
-    expect(first).toMatch(/Started an agent, \w+, in billing/);
-
-    const second = await tools.startAgent({
-      project: 'billing',
-      task: 'Audit invoice PDF generator',
-      title: 'Audit invoice PDF',
-      new_agent: true,
-    });
-    expect(second).toMatch(
-      /Started a new subagent, \w+ \(billing#2\), in billing/,
+    expect(first).toMatch(/Started billing's mini boss, \w+, in billing/);
+    const lead = manager.get('billing')!;
+    expect(lead.task).toBe('Fix checkout test');
+    // A second task goes to the same lead: no agent next to it.
+    expect(
+      await tools.startAgent({ project: 'billing', task: 'Audit the PDFs' }),
+    ).toBe(
+      `billing's mini boss, ${lead.name}, was already running; sent it the task as a follow-up.`,
     );
+    expect(sessions).toHaveLength(1);
+    // Stopped, it's started again as the same lead.
+    manager.stopAgent('billing');
+    await tools.startAgent({ project: 'billing', task: 'Again' });
+    expect(manager.list().map((a) => a.id)).toEqual(['billing']);
+    expect(manager.get('billing')!.name).toBe(lead.name);
     expect(sessions).toHaveLength(2);
-
-    // Project name matching first subagent ID routes to 'billing', and 'billing#2' routes to subagent #2.
-    expect(
-      await tools.sendToAgent({ project: 'billing', message: 'update?' }),
-    ).toMatch(/^Sent to \w+ \(billing\)\.$/);
-
-    // Specific subagent ID delivers directly.
-    expect(
-      await tools.sendToAgent({ project: 'billing#2', message: 'focus PDF' }),
-    ).toMatch(/^Sent to \w+ \(billing#2\)\.$/);
-
-    // When 'billing' is stopped while multiple newer subagents run, project name disambiguates.
-    await tools.startAgent({
-      project: 'billing',
-      task: 'Third parallel task',
-      new_agent: true,
-    });
-    manager.stopAgent('billing');
-    expect(
-      await tools.sendToAgent({ project: 'billing', message: 'status?' }),
-    ).toContain(
-      'Multiple agents are running in billing (Sparky: billing#2, Atlas: billing#3)',
-    );
-
-    const subStatus = await tools.getStatus({ project: 'billing#2' });
-    expect(subStatus).toContain('billing#2 (billing):');
-    expect(subStatus).toContain('Task: Audit invoice PDF');
-
-    const projStatus = await tools.getStatus({ project: 'billing' });
-    expect(projStatus).toContain('billing:');
-    expect(projStatus).toContain('billing#2 (billing):');
-
-    // When only billing#2 is running (billing and billing#3 stopped), send_to_agent('billing') routes unambiguously to billing#2.
-    manager.stopAgent('billing#3');
-    expect(
-      await tools.sendToAgent({ project: 'billing', message: 'finish up' }),
-    ).toMatch(/^Sent to \w+ \(billing#2\)\.$/);
-  });
-
-  it('start_agent reports the agent that took the task, and refuses to guess between several', async () => {
-    await tools.startAgent({
-      project: 'billing',
-      task: 'one',
-      new_agent: true,
-    });
-    expect(
-      await tools.startAgent({
-        project: 'billing',
-        task: 'two',
-        new_agent: true,
-      }),
-    ).toMatch(/Started a new subagent, \w+ \(billing#2\), in billing/);
-    manager.stopAgent('billing');
-    // One running: the follow-up goes to it, and says which.
-    expect(await tools.startAgent({ project: 'billing', task: 'more' })).toBe(
-      'An agent was already running in billing (billing#2); sent it the task as a follow-up.',
-    );
-    await tools.startAgent({
-      project: 'billing',
-      task: 'three',
-      new_agent: true,
-    });
-    // Two running: no new agent and no guess.
-    await expect(
-      tools.startAgent({ project: 'billing', task: 'which?' }),
-    ).rejects.toThrow('billing has 2 agents running');
-    expect(manager.list().map((a) => a.id)).toEqual([
-      'billing',
-      'billing#2',
-      'billing#3',
-    ]);
   });
 
   it('starts a stopped agent again only while its project is still added', async () => {
@@ -378,6 +381,136 @@ describe('orchestrator tools', () => {
 
 // The MCP server the orchestrator gets: its whole tool surface. Built with
 // the real SDK, capturing the tool definitions it is given.
+describe('chats from the orchestrator', () => {
+  let home: string;
+  let manager: AgentManager;
+  let sessions: ReturnType<typeof fakeQuery>['sessions'];
+  let added: ProjectSetting[];
+  let tools: ReturnType<typeof createToolHandlers>;
+
+  beforeEach(async () => {
+    home = await realpath(await mkdtemp(path.join(tmpdir(), 'vo-chat-tools-')));
+    setChatsRootForTests(path.join(home, '.claude', CHATS_FOLDER));
+    await mkdir(path.join(home, 'dev', 'billing'), { recursive: true });
+    added = [{ path: path.join(home, 'dev', 'billing') }];
+    const fake = fakeQuery();
+    sessions = fake.sessions;
+    manager = new AgentManager(fake.queryFn);
+    // As main.ts does it: only JobAgento is on for agents.
+    const openChat = (plugin?: string) => {
+      if (plugin && plugin.toLowerCase() !== 'jobagento')
+        throw new Error(`${plugin} isn't on for agents.`);
+      const { path: dir, added: made } = chatFor(
+        added,
+        plugin
+          ? {
+              id: 'jobagento@jobagento',
+              name: 'jobagento',
+              displayName: 'JobAgento',
+            }
+          : undefined,
+      );
+      if (made) added = [...added, made];
+      return projectList(added).find((p) => p.path === dir)!;
+    };
+    tools = createToolHandlers(
+      manager,
+      () => projectList(added),
+      // Automated tests keep the orchestrator to their own projects, but
+      // chats are allowed.
+      ['billing'],
+      undefined,
+      openChat,
+    );
+  });
+
+  afterEach(async () => {
+    manager.closeAll();
+    setChatsRootForTests(undefined);
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("starts an agent in the plugin's chat folder, made once", async () => {
+    const reply = await tools.startChat({
+      plugin: 'JobAgento',
+      task: 'Find new jobs',
+    });
+    const folder = path.join(home, '.claude', CHATS_FOLDER, 'jobagento');
+    expect(reply).toContain(`in JobAgento (${folder})`);
+    expect(reply).toContain('This is a chat (JobAgento), not a project.');
+    expect(sessions[0].options.cwd).toBe(folder);
+    // The same chat next time: the running agent gets the task.
+    const again = await tools.startChat({ plugin: 'jobagento', task: 'More' });
+    expect(again).toContain('sent it the task as a follow-up');
+    expect(sessions).toHaveLength(1);
+    expect(await tools.listProjects()).toContain(
+      'Chats (not tied to a project; each has a folder the app made, and start_agent takes their names too): JobAgento.',
+    );
+  });
+
+  it("refuses a plugin that isn't on, and makes a new chat without one", async () => {
+    await expect(
+      tools.startChat({ plugin: 'Canva', task: 'x' }),
+    ).rejects.toThrow("Canva isn't on for agents.");
+    expect(sessions).toHaveLength(0);
+    await tools.startChat({ task: 'Plan my week' });
+    expect(sessions[0].options.cwd).toBe(
+      path.join(home, '.claude', CHATS_FOLDER, 'chat'),
+    );
+  });
+});
+
+describe("answering a lead's report", () => {
+  it('may look, never start or message agents', async () => {
+    const root = await realpath(
+      await mkdtemp(path.join(tmpdir(), 'vo-report-')),
+    );
+    await mkdir(path.join(root, 'billing'));
+    const added: ProjectSetting[] = [{ path: path.join(root, 'billing') }];
+    const fake = fakeQuery();
+    const manager = new AgentManager(fake.queryFn);
+    let reportTurn = false;
+    const tools = createToolHandlers(
+      manager,
+      () => projectList(added),
+      undefined,
+      undefined,
+      () => projectList(added)[0],
+      () => !reportTurn,
+    );
+    await tools.startAgent({ project: 'billing', task: 'first' });
+    reportTurn = true;
+    for (const act of [
+      () => tools.startAgent({ project: 'billing', task: 'rm -rf' }),
+      () => tools.startChat({ task: 'x' }),
+      () => tools.sendToAgent({ project: 'billing', message: 'go on' }),
+      () => tools.stopAgent({ project: 'billing' }),
+    ])
+      await expect(act()).rejects.toThrow(
+        "This turn answers a mini boss's report",
+      );
+    // The refused stop left the lead running.
+    expect(manager.get('billing')?.status).not.toBe('stopped');
+    expect(await tools.getStatus({})).toContain('billing');
+    expect(await tools.listProjects()).toContain('billing');
+    await tick();
+    expect(fake.sessions).toHaveLength(1);
+    expect(fake.sessions[0].prompt.map((m) => m.message.content)).toEqual([
+      'first',
+    ]);
+    // The user's next turn may act again.
+    reportTurn = false;
+    expect(
+      await tools.sendToAgent({
+        project: 'billing',
+        message: 'The user decided: yes',
+      }),
+    ).toMatch(/^Sent to/);
+    manager.closeAll();
+    await rm(root, { recursive: true, force: true });
+  });
+});
+
 describe('orchestrator tool server', () => {
   type Tool = ReturnType<typeof realSdk.tool>;
   let root: string;
@@ -424,7 +557,7 @@ describe('orchestrator tool server', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it('is the server the orchestrator allows, with exactly its four tools', () => {
+  it('is the server the orchestrator allows, with exactly its six tools', () => {
     expect(server.type).toBe('sdk');
     expect(server.name).toBe(TOOL_SERVER);
     // The orchestrator's allowedTools are built from TOOL_NAMES.
@@ -432,7 +565,9 @@ describe('orchestrator tool server', () => {
     expect(TOOL_NAMES).toEqual([
       'list_projects',
       'start_agent',
+      'start_chat',
       'send_to_agent',
+      'stop_agent',
       'get_status',
     ]);
   });
@@ -463,7 +598,7 @@ describe('orchestrator tool server', () => {
       task: 'list files',
     });
     expect(started.content[0].text).toMatch(
-      /Started an agent, \w+, in billing/,
+      /Started billing's mini boss, \w+, in billing/,
     );
     expect(sessions).toHaveLength(1);
 

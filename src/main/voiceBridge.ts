@@ -5,8 +5,9 @@
 //   from Python: {type: 'hello', epoch, session} when the channel opens
 //                {type: 'session', up, epoch} when a voice (WebRTC) session
 //                  starts or ends: without one nothing sent is spoken
-//                {type: 'user-speaking', epoch, interrupted} when the user
-//                  starts talking (interrupted: over the app's speech)
+//                {type: 'user-speaking', epoch, interrupted, playing?} when
+//                  the user starts talking (interrupted: over the app's
+//                  speech; playing: the id of the line they talked over)
 //                {type: 'transcript', text, epoch, overlap} when their turn
 //                  ends (overlap: the turn began while the app was speaking
 //                  or just after, so it may be the app's own voice)
@@ -17,6 +18,12 @@
 //                  an announcement. Neither answers a turn, so the voice
 //                  process holds them while the user is talking instead of
 //                  dropping them for their epoch.
+//                {type: 'unsay', ids} drop the held lines with exactly these
+//                  ids (their requests no longer wait); a line already
+//                  handed to speech still plays.
+// When the channel goes, the voice process drops the prompts it still holds
+// (main forgets them too: see Commands.voiceLost), so an unsay that could
+// not be sent then is not needed.
 // The epoch counts the user's turns. A reply is tagged with the epoch of the
 // turn it answers, and Python only speaks text tagged with the current one,
 // so once the user starts talking again, the rest of an older reply is
@@ -28,6 +35,8 @@ const RETRY_MS = 500;
 // a spoken turn is never this long.
 export const MAX_TEXT = 2000;
 const MAX_ID = 64;
+// The most ids one unsay names (the voice process takes no more).
+export const MAX_UNSAY = 100;
 
 // How to speak a line: as an approval prompt or an announcement (held while
 // the user talks), and with an id to have its hand-off to speech reported.
@@ -36,7 +45,12 @@ export type SayOptions = { prompt?: boolean; announce?: boolean; id?: string };
 type Incoming =
   | { type: 'hello'; epoch: number; session: boolean; id?: number }
   | { type: 'session'; epoch: number; up: boolean; id?: number }
-  | { type: 'user-speaking'; epoch: number; interrupted: boolean }
+  | {
+      type: 'user-speaking';
+      epoch: number;
+      interrupted: boolean;
+      playing?: string;
+    }
   | { type: 'transcript'; text: string; epoch: number; overlap: boolean }
   | { type: 'spoken'; id: string; epoch: number };
 
@@ -64,8 +78,17 @@ export function parseIncoming(data: unknown): Incoming | undefined {
     };
   if (type === 'session')
     return { type, epoch, up: message.up === true, ...id(message.id) };
-  if (type === 'user-speaking')
-    return { type, epoch, interrupted: interrupted === true };
+  if (type === 'user-speaking') {
+    const { playing } = message;
+    return {
+      type,
+      epoch,
+      interrupted: interrupted === true,
+      ...(typeof playing === 'string' && playing && playing.length <= MAX_ID
+        ? { playing }
+        : {}),
+    };
+  }
   if (
     type === 'spoken' &&
     typeof message.id === 'string' &&
@@ -181,6 +204,22 @@ export class VoiceBridge extends EventEmitter {
     return spoken;
   }
 
+  // Take back lines sent with these ids that the voice process still holds
+  // (the user was talking, or it was saying something else): their requests
+  // no longer wait, so they must not be said late. Ids are cut as say() cut
+  // them. Sent while dictating too: lines held from before still wait. Not
+  // sent while the channel is down: the voice process dropped its held
+  // prompts when it went.
+  unsay(ids: string[]): void {
+    if (!this.connected) return;
+    const valid = ids
+      .filter((id) => typeof id === 'string' && id.length > 0)
+      .map((id) => id.slice(0, MAX_ID))
+      .slice(0, MAX_UNSAY);
+    if (!valid.length) return;
+    this.ws!.send(JSON.stringify({ type: 'unsay', ids: valid }));
+  }
+
   private open(): void {
     clearTimeout(this.retry);
     this.drop();
@@ -203,7 +242,12 @@ export class VoiceBridge extends EventEmitter {
       else if (message.type === 'session')
         this.setSession(message.up, message.id);
       if (message.type === 'user-speaking')
-        this.emit('user-speaking', message.epoch, message.interrupted);
+        this.emit(
+          'user-speaking',
+          message.epoch,
+          message.interrupted,
+          message.playing,
+        );
       else if (message.type === 'transcript')
         this.emit('transcript', message.text, message.epoch, message.overlap);
       else if (message.type === 'spoken')

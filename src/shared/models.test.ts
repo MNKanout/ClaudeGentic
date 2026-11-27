@@ -3,6 +3,7 @@ import {
   CLAUDE_FALLBACK_MODELS,
   findModelOption,
   modelDisplayName,
+  modelLabel,
   normalizeSupportedModels,
   splitModelAndEffort,
   supportedEffortsFor,
@@ -38,6 +39,23 @@ describe('models helpers', () => {
       { id: 'haiku', name: 'Haiku', efforts: [] },
       { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'xhigh'] },
     ]);
+  });
+
+  // Claude Code turns Auto off on a model that can't run it.
+  it('keeps whether a model can run Auto, and marks one that can’t in Auto', () => {
+    const [haiku, sonnet, opus] = normalizeSupportedModels([
+      { value: 'haiku', displayName: 'Haiku', supportsAutoMode: false },
+      { value: 'sonnet', displayName: 'Sonnet', supportsAutoMode: true },
+      { value: 'opus', displayName: 'Opus' },
+    ]);
+    expect(haiku.supportsAutoMode).toBe(false);
+    expect(sonnet.supportsAutoMode).toBe(true);
+    expect(opus).not.toHaveProperty('supportsAutoMode');
+    expect(normalizeSupportedModels([haiku])[0].supportsAutoMode).toBe(false);
+    expect(modelLabel(haiku, 'auto')).toBe('Haiku (no Auto)');
+    expect(modelLabel(haiku, 'manual')).toBe('Haiku');
+    expect(modelLabel(haiku)).toBe('Haiku');
+    expect(modelLabel(opus, 'auto')).toBe('Opus');
   });
 
   it('splits combined Antigravity model+effort slugs', () => {
@@ -80,6 +98,11 @@ describe('models helpers', () => {
     ).toBe('gemini-3.8-flash');
     expect(modelDisplayName(CLAUDE_FALLBACK_MODELS, undefined)).toBe('Default');
     expect(modelDisplayName(CLAUDE_FALLBACK_MODELS, 'sonnet')).toBe('Sonnet');
+    // A full id the list doesn't have, as people say it.
+    expect(modelDisplayName([], 'claude-opus-5-5')).toBe('Opus 5.5');
+    expect(modelDisplayName([], 'claude-fable-5-2[1m]')).toBe('Fable 5.2 (1M)');
+    expect(modelDisplayName([], 'claude-haiku-5-5-20261001')).toBe('Haiku 5.5');
+    expect(modelDisplayName([], 'some-other-model')).toBe('some-other-model');
     expect(
       withCurrentModel(CLAUDE_FALLBACK_MODELS, 'claude-custom-1').at(-1),
     ).toEqual({

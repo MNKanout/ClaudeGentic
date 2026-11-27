@@ -260,9 +260,9 @@ describe('renderer UI components', () => {
         onSend={() => {}}
       />,
     );
-    expect(orchHtml).toContain('Orchestrator');
+    expect(orchHtml).toContain('<span class="chat-target">Main boss</span>');
     expect(orchHtml).toContain('spoken');
-    expect(orchHtml).toContain('Orchestrator is thinking…');
+    expect(orchHtml).toContain('Main boss is thinking…');
     expect(orchHtml).toContain('data-testid="chat-model"');
     expect(orchHtml).not.toContain('data-testid="chat-effort"');
     expect(orchHtml).not.toContain('data-testid="target-bar"');
@@ -286,7 +286,12 @@ describe('renderer UI components', () => {
     );
     expect(targetedHtml).toContain('data-testid="target-bar"');
     expect(targetedHtml).toContain('data-testid="clear-target"');
-    expect(targetedHtml).toContain('Agent: Whirly');
+    expect(targetedHtml).toContain(
+      '<span class="chat-target">Whirly · mini boss</span>',
+    );
+    expect(targetedHtml).toMatch(
+      /class="pane-title">Whirly<span class="agent-role"> · mini boss<\/span>/,
+    );
     expect(targetedHtml).toContain('Default (Sonnet)');
     expect(targetedHtml).toContain('Default (Low)');
     expect(targetedHtml).toContain('data-testid="chat-effort"');
@@ -404,6 +409,16 @@ describe('renderer UI components', () => {
     expect(signingIn).not.toContain('antigravity');
     expect(signingIn).toContain('data-testid="auth-signing-in"');
     expect(signingIn).toContain('data-testid="auth-error"');
+  });
+
+  it('Login moves the window from around its card only on a Mac', () => {
+    const auth = { status: 'signed-out' } as const;
+    expect(renderToStaticMarkup(<Login auth={auth} blendedBar />)).toContain(
+      'class="login-screen blended-bar"',
+    );
+    expect(renderToStaticMarkup(<Login auth={auth} />)).toContain(
+      'class="login-screen"',
+    );
   });
 
   it('AgentCard drawers use card-drawer class and Bypass chip stays visible in collapsed view', () => {
@@ -547,7 +562,7 @@ describe('renderer UI components', () => {
     expect(html).toContain('Dictating: your words land in the box');
     expect(html).toContain('Listening…');
     // Home, with nothing picked.
-    expect(html).toContain('Talk to the orchestrator here');
+    expect(html).toContain('Talk to the main boss here');
   });
 });
 
@@ -560,7 +575,9 @@ describe('agent names in the window', () => {
         availableModels={CLAUDE_FALLBACK_MODELS}
       />,
     );
-    expect(html).toMatch(/data-testid="card-name">Sprout</);
+    expect(html).toMatch(
+      /data-testid="card-name">Sprout<span class="agent-role"> · mini boss</,
+    );
     expect(html).toContain('billing');
   });
 
@@ -575,7 +592,9 @@ describe('agent names in the window', () => {
         onToggleSettings={() => {}}
       />,
     );
-    expect(html).toContain('<span class="nav-agent-name">Whirly</span>');
+    expect(html).toContain(
+      '<span class="nav-agent-name">Whirly<span class="agent-role"> · mini boss</span></span>',
+    );
     expect(html).toContain('<span class="nav-agent-task">Fix it</span>');
   });
 });
@@ -605,5 +624,31 @@ describe('appearance settings', () => {
     );
     for (const size of ['90%', '100%', '125%'])
       expect(html).toContain(`>${size}<`);
+  });
+});
+
+describe('the default mode setting', () => {
+  it('says it is the mode new agents and their helpers start in', () => {
+    const html = renderToStaticMarkup(
+      <Settings
+        auth={{ status: 'signed-in' }}
+        settings={{
+          maxAgents: 4,
+          theme: 'system',
+          uiScale: 1,
+          orchestratorModel: 'haiku',
+        }}
+        globalMode="auto"
+        availableModels={CLAUDE_FALLBACK_MODELS}
+      />,
+    );
+    expect(html).toContain(
+      '<span class="setting-name">Default mode for new agents</span>',
+    );
+    expect(html).toContain('data-testid="global-mode"');
+    expect(html).toContain(
+      'New agents and their helpers start in it unless their project sets one.',
+    );
+    expect(html).not.toContain('Global mode');
   });
 });

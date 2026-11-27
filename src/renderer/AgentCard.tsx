@@ -1,3 +1,4 @@
+import { ApprovalSummary } from './ApprovalSummary';
 import { Avatar, avatarState } from './Avatar';
 import { Dropdown } from './Dropdown';
 import { useState } from 'react';
@@ -5,6 +6,7 @@ import {
   EFFORT_LABEL,
   findModelOption,
   modelDisplayName,
+  modelLabel,
   supportedEffortsFor,
   withCurrentModel,
 } from '../shared/models';
@@ -12,9 +14,12 @@ import type {
   AgentStatus,
   AgentView,
   EffortLevel,
+  HelperView,
   Mode,
   ModelOption,
 } from '../shared/types';
+import { MINI_BOSS } from '../shared/agentLook';
+import { moreLabel, shownHelpers, workingOn } from './helperList';
 import {
   AlertIcon,
   MessageIcon,
@@ -37,10 +42,12 @@ const INHERIT = 'inherit';
 const time = (t: number) =>
   new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-// Clicks on the card's own controls, near Allow and Deny, and text
-// selections don't target it.
-const CONTROLS =
-  'button, select, option, label, input, textarea, a, pre, .approval, .confirm, .card-drawer';
+const HELPER_STATUS: Record<HelperView['status'], string> = {
+  working: 'Working',
+  done: 'Done',
+  failed: 'Failed',
+  stopped: 'Stopped',
+};
 
 function statusLabel(status: AgentStatus, hasResult: boolean): string {
   switch (status) {
@@ -65,6 +72,7 @@ export function AgentCard({
   defaultEffort,
   defaultShowControls = false,
   defaultShowLogs = false,
+  inFlow = false,
 }: {
   agent: AgentView;
   // The user is talking to this agent.
@@ -74,6 +82,9 @@ export function AgentCard({
   defaultEffort?: EffortLevel;
   defaultShowControls?: boolean;
   defaultShowLogs?: boolean;
+  // The card sits beside the Flow. There its Talk to it button only starts
+  // talking to its agent, never stops (that would send the chat Home).
+  inFlow?: boolean;
 }) {
   // Bypass waiting for the confirm step: chosen, or as the default the card
   // would go back to (a project set to Bypass in the config file).
@@ -82,6 +93,9 @@ export function AgentCard({
   >(false);
   const [showControls, setShowControls] = useState(defaultShowControls);
   const [showLogs, setShowLogs] = useState(defaultShowLogs);
+  // Its other (and finished) helpers, folded under the latest.
+  const [showHelpers, setShowHelpers] = useState(false);
+  const helpers = shownHelpers(agent, showHelpers);
 
   const hasApproval = agent.approvals.length > 0;
   const isRunning = agent.status === 'working' || agent.status === 'starting';
@@ -95,17 +109,17 @@ export function AgentCard({
         : agent.id
       : undefined;
 
-  // A click on the card talks to this agent; another click stops.
+  // Only its Talk to it button talks to this agent (another press stops):
+  // a click anywhere else on the card, to answer an approval or look at its
+  // settings, must never move the chat.
   const toggleTarget = () =>
     window.api.setTarget(targeted ? undefined : { agent: agent.id });
-  const onCardClick = (event: React.MouseEvent) => {
-    if (stopped) return;
-    if ((event.target as Element).closest(CONTROLS)) return;
-    if (window.getSelection()?.toString()) return;
-    toggleTarget();
-  };
 
+  const modeValue = agent.modeSource === 'agent' ? agent.mode : INHERIT;
   const choose = (value: string) => {
+    // The current choice picked again sends it again (Claude Code may have
+    // turned it off), but never Bypass: that only a new start brings back.
+    if (value === modeValue && agent.mode === 'bypass') return;
     if (value === 'bypass') return setConfirmBypass('bypass');
     if (value === INHERIT && agent.defaultMode === 'bypass')
       return setConfirmBypass('default');
@@ -139,7 +153,9 @@ export function AgentCard({
       ? INHERIT
       : (safeAgentEffort ?? INHERIT);
 
-  const effectiveModelId = resolvedAgentModel ?? resolvedDefaultModel;
+  // Its own model, else the default, else the one its session runs on.
+  const effectiveModelId =
+    resolvedAgentModel ?? resolvedDefaultModel ?? agent.activeModel;
   const effectiveEffort =
     efforts.length > 0 ? (safeAgentEffort ?? usableDefaultEffort) : undefined;
   const modelMetaLabel = effectiveModelId
@@ -168,11 +184,7 @@ export function AgentCard({
 
   const logs = agent.activity.slice(-30).reverse();
   // What it's doing right now: its latest tool call or words.
-  const now = isRunning
-    ? agent.activity
-        .filter((e) => e.kind === 'tool' || e.kind === 'agent')
-        .at(-1)?.text
-    : undefined;
+  const now = workingOn(agent);
 
   return (
     <article
@@ -180,13 +192,12 @@ export function AgentCard({
         hasApproval ? ' needs-approval' : ''
       }${stopped ? ' stopped' : ''}`}
       data-testid={`card-${agent.id}`}
-      onClick={onCardClick}
       title={
-        stopped
-          ? 'This agent has stopped. Start it again to give it more work.'
-          : targeted
-            ? 'Talking to this agent. Click to go back to the orchestrator.'
-            : 'Click to talk to this agent directly.'
+        stopped && agent.restored
+          ? 'Kept from before the app restarted. Write to its chat to go on.'
+          : stopped
+            ? 'This agent has stopped. Start it again to give it more work.'
+            : undefined
       }
     >
       <header className="card-header">
@@ -199,6 +210,7 @@ export function AgentCard({
           />
           <span className="card-name" data-testid="card-name">
             {agent.name}
+            <span className="agent-role"> · {MINI_BOSS}</span>
           </span>
           <span className="project-chip">{agent.project}</span>
           {suffix && <span className="instance-badge">{suffix}</span>}
@@ -214,7 +226,9 @@ export function AgentCard({
             <span className="status-dot" />
             {statusLabel(agent.status, Boolean(agent.lastResult))}
           </span>
-          {!stopped && (
+          {/* In the Flow it shows only while you don't talk to it yet, so it
+              can start talking but never stop. */}
+          {!stopped && !(inFlow && targeted) && (
             <button
               type="button"
               className={`target-toggle${targeted ? ' active' : ''}`}
@@ -237,6 +251,41 @@ export function AgentCard({
         <p className="card-now" data-testid="agent-now" title={now}>
           {now}
         </p>
+      )}
+
+      {(agent.helpers?.length ?? 0) > 0 && (
+        <div className="card-helpers" data-testid="card-helpers">
+          {helpers.shown.map((helper) => (
+            <p
+              key={helper.id}
+              className={`card-helper card-helper--${helper.status}`}
+              title={helper.summary ?? helper.description}
+            >
+              <span className="card-helper-dot" aria-hidden="true" />
+              <span className="card-helper-text">{helper.description}</span>
+              <span className="card-helper-status">
+                {helper.status === 'working'
+                  ? (helper.lastTool ?? 'Working')
+                  : HELPER_STATUS[helper.status]}
+              </span>
+            </p>
+          ))}
+          {(helpers.more > 0 || (showHelpers && helpers.shown.length > 1)) && (
+            <button
+              type="button"
+              className="card-helpers-toggle"
+              onClick={() => setShowHelpers((v) => !v)}
+              aria-expanded={showHelpers}
+              data-testid="toggle-helpers"
+            >
+              {showHelpers
+                ? 'Show less'
+                : helpers.shown.length === 0
+                  ? `${helpers.more} finished helper${helpers.more === 1 ? '' : 's'}`
+                  : moreLabel(helpers.more, helpers.finished)}
+            </button>
+          )}
+        </div>
       )}
 
       {agent.error ? (
@@ -271,16 +320,10 @@ export function AgentCard({
 
       {agent.approvals.map((approval) => (
         <div key={approval.id} className="approval" data-testid="approval">
-          <div className="approval-head">
-            <AlertIcon size={14} className="approval-icon" />
-            <p className="approval-title">Wants to {approval.action}</p>
-          </div>
-          {approval.extras && (
-            <p className="extras" data-testid="approval-extras">
-              With {approval.extras}
-            </p>
-          )}
-          <pre data-testid="approval-full">{approval.full}</pre>
+          <ApprovalSummary
+            approval={approval}
+            icon={<AlertIcon size={14} className="approval-icon" />}
+          />
           <div className="approval-actions">
             <button
               type="button"
@@ -307,7 +350,18 @@ export function AgentCard({
       ))}
 
       <footer className="card-footer">
-        {stopped ? (
+        {stopped && agent.restored ? (
+          // From before the app restarted: a message in its chat goes on
+          // with the conversation.
+          <button
+            type="button"
+            className="card-footer-btn"
+            onClick={() => window.api.setTarget({ project: agent.project })}
+            data-testid="open-chat"
+          >
+            <span>Open chat</span>
+          </button>
+        ) : stopped ? (
           <button
             type="button"
             className="card-footer-btn"
@@ -348,8 +402,9 @@ export function AgentCard({
               <Dropdown
                 size="sm"
                 label={`${agent.name} mode`}
-                value={agent.modeSource === 'agent' ? agent.mode : INHERIT}
+                value={modeValue}
                 onChange={choose}
+                allowSame
                 options={[
                   {
                     value: INHERIT,
@@ -377,7 +432,7 @@ export function AgentCard({
                   },
                   ...models.map((model) => ({
                     value: model.id,
-                    label: model.name,
+                    label: modelLabel(model, agent.mode),
                   })),
                 ]}
                 testId="agent-model"
@@ -450,7 +505,7 @@ export function AgentCard({
                 data-testid="stop-agent"
               >
                 <StopIcon size={12} />
-                <span>Stop subagent</span>
+                <span>Stop mini boss</span>
               </button>
             </div>
           )}

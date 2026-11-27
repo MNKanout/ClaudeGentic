@@ -1,4 +1,4 @@
-"""Voice Orchestrator's local voice process.
+"""ClaudeGentic's local voice process.
 
 Electron main starts it with `uv run python bot.py` and these environment
 variables:

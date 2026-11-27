@@ -60,6 +60,11 @@
   --radius-md: 10px;
   --radius-lg: 12px;
   --transition: 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* The app's top bar: the sidebar's, the middle's and the chat's headers,
+     one height so they read as one bar. Keep it equal to TOP_BAR_HEIGHT in
+     src/main/windowChrome.ts, which centres the Mac window buttons in it. */
+  --top-bar-h: 52px;
 }
 
 /* Aurora, dark: neon violet and teal on blue-black. */
@@ -221,17 +226,171 @@ code {
 /* ---------- 3-Pane Shell ---------- */
 
 .layout {
+  --sidebar-w: 236px;
+  --chat-w: 390px;
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr) 390px;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--chat-w);
+  position: relative;
   height: 100vh;
   overflow: hidden;
   background: var(--bg-canvas);
+  transition: grid-template-columns 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 @media (max-width: 1120px) {
   .layout {
-    grid-template-columns: 210px minmax(0, 1fr) 340px;
+    --sidebar-w: 210px;
+    --chat-w: 340px;
   }
+}
+
+/* Folded side panels: the middle gets the whole window. */
+.layout.sidebar-folded {
+  --sidebar-w: 0px;
+}
+
+.layout.chat-folded {
+  --chat-w: 0px;
+}
+
+.layout > .sidebar,
+.layout > .transcript {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.layout.sidebar-folded > .sidebar,
+.layout.chat-folded > .transcript {
+  visibility: hidden;
+  border: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout {
+    transition: none;
+  }
+}
+
+/* ---------- Top bar ---------- */
+
+.top-bar {
+  height: var(--top-bar-h);
+  flex-shrink: 0;
+}
+
+/* On a Mac the window has no title bar of its own: the top bar moves the
+   window (and a double-click on it zooms it, as macOS does), and the
+   window buttons sit at its left. */
+.blended-bar .top-bar {
+  -webkit-app-region: drag;
+}
+
+/* What's clickable in the bar stays clickable. Menus and lists that open
+   over the bar too: the system decides where a drag starts before the page
+   sees the click, so anything over a drag area must say it isn't one. */
+.blended-bar
+  .top-bar
+  :is(
+    button,
+    input,
+    select,
+    textarea,
+    a,
+    label,
+    summary,
+    [role='button'],
+    [role='tab'],
+    [role='radio'],
+    [role='switch'],
+    [role='checkbox']
+  ),
+.blended-bar
+  :is([role='menu'], [role='listbox'], .dropdown, .segmented, .slash-menu) {
+  -webkit-app-region: no-drag;
+}
+
+/* Room for the window buttons: in the sidebar's bar, or the middle's when
+   the sidebar is folded away. In full screen macOS hides the buttons. They
+   are placed in the window's own points, which don't grow with the UI size
+   (the page's zoom, --ui-scale, set on .layout), so the room is divided by
+   it to stay the same on screen. */
+.layout.blended-bar:not(.full-screen) .sidebar-brand,
+.layout.blended-bar.sidebar-folded:not(.full-screen) .workspace-header {
+  padding-left: calc(80px / var(--ui-scale, 1));
+}
+
+/* The sign-in screen has no bar: the space around the card moves the
+   window. */
+.login-screen.blended-bar {
+  -webkit-app-region: drag;
+}
+
+.login-screen.blended-bar .login-card {
+  -webkit-app-region: no-drag;
+}
+
+/* The lines between the panels, to drag. Out of the grid: each sits on its
+   panel's edge, with a wider hit area than the thin line it shows. Under
+   dropdown menus (z-index 50), over the code editor. The hit area reaches
+   only rightwards from the border: scrollbars sit on the right edge of the
+   sidebar and of the middle (the code editor's too), just left of each
+   border, and grabbing one should scroll, not resize. */
+.panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 30;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+/* 1px back, onto the sidebar's own border (inside its column), so the
+   visible line is grabbable too; the scrollbar sits inside that border. */
+.panel-resizer--sidebar {
+  left: var(--sidebar-w);
+  transform: translateX(-1px);
+}
+
+.panel-resizer--chat {
+  left: calc(100% - var(--chat-w));
+}
+
+.panel-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--transition);
+}
+
+.panel-resizer:hover::after,
+.panel-resizer:focus-visible::after,
+.panel-resizer.dragging::after {
+  opacity: 1;
+}
+
+/* While dragging: the panels follow the pointer at once, nothing gets
+   selected, and the cursor stays the resize one over anything. */
+.panel-resizing .layout {
+  transition: none;
+}
+
+.panel-resizing,
+.panel-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+/* The resize lines cross the top bar: there they resize, not move the
+   window. */
+.blended-bar .panel-resizer {
+  -webkit-app-region: no-drag;
 }
 
 /* ---------- Left Sidebar ---------- */
@@ -246,17 +405,17 @@ code {
 }
 
 .sidebar-brand {
-  padding: 16px 14px 12px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
 }
 
 .brand-row {
   display: flex;
   align-items: center;
   gap: 9px;
+  min-width: 0;
 }
 
 .brand-mark {
@@ -266,9 +425,9 @@ code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
+  background: #0b0e1f;
   color: var(--accent);
-  border: 1px solid var(--accent-ring);
+  border: 1px solid rgba(157, 123, 255, 0.35);
   flex-shrink: 0;
 }
 
@@ -277,13 +436,19 @@ code {
   font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
+/* Under the bar, so the bar keeps one height across the window. */
 .brand-provider {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  padding: 10px 14px 0;
 }
 
 .provider-chip {
@@ -360,6 +525,46 @@ button.nav-empty:hover {
 .nav-add:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.nav-add.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* New chat: the plugins agents may use, and a chat without one. */
+.nav-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 6px 8px;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.nav-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: left;
+}
+
+.nav-menu-item:hover {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.nav-menu-note {
+  margin: 4px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .nav-problem {
@@ -602,12 +807,168 @@ button.nav-empty:hover {
   box-shadow: 0 0 0 2px var(--warn-soft);
 }
 
+/* A waiting request in one line, under its agent (or its folded project):
+   what it wants, then small Allow and Deny buttons. Small enough for the
+   narrow sidebar: the words give way (with "…"), the buttons don't. */
+.nav-agent-entry {
+  display: flex;
+  flex-direction: column;
+}
+
+.nav-approval-folded {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 4px 22px;
+}
+
+.nav-approval {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  margin: 1px 0 2px;
+  padding: 2px 2px 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+}
+
+.nav-approval .avatar {
+  flex-shrink: 0;
+  margin: -2px 0;
+}
+
+.nav-approval-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+/* The agent's own words: a quote, never the app's. */
+.nav-approval-purpose {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+/* What the app spotted the call may touch. */
+.nav-approval-effects {
+  margin: 0 0 2px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.nav-approval-allow,
+.nav-approval-deny {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  border-radius: 5px;
+}
+
+.nav-approval-allow {
+  background: var(--ok);
+  color: var(--on-ok);
+}
+
+.nav-approval-allow:hover {
+  filter: brightness(1.08);
+}
+
+.nav-approval-deny {
+  background: var(--bg-panel);
+  color: var(--bad);
+  border-color: var(--bad-border);
+}
+
+.nav-approval-deny:hover {
+  background: var(--bad-soft);
+}
+
+.nav-approval-more {
+  align-self: flex-start;
+  margin: 0 0 2px 4px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.nav-approval-more:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
 .sidebar-footer {
   padding: 10px 10px 12px;
   border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Usage meters under Settings: context, 5-hour and weekly, in the theme's
+   colors (amber, then red, as a limit gets close). */
+.usage-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px 4px 0;
+}
+
+.usage-meter {
+  display: grid;
+  grid-template-columns: 50px 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.usage-label {
+  white-space: nowrap;
+}
+
+.usage-track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.usage-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--gradient-accent);
+  box-shadow: 0 0 6px var(--accent-ring);
+  transition: width 300ms ease;
+}
+
+.usage-meter--warn .usage-fill {
+  background: var(--warn);
+  box-shadow: none;
+}
+
+.usage-meter--alarm .usage-fill {
+  background: var(--bad);
+  box-shadow: none;
+}
+
+.usage-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
 }
 
 .settings-nav-btn {
@@ -648,7 +1009,7 @@ button.nav-empty:hover {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 24px;
+  padding: 0 24px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   flex-shrink: 0;
@@ -806,16 +1167,29 @@ button.nav-empty:hover {
 
 .card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
+/* Name, role and project on one line; when the card is narrow, the badges
+   on the right drop to the next line instead of covering them. */
 .card-identity {
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.card-identity .card-name {
+  white-space: nowrap;
+}
+
+.card-identity .project-chip {
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .project-chip {
@@ -845,6 +1219,7 @@ button.nav-empty:hover {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .status {
@@ -988,23 +1363,31 @@ button.nav-empty:hover {
 
 .approval-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
 }
 
 .approval-icon {
   color: var(--warn);
   flex-shrink: 0;
+  margin-top: 1px;
 }
 
+/* One line, however narrow the panel: the full text is in its tooltip. */
 .approval-title {
+  flex: 1;
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.approval .extras {
+.approval .extras,
+.thread-approval .extras {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
@@ -1012,7 +1395,49 @@ button.nav-empty:hover {
   overflow-wrap: anywhere;
 }
 
-.approval pre {
+/* The agent's own words: a quote, never the app's. */
+.approval-purpose {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* What the call may touch, worked out by the app. */
+.approval-effects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.approval-effect {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-border);
+  background: var(--bg-panel);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.approval-call summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.approval-call summary:hover {
+  color: var(--text-primary);
+}
+
+.approval-call[open] summary {
+  margin-bottom: 6px;
+}
+
+.approval-call pre {
   margin: 0;
   max-height: 180px;
   overflow: auto;
@@ -1425,12 +1850,16 @@ button.danger:hover:not(:disabled) {
 }
 
 .transcript-header {
-  padding: 14px 18px 12px;
+  display: flex;
+  align-items: center;
+  padding: 0 18px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .transcript-title-row {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1767,6 +2196,83 @@ button.danger:hover:not(:disabled) {
   color: var(--text-muted);
 }
 
+/* The slash command menu: "/" at the start of the chat box lists the
+   commands, just above it. */
+.composer-form {
+  position: relative;
+}
+
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 50;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-elevated);
+  animation: dropdown-in-up 120ms ease-out;
+}
+
+.slash-menu-hint {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.slash-menu-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: calc(6 * 44px);
+  overflow-y: auto;
+}
+
+.slash-option {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.slash-option.active {
+  background: var(--bg-hover);
+}
+
+.slash-option-name {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.slash-option.active .slash-option-name {
+  color: var(--accent);
+}
+
+.slash-option-hint {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.slash-option-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slash-menu {
+    animation: none;
+  }
+}
+
 /* An agent's conversation in the chat pane. */
 .message.agent .message-bubble {
   border-color: var(--border-subtle);
@@ -1793,24 +2299,13 @@ button.danger:hover:not(:disabled) {
 
 .thread-approval {
   align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: var(--radius-md, 10px);
   border: 1px solid var(--warn-border);
   background: var(--warn-soft);
-}
-
-.thread-approval-title {
-  margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--warn);
-}
-
-.thread-approval pre {
-  margin: 0 0 8px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 11.5px;
 }
 
 /* ---------- Login Screen ---------- */
@@ -1853,9 +2348,9 @@ button.danger:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
+  background: #0b0e1f;
   color: var(--accent);
-  border: 1px solid var(--accent-ring);
+  border: 1px solid rgba(157, 123, 255, 0.35);
 }
 
 .login-eyebrow {
@@ -2539,8 +3034,11 @@ button.danger:hover:not(:disabled) {
   background: var(--gradient-accent);
 }
 
+/* The voice waveform in the theme's own purple: the teal second accent
+   read as green next to the rest of the app. */
 .recording-bars > span {
-  background: var(--accent-2);
+  background: var(--accent);
+  box-shadow: 0 0 4px var(--accent-ring);
 }
 
 .nav-item.active::before {
@@ -2770,4 +3268,841 @@ button.danger:hover:not(:disabled) {
 .setting-control-stack > .stepper,
 .setting-control-stack > .dropdown {
   align-self: flex-start;
+}
+
+/* ---------- Plugins view (like VS Code's Extensions) ---------- */
+
+.plugins {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(260px, 320px) 1fr;
+}
+
+.plugins-list {
+  min-height: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  padding: 10px 8px 16px;
+}
+
+.plugins-search {
+  display: flex;
+  gap: 6px;
+  padding: 0 4px 6px;
+}
+
+.plugins-search input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.plugins-search input:focus {
+  box-shadow: var(--glow);
+}
+
+.plugins-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  color: var(--text-muted);
+}
+
+.plugins-refresh:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.plugins-section {
+  margin-top: 8px;
+}
+
+.plugins-section-title {
+  margin: 8px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.plugins-count {
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-2);
+}
+
+.plugin-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+
+.plugin-row:hover {
+  background: var(--bg-hover);
+}
+
+.plugin-row.active {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-ring);
+}
+
+.plugin-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plugin-row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plugin-version {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-row-subtitle {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.plugin-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.plugin-badge--on {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.plugin-badge--off {
+  background: var(--idle-soft);
+  color: var(--text-secondary);
+}
+
+.plugin-badge--browser {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.plugin-badge--key {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.plugin-tile {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--gradient-accent);
+  color: var(--on-accent);
+  font-size: 14px;
+  font-weight: 700;
+  object-fit: cover;
+}
+
+.plugin-tile--large {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  font-size: 24px;
+}
+
+.plugin-tile--server {
+  background: var(--bg-elevated);
+  color: var(--accent-2);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.plugin-tile--builtin {
+  background: var(--bg-elevated);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.plugins-details {
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg-panel);
+}
+
+.plugin-details {
+  max-width: 760px;
+  padding: 22px 26px 32px;
+}
+
+.plugin-details-head {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.plugin-details-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.plugin-details-meta {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.plugin-details-desc {
+  margin: 16px 0 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.plugins-note {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-ring);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Whether this app's agents may use a plugin, with its switch. */
+.plugin-access {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.plugin-access-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.plugin-access-title {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plugin-access .plugin-hint {
+  margin: 0;
+}
+
+.plugin-access .plugin-hint + .plugin-hint,
+.plugin-access-row + .plugin-hint {
+  margin-top: 8px;
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--accent-soft);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.switch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition:
+    transform 0.15s ease,
+    background 0.15s ease;
+}
+
+.switch--on {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 12px var(--accent-ring);
+}
+
+.switch--on .switch-knob {
+  transform: translateX(16px);
+  background: #fff;
+}
+
+/* An online server's sign-in, under its line in a plugin's details. */
+.server-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.server-account-button {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.server-account-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.server-account-button--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 0 10px var(--accent-ring);
+}
+
+.server-account-button--primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: #fff;
+}
+
+.server-account-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.server-account-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--warn);
+}
+
+.plugin-details-section {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.plugin-details-section .plugins-section-title {
+  margin: 0 0 8px;
+}
+
+.plugin-hint {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.plugin-server {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 0;
+}
+
+.plugin-server + .plugin-server {
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.plugin-server-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plugin-server-runs {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.plugin-parts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-parts li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12.5px;
+}
+
+.plugin-parts code {
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.plugin-parts span {
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.plugin-folder {
+  margin: 22px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.plugins-empty {
+  margin: 24px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+/* The buttons that fold the side panels, at the ends of the top bar. */
+.panel-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--text-muted);
+}
+
+.panel-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.panel-toggle[aria-pressed='false'] {
+  color: var(--accent);
+}
+
+.workspace-heading {
+  flex: 1;
+}
+
+/* An inner list (plugins, code files) folded to a thin strip. */
+.plugins.plugins--list-folded,
+.code-view.code-view--tree-folded {
+  grid-template-columns: 40px 1fr;
+}
+
+.fold-strip {
+  display: flex;
+  justify-content: center;
+  padding-top: 8px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+
+.code-tree-actions {
+  display: inline-flex;
+  gap: 2px;
+}
+
+/* The Agents view's Flow: you, the main boss, the leads and their helpers.
+   A link moves (dots down for work handed down, up for results coming back)
+   and an agent at work glows. */
+.agents-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+/* The Flow, with the picked lead's card beside it, or under it when the
+   middle is narrow. The Flow scrolls sideways rather than push the card
+   out of sight. */
+.flow-layout {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.flow {
+  flex: 1 1 360px;
+  min-width: 0;
+  overflow: auto;
+  padding: 8px 0 24px;
+}
+
+.flow-panel {
+  flex: 0 1 340px;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.flow-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.flow-svg {
+  display: block;
+  margin: 0 auto;
+  overflow: visible;
+}
+
+.flow-link {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.flow-link--active {
+  stroke: var(--accent-ring);
+  stroke-width: 2.5;
+}
+
+.flow-link--down,
+.flow-link--up {
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-dasharray: 2 10;
+  animation: flow-move 0.8s linear infinite;
+  filter: drop-shadow(0 0 4px var(--accent-ring));
+}
+
+.flow-link--up {
+  stroke: var(--accent-2);
+  animation-direction: reverse;
+}
+
+@keyframes flow-move {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+
+.flow-node {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+}
+
+button.flow-node {
+  cursor: pointer;
+}
+
+button.flow-node:hover {
+  border-color: var(--accent);
+}
+
+.flow-node--you {
+  justify-content: center;
+  border-radius: 999px;
+}
+
+.flow-node--boss {
+  border-color: var(--accent-ring);
+}
+
+.flow-node--helper {
+  padding: 4px 8px;
+  border-radius: 10px;
+}
+
+.flow-node--active {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 1px var(--accent-ring),
+    0 0 14px var(--accent-ring);
+  animation: flow-glow 1.6s ease-in-out infinite;
+}
+
+.flow-node--waiting {
+  border-color: var(--warn-border);
+  box-shadow: 0 0 12px var(--warn-soft);
+}
+
+.flow-node--stopped {
+  opacity: 0.55;
+}
+
+.flow-node--selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@keyframes flow-glow {
+  50% {
+    box-shadow:
+      0 0 0 1px var(--accent-ring),
+      0 0 24px var(--accent-ring);
+  }
+}
+
+.flow-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.flow-you,
+.flow-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.flow-name,
+.flow-project,
+.flow-sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A lead's project (or chat), on its own line under its name and role. */
+.flow-project {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.flow-name--helper {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.flow-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* The banner: what a lead or helper is on right now, in one line. */
+.flow-now {
+  color: var(--text-secondary);
+}
+
+/* "· mini boss" after an agent's name: its role, quieter than the name. */
+.agent-role {
+  font-size: 0.85em;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* A lead's permission mode, on its own line so it never gets cut off. */
+.flow-mode {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.flow-mode--bypass {
+  color: var(--bad);
+  background: var(--bad-soft);
+  border-color: var(--bad-border);
+}
+
+/* A lead's mode and model, side by side, on the third line of its node. */
+.flow-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.flow-meta .flow-mode {
+  margin-top: 0;
+}
+
+.flow-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+}
+
+.flow-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.flow-node--active .flow-dot {
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+}
+
+.flow-more {
+  fill: var(--text-muted);
+  font-size: 12px;
+}
+
+/* A card's helpers: the latest working one, the rest folded. */
+.card-helpers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 2px;
+}
+
+.card-helper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.card-helper-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.card-helper--working .card-helper-dot {
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent-ring);
+}
+
+.card-helper-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-helper-status {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.card-helpers-toggle {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.card-helpers-toggle:hover {
+  color: var(--accent);
+  border-color: var(--accent-ring);
+}
+
+/* Under a lead: "+N more" to show its other (and finished) helpers. */
+.flow-more-btn {
+  width: 100%;
+  height: 24px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.flow-more-btn:hover {
+  border-color: var(--accent-ring);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-link--down,
+  .flow-link--up,
+  .flow-node--active {
+    animation: none;
+  }
 }

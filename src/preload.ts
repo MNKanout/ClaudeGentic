@@ -5,6 +5,7 @@ import type { AppState, RendererApi } from './shared/types';
 
 const api: RendererApi = {
   send: (text) => ipcRenderer.send('send', text),
+  runCommand: (name, args) => ipcRenderer.send('run-command', name, args),
   getState: () => ipcRenderer.invoke('get-state'),
   onState: (callback) => {
     const listener = (_event: unknown, state: AppState) => callback(state);
@@ -21,11 +22,21 @@ const api: RendererApi = {
     return () => ipcRenderer.removeListener('dictation', listener);
   },
   saveSettings: (change) => ipcRenderer.send('save-settings', change),
+  listPlugins: () => ipcRenderer.invoke('list-plugins'),
+  allowPlugin: (id: string, allowed: boolean) =>
+    ipcRenderer.invoke('allow-plugin', id, allowed),
+  signInPluginServer: (id: string, server: string) =>
+    ipcRenderer.invoke('sign-in-plugin-server', id, server),
+  signOutPluginServer: (id: string, server: string) =>
+    ipcRenderer.invoke('sign-out-plugin-server', id, server),
+  checkPluginServer: (id: string, server: string) =>
+    ipcRenderer.invoke('check-plugin-server', id, server),
   setOrchestratorModel: (model, effort) =>
     ipcRenderer.send('set-orchestrator-model', model ?? null, effort),
   setAgentModel: (project, model, effort) =>
     ipcRenderer.send('set-agent-model', project, model ?? null, effort),
   addProject: () => ipcRenderer.invoke('add-project'),
+  addChat: (plugin: string | null) => ipcRenderer.invoke('add-chat', plugin),
   removeProject: (name) => ipcRenderer.send('remove-project', name),
   listFiles: (project, dir) => ipcRenderer.invoke('list-files', project, dir),
   readFile: (project, file) => ipcRenderer.invoke('read-file', project, file),
@@ -39,6 +50,11 @@ const api: RendererApi = {
     ),
   answerApproval: (project, id, allow) =>
     ipcRenderer.send('answer-approval', project, id, allow),
+  onRequestChime: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('request-chime', listener);
+    return () => ipcRenderer.removeListener('request-chime', listener);
+  },
   setTarget: (target) => ipcRenderer.send('set-target', target ?? null),
   stopAgent: (agentId) => ipcRenderer.send('stop-agent', agentId),
   restartAgent: (agentId) => ipcRenderer.send('restart-agent', agentId),

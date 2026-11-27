@@ -11,6 +11,9 @@ export type ModelOption = {
   // Supported thinking/effort levels for this model; empty/undefined if fixed
   // or unsupported.
   efforts?: EffortLevel[];
+  // Whether it can run Auto mode, when Claude Code says (it turns Auto off
+  // on a model that can't).
+  supportsAutoMode?: boolean;
 };
 
 export type AuthStatus =
@@ -53,22 +56,53 @@ export type ApprovalView = {
   // A shell command's other fields ("run_in_background: true"), shown
   // apart so they can't scroll out of sight.
   extras?: string;
+  // Why Claude Code asked, in short ("Reads outside the working
+  // directories are blocked…"), when it says. Never spoken.
+  reason?: string;
+  // The short card's first line: what it is ("Shell command", "Job Agento
+  // · save cv") and what it's for, in the agent's own words (its
+  // description: model text, shown as a quote, never spoken).
+  kind?: string;
+  purpose?: string;
+  // The second line: what it may touch, worked out by the app from the
+  // call itself ("uses the internet", "edits src/x.ts"). Empty never
+  // means safe.
+  effects?: string[];
   time: number;
 };
 
 // One line of an agent's activity. kind says who it is from, so the chat pane
 // can show the agent's conversation: the task and your messages, the
 // orchestrator's, the agent's replies, its tool calls, and the rest.
-export type ActivityKind =
-  | 'task'
-  | 'you'
-  | 'orchestrator'
-  | 'agent'
-  | 'tool'
-  | 'result'
-  | 'error'
-  | 'note';
+export const ACTIVITY_KINDS = [
+  'task',
+  'you',
+  'orchestrator',
+  'agent',
+  'tool',
+  'result',
+  'error',
+  'note',
+] as const;
+export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
 export type ActivityEntry = { time: number; text: string; kind?: ActivityKind };
+
+// A helper an agent (a lead) started: Claude Code's own sub agent, working
+// in the same folder and handing its full result back to the lead.
+export type HelperView = {
+  id: string;
+  // What the lead asked it to do (its short description).
+  description: string;
+  // Its kind ("general-purpose", or a plugin's agent like "jobagento:cvWriter").
+  type?: string;
+  status: 'working' | 'done' | 'failed' | 'stopped';
+  startedAt: number;
+  endedAt?: number;
+  // Its last step, while working ("Read", "WebFetch").
+  lastTool?: string;
+  // How it ended, in a line.
+  summary?: string;
+};
 
 export type AgentView = {
   // Unique agent/subagent identifier (for the first agent in a project this
@@ -91,8 +125,22 @@ export type AgentView = {
   // The mode it would have without its own override.
   defaultMode: Mode;
   model?: string;
+  // The model its session reports it runs on (when no model is picked, the
+  // default Claude Code chose).
+  activeModel?: string;
   effort?: EffortLevel;
   approvals: ApprovalView[];
+  // The helpers it started, newest last (finished ones are kept for a while).
+  helpers?: HelperView[];
+  // When the orchestrator last handed it work, and when its report last went
+  // up to the orchestrator (the Flow view's moving links).
+  lastOrder?: number;
+  lastReport?: number;
+  // How full its context is, 0 to 100, as of its last turn.
+  contextPercent?: number;
+  // A chat's lead from before the app restarted: nothing runs, its thread
+  // is kept, and a message to its chat continues the conversation.
+  restored?: true;
 };
 
 export type TranscriptEntry = {
@@ -114,7 +162,15 @@ export type VoiceState = {
 
 // A project the user added: a folder anywhere, which its agents are locked
 // inside. name is the folder's name (with its parent's when two clash).
-export type ProjectInfo = { name: string; path: string; missing?: boolean };
+export type ProjectInfo = {
+  name: string;
+  path: string;
+  missing?: boolean;
+  // A chat: not a folder the user added but one the app made for it, in
+  // ~/.claude/claudegentic, for a plugin (its id) or none.
+  chat?: true;
+  plugin?: string;
+};
 
 // The code view: a project's files and what changed since the last commit.
 export type FileEntry = {
@@ -142,6 +198,18 @@ export type FileView = {
 // (its latest running agent, or a new one), or one agent.
 export type ChatTarget = { project: string } | { agent: string };
 
+// A slash command the chat box offers (/compact, a plugin's command), as
+// main lets it run: only the ones it allows are ever sent to the window.
+export type SlashCommandView = {
+  // Without the slash ("compact", "jobagento:find-and-apply").
+  name: string;
+  description: string;
+  // What it takes after its name ("<file>"), if anything.
+  argumentHint?: string;
+  // Other names that run it ("cost" for usage).
+  aliases?: string[];
+};
+
 export type AppState = {
   auth: AuthState;
   // The projects the user added, in the order they were added.
@@ -149,6 +217,8 @@ export type AppState = {
   agents: AgentView[];
   transcript: TranscriptEntry[];
   orchestratorBusy: boolean;
+  // What it's answering: the user's words, or a lead's report.
+  orchestratorTurn?: 'user' | 'report';
   voice: VoiceState;
   // Whether the user turned voice on (it starts off). Off: no microphone, no
   // speech, no voice process.
@@ -170,9 +240,28 @@ export type AppState = {
   target?: ChatTarget;
   // Why the last message to it wasn't delivered (shown in its conversation).
   targetNotice?: string;
-  // A problem with ~/.voice-orchestrator/config.json (the defaults are used).
+  // The slash commands the chat box may run for whom it talks to: its
+  // running agent's, or Home's. None: no agent runs for it, or its commands
+  // aren't listed yet.
+  commands?: SlashCommandView[];
+  // A problem with ~/.claudegentic/config.json (the defaults are used).
   configError?: string;
+  // How full the orchestrator's context is (0 to 100), as of its last turn.
+  homeContext?: number;
+  // The plan's 5-hour and weekly usage, as of the last turn anywhere.
+  planUsage?: PlanUsage;
+  // On a Mac the window has no title bar of its own: the app's top bar moves
+  // the window, and the window buttons sit at its left. Not set: the
+  // system's normal frame.
+  blendedBar?: boolean;
+  // The window fills the screen. macOS hides the window buttons then, so
+  // the top bar needn't leave room for them.
+  fullScreen?: boolean;
 };
+
+// One usage limit: how much is used (0 to 100), and when it starts over.
+export type UsageWindow = { percent: number; resetsAt?: number };
+export type PlanUsage = { fiveHour?: UsageWindow; weekly?: UsageWindow };
 
 // The most agents the Settings panel lets run at once. Each one is a Claude
 // Code process, so too many can exhaust the Mac's memory.
@@ -208,12 +297,92 @@ export type SettingsChange = {
   agentEffort?: EffortLevel | null;
 };
 
+// --- The Plugins view (what's installed in the user's Claude Code) ---------
+
+// A tool server (MCP): a local program the CLI starts, or an online service.
+// Never its keys, tokens, environment or headers: only whether it uses one.
+export type ToolServerView = {
+  name: string;
+  kind: 'local' | 'online';
+  // Local: the program it runs ("python3 scripts/playwright_mcp.py").
+  // Online: its address, without any query string.
+  runs: string;
+  usesKey?: boolean;
+  // It looks like it opens and controls a web browser (Playwright and such).
+  browser?: boolean;
+  // Standalone servers: "All folders", or the one folder it's set up for.
+  scope?: string;
+  // An online server of a plugin agents may use: whether the app holds a
+  // sign-in for it (the login itself never leaves the main process).
+  signIn?: 'signed-in' | 'signed-out';
+};
+
+// Whether an online server answers with the app's sign-in.
+export type ServerCheck =
+  | { status: 'connected'; tools: number }
+  | { status: 'needs-sign-in' }
+  | { status: 'failed'; reason: string };
+
+export type PluginPart = { name: string; description?: string };
+
+// Whether agents in this app may use a plugin: allowed by the user, or
+// allowed before it changed (an update), which asks again.
+export type PluginAccess = 'allowed' | 'changed';
+
+export type PluginView = {
+  // As Claude Code knows it: "jobagento@jobagento".
+  id: string;
+  name: string;
+  displayName: string;
+  version?: string;
+  description?: string;
+  author?: string;
+  homepage?: string;
+  marketplace: string;
+  // Whether it's turned on in the user's Claude Code (not in this app).
+  enabledInClaudeCode: boolean;
+  // Whether this app's agents may use it. None: not allowed.
+  access?: PluginAccess;
+  // A data: URL of its own icon, if it ships one.
+  icon?: string;
+  // Where it's installed, with ~ for the home folder.
+  folder: string;
+  skills: PluginPart[];
+  commands: PluginPart[];
+  agents: PluginPart[];
+  // The events its hooks run on ("PreToolUse").
+  hooks: string[];
+  servers: ToolServerView[];
+  // Part of it couldn't be read.
+  problem?: string;
+};
+
+export type BuiltInToolView = {
+  name: string;
+  description: string;
+  // What it can reach from an agent in this app.
+  reach: string;
+};
+
+export type PluginInventory = {
+  plugins: PluginView[];
+  // Tool servers added to Claude Code outside any plugin.
+  servers: ToolServerView[];
+  builtIn: BuiltInToolView[];
+  // Claude Code's plugin list couldn't be read.
+  problem?: string;
+};
+
 // Where the renderer reaches the voice process, and the secret it must send.
 export type VoiceConnectInfo = { url: string; secret: string };
 
 // The narrow API the preload script exposes to the renderer as `window.api`.
 export type RendererApi = {
   send(text: string): void;
+  // A slash command the user typed in the chat box (name without the
+  // slash), for whom it talks to. The only way one runs: whatever send()
+  // carries goes as plain text.
+  runCommand(name: string, args: string): void;
   getState(): Promise<AppState>;
   onState(callback: (state: AppState) => void): () => void;
   getVoiceConnectInfo(): Promise<VoiceConnectInfo | undefined>;
@@ -228,6 +397,19 @@ export type RendererApi = {
   // The Settings panel saves maxAgents and the model/effort
   // defaults. Projects are added with addProject.
   saveSettings(change: SettingsChange): void;
+  // What's installed in the user's Claude Code (read-only).
+  listPlugins(): Promise<PluginInventory>;
+  // Let agents use a plugin (after the Mac's own confirmation) or stop.
+  // Resolves to whether it changed.
+  allowPlugin(id: string, allowed: boolean): Promise<boolean>;
+  // Sign in to an allowed plugin's online server (opens the browser), sign
+  // out, or check that it answers.
+  signInPluginServer(
+    id: string,
+    server: string,
+  ): Promise<{ ok: true } | { error: string }>;
+  signOutPluginServer(id: string, server: string): Promise<boolean>;
+  checkPluginServer(id: string, server: string): Promise<ServerCheck>;
   // Live-switch the orchestrator's model and/or effort from the chat bar.
   setOrchestratorModel(
     model: string | undefined,
@@ -242,6 +424,9 @@ export type RendererApi = {
   // Opens the folder dialog to add a project. Resolves to why the folder was
   // refused, if it was.
   addProject(): Promise<string | undefined>;
+  // A new chat for an allowed plugin (its id), or without one (null); for
+  // a plugin that has its chat already, that one. Resolves to its name.
+  addChat(plugin: string | null): Promise<{ name: string } | { error: string }>;
   // Stops the project's agents and removes it from the list.
   removeProject(name: string): void;
   // The code view, read-only: a folder's entries, a file (now and in the
@@ -259,6 +444,9 @@ export type RendererApi = {
     confirmed?: boolean,
   ): void;
   answerApproval(project: string, id: string, allow: boolean): void;
+  // A new approval request is waiting: the window plays a short chime
+  // (main sends at most one every few seconds). Returns the unsubscribe.
+  onRequestChime(callback: () => void): () => void;
   // Talk to this project or agent instead of the orchestrator; undefined:
   // back to Home.
   setTarget(target: ChatTarget | undefined): void;

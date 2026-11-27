@@ -20,6 +20,7 @@ export function Dropdown({
   onChange,
   testId,
   size = 'md',
+  allowSame = false,
 }: {
   // What it is, for screen readers ("Agent model").
   label: string;
@@ -28,6 +29,9 @@ export function Dropdown({
   onChange: (value: string) => void;
   testId?: string;
   size?: 'sm' | 'md';
+  // Picking the current choice again calls onChange too (an agent's mode:
+  // picking it again sends it again after Claude Code turned it off).
+  allowSame?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [up, setUp] = useState(false);
@@ -57,7 +61,7 @@ export function Dropdown({
   const pick = (index: number) => {
     const option = options[index];
     close();
-    if (option && option.value !== value) onChange(option.value);
+    if (option && (allowSame || option.value !== value)) onChange(option.value);
   };
 
   useEffect(() => {

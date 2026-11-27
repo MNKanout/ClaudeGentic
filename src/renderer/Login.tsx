@@ -1,22 +1,33 @@
 import type { AuthState } from '../shared/types';
-import { SparkleIcon, WaveformIcon } from './icons';
+import { BrandMark, SparkleIcon } from './icons';
 
-export function Login({ auth }: { auth: AuthState }) {
+export function Login({
+  auth,
+  blendedBar = false,
+}: {
+  auth: AuthState;
+  // The window has no title bar of its own (a Mac): the space around the
+  // card moves the window instead.
+  blendedBar?: boolean;
+}) {
   const busy = auth.status === 'checking' || auth.status === 'signing-in';
 
   return (
-    <main className="login-screen" data-testid="login-screen">
+    <main
+      className={`login-screen${blendedBar ? ' blended-bar' : ''}`}
+      data-testid="login-screen"
+    >
       <section className="login-card" aria-labelledby="login-title">
         <div className="login-brand">
           <span className="login-mark" aria-hidden="true">
-            <WaveformIcon size={20} />
+            <BrandMark size={22} />
           </span>
-          <span className="login-eyebrow">Voice Orchestrator</span>
+          <span className="login-eyebrow">ClaudeGentic</span>
         </div>
         <h1 id="login-title">Sign in with your Claude subscription</h1>
         <p className="login-copy">
-          Voice Orchestrator runs coding agents with its own Claude sign-in. It
-          never uses paid API keys and never changes your global Claude login.
+          ClaudeGentic runs coding agents with its own Claude sign-in. It never
+          uses paid API keys and never changes your global Claude login.
         </p>
 
         {auth.status === 'checking' && (

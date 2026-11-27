@@ -12,13 +12,17 @@ import type {
   AccountInfo,
   CanUseTool,
   HookCallback,
+  HookJSONOutput,
   Options,
   PermissionMode,
   PermissionResult,
   SDKMessage,
+  SDKResultMessage,
   SDKUserMessage,
+  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
+  ActivityEntry,
   ActivityKind,
   AgentView,
   ApprovalView,
@@ -26,13 +30,18 @@ import type {
   Mode,
   ModeSource,
   ModelOption,
+  SlashCommandView,
 } from '../shared/types';
-import { nameCandidates } from '../shared/agentLook';
+import { MODES } from '../shared/types';
+import { NAMES } from '../shared/agentLook';
 import type { RawModelInfo } from '../shared/models';
 import {
   MODE_LABEL,
   type Rules,
   SDK_MODE,
+  approvalEffects,
+  approvalKind,
+  approvalPurpose,
   describeRequest,
   headAndTail,
   visible,
@@ -41,32 +50,44 @@ import {
   sdkLabel,
   sdkRank,
   boundaryOptions,
+  editsInside,
   isOwnToolOutput,
   leavesDir,
+  readAllowRules,
+  readsInside,
   settingsRules,
   touchesDir,
+  withoutReadDirs,
 } from './permissions';
+import { type KeptThread, isSessionId } from './chatHistory';
+import { NO_PLUGINS, type PluginRun } from './pluginAccess';
 import {
   MessageQueue,
   checkAccount,
   cleanEnv,
+  commandLine,
+  commandMessage,
   paidSettings,
   settingsFiles,
   userMessage,
 } from './sdk';
+import { resolveCommand, skillRefused, usableCommands } from './slashCommands';
+import { type PlanLimits, type UsageSession, contextPercent } from './usage';
 
-export type QuerySession = AsyncIterable<SDKMessage> & {
-  close(): void;
-  interrupt(): Promise<unknown>;
-  setPermissionMode(mode: PermissionMode): Promise<void>;
-  accountInfo(): Promise<AccountInfo>;
-  setModel?(model?: string): Promise<void>;
-  setEffort?(effort: EffortLevel | null): Promise<void>;
-  applyFlagSettings?(settings: {
-    effortLevel?: EffortLevel | null;
-  }): Promise<void>;
-  supportedModels?(): Promise<Array<ModelOption | RawModelInfo>>;
-};
+export type QuerySession = AsyncIterable<SDKMessage> &
+  UsageSession & {
+    close(): void;
+    interrupt(): Promise<unknown>;
+    setPermissionMode(mode: PermissionMode): Promise<void>;
+    accountInfo(): Promise<AccountInfo>;
+    setModel?(model?: string): Promise<void>;
+    setEffort?(effort: EffortLevel | null): Promise<void>;
+    applyFlagSettings?(settings: {
+      effortLevel?: EffortLevel | null;
+    }): Promise<void>;
+    supportedModels?(): Promise<Array<ModelOption | RawModelInfo>>;
+    supportedCommands?(): Promise<SlashCommand[]>;
+  };
 
 export type QueryFn = (params: {
   prompt: AsyncIterable<SDKUserMessage>;
@@ -82,6 +103,25 @@ type Session = {
     effortLevel?: EffortLevel | null;
   }): Promise<void>;
 };
+
+// Where a chat's lead keeps its thread and its Claude conversation
+// (chatHistory.ts), so they outlast its session and the app.
+export type ThreadStore = {
+  // Which chat it is (its folder's name). A chat's shown name can change
+  // (a project with the same name is added, then removed), its key never.
+  key: string;
+  load(): KeptThread | undefined;
+  save(thread: KeptThread): void;
+  // The chat's folder, checked again like at any start (for a new session
+  // after a resume that failed).
+  folder(): string;
+};
+// What canUseTool says about a request besides the call itself: which
+// helper made it (none: the lead), and why it is asked.
+type AskDetails = Pick<
+  Parameters<CanUseTool>[2],
+  'agentID' | 'decisionReason' | 'matchedAskRule'
+>;
 
 type Pending = {
   view: ApprovalView;
@@ -106,6 +146,20 @@ type Agent = {
   // replaced. The session may report any mode up to this one (a mode change
   // can still be in flight); anything looser was not the app's doing.
   allowedRank: number;
+  // The strictest mode the session started in or confirmed switching to
+  // since its waiting requests were last checked against its mode (a
+  // request may have been asked in any of them), and a count of mode
+  // switches, so only the latest one's answer acts.
+  strictestSince: Mode;
+  modeSeq: number;
+  // The mode the session last reached: its start mode, then each switch
+  // once it is done. The card's mode changes at the click, before that.
+  confirmedMode: Mode;
+  // A stricter mode Claude Code put the session in by itself (Auto turns
+  // off on a model that can't run it), once noted in its activity.
+  droppedTo?: PermissionMode;
+  // The mode Claude Code last reported for the session (init, status).
+  reportedMode?: PermissionMode;
   // Resolves true once the session's login is confirmed as the Max plan:
   // nothing is sent to it before.
   ready: Promise<boolean>;
@@ -116,6 +170,34 @@ type Agent = {
   retired: boolean;
   // Monotonic counter to fence concurrent live model/effort switches.
   modelSwitchSeq: number;
+  // Folders outside its own it may read, never write: its allowed
+  // plugins' folders and data folders.
+  readDirs: string[];
+  // Its plugins' tool servers' readable names by key, for approvals.
+  serverLabels: Record<string, string>;
+  // A chat's lead: where its thread is kept, and the Claude session its
+  // conversation is in (picked up again at its next start).
+  history?: ThreadStore;
+  conversation?: string;
+  // The session this one was asked to resume, whether it has begun (sent
+  // its init), and what was sent to it before, to send again to a new
+  // session if the resume fails.
+  resuming?: string;
+  begun: boolean;
+  early: SDKUserMessage[];
+  // Its slash commands as its session lists them (supportedCommands, then
+  // each commands_changed), unfiltered: which one /name runs is worked out
+  // from the whole list (slashCommands.ts).
+  commands?: SlashCommand[];
+  // The turn that runs a slash command the user typed, until its result.
+  // followed: a message went after it, so its result isn't the last.
+  commandTurn?: { local: boolean; followed?: boolean };
+  // Its background tasks still running (shell commands, helpers), as the
+  // session last listed them: one may start a turn of its own when it ends.
+  backgroundTasks: number;
+  // Its helpers that set their own looser mode (see LEAD_DECIDES), each
+  // noted once in its activity.
+  looseHelpers: Set<string>;
 };
 
 export type ModeSettings = {
@@ -123,8 +205,9 @@ export type ModeSettings = {
   globalMode: Mode;
   // Per-project modes from the config file.
   projectModes: Record<string, Mode>;
-  // Agents may never touch this folder (it holds the config file).
-  protectedDir?: string;
+  // Agents may never touch this folder (it holds the config file), or these
+  // folders (also the app's folder from before its rename).
+  protectedDir?: string | string[];
   // Isolated Claude config directory (CLAUDE_CONFIG_DIR) for standalone login.
   claudeConfigDir?: string;
   // The deny and ask rules from Claude's settings for an agent in `cwd`.
@@ -135,11 +218,24 @@ export type ModeSettings = {
   // How many agents may run at once. Read at every start, so a change in
   // Settings applies to the next agent.
   maxAgents?: () => number;
+  // Where in the name pool this run starts (tests fix it; else random).
+  nameStart?: number;
+  // The plan's limits, asked of an agent's session after its turns.
+  limits?: PlanLimits;
   // Default model and effort for newly started agents. Read at every start.
   agentModel?: () => string | undefined;
   agentEffort?: () => EffortLevel | undefined;
   // Optional lookup of supported efforts for a model (undefined = unconstrained).
   supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
+  // Whether a model can run Auto, as Claude Code lists it; undefined when
+  // it doesn't say (the default model, the fallback list).
+  runsAuto?: (model?: string) => boolean | undefined;
+  // The plugins the user allowed, as an agent loads them. Read at every
+  // start, so a new grant (or a plugin update) applies to the next agent.
+  plugins?: () => PluginRun;
+  // Where a project's lead keeps its thread: chats only (undefined for
+  // anything else).
+  history?: (project: string) => ThreadStore | undefined;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -161,6 +257,8 @@ export type Outcome = 'done' | 'error';
 
 // The chat pane shows this as the agent's conversation, so keep a fair amount.
 const MAX_ACTIVITY = 200;
+// Helpers kept per agent: all that work, and the latest that ended.
+const MAX_HELPERS = 12;
 const DEFAULT_MAX_AGENTS = 4;
 const MAX_TEXT = 300;
 // The agent's own words (its messages and its answer) are its conversation
@@ -168,15 +266,44 @@ const MAX_TEXT = 300;
 const MAX_ANSWER = 8000;
 const MAX_TASK_TITLE = 80;
 
+// A lead's helpers follow its mode: Claude Code switches them with it, even
+// mid-run. Only a helper defined in the project's own .claude/agents files
+// can set a looser mode of its own (Accept edits or Auto; Claude Code drops
+// Bypass there, and a plugin's agents can't set one at all). Such a
+// helper's calls are sent to canUseTool with this reason (guard), where the
+// lead's mode decides them (underLeadMode).
+export const LEAD_DECIDES =
+  "A helper's own mode is looser than its lead's: the lead's mode decides.";
+// What such a helper may still do without asking, as in Manual: nothing
+// that changes anything (reading inside its folders, its to-do list,
+// finding a tool, handing its report back).
+const UNASKED_HELPER_TOOLS = new Set([
+  'Read',
+  'Glob',
+  'Grep',
+  'LS',
+  'NotebookRead',
+  'TodoWrite',
+  'ToolSearch',
+  'SubagentHandback',
+]);
+const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
 const DENIED_MESSAGE =
   'The user said no to this. Continue without it, or explain what you need.';
 const CANCELLED_MESSAGE = 'The request was cancelled.';
 const NO_QUESTIONS_MESSAGE =
   "The user can't answer questions here. Make a sensible choice and continue, or say in your reply what you need from them.";
 const PROTECTED_MESSAGE =
-  "The voice orchestrator's own settings are off limits to agents.";
+  "ClaudeGentic's own settings are off limits to agents.";
 const OUTSIDE_MESSAGE =
   "That is outside this agent's folder. Agents can only read and change files in the folder they were started in.";
+// Not a no: the request waited under a stricter mode, so the agent makes the
+// same call again and the new mode's own checks decide.
+const retryMessage = (mode: Mode) =>
+  `Not run yet: the user just switched you to ${MODE_LABEL[mode]} mode. Do the same step again now.`;
+const SKILL_MESSAGE =
+  "That skill isn't available to agents in this app: it could reach past the agent's folder or change what it may do.";
 
 export class AgentManager extends EventEmitter {
   private agents = new Map<string, Agent>();
@@ -188,9 +315,12 @@ export class AgentManager extends EventEmitter {
   private overrides = new Map<string, Mode>();
   // Each agent id's made-up name, kept for the session (a restart keeps it).
   private names = new Map<string, string>();
+  // The next name in the pool to hand out.
+  private nameCursor: number;
+  private limits?: PlanLimits;
   private modelOverrides = new Map<string, string>();
   private effortOverrides = new Map<string, EffortLevel>();
-  private protectedDir?: string;
+  private protectedDirs: string[];
   private claudeConfigDir?: string;
   private leavesExemptDir: string | null | undefined;
   private rules: (cwd: string) => Rules;
@@ -199,6 +329,9 @@ export class AgentManager extends EventEmitter {
   private agentModel: () => string | undefined;
   private agentEffort: () => EffortLevel | undefined;
   private supportedEfforts?: (model?: string) => EffortLevel[] | undefined;
+  private runsAuto: (model?: string) => boolean | undefined;
+  private plugins: () => PluginRun;
+  private history: (project: string) => ThreadStore | undefined;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -218,7 +351,7 @@ export class AgentManager extends EventEmitter {
         mode,
       ]),
     );
-    this.protectedDir = settings.protectedDir;
+    this.protectedDirs = [settings.protectedDir ?? []].flat();
     this.claudeConfigDir = settings.claudeConfigDir;
     // With the app's own Claude folder, ~/.claude is outside like any other
     // folder; without it (tests), ~/.claude is left to the SDK's checks.
@@ -234,6 +367,12 @@ export class AgentManager extends EventEmitter {
     this.agentModel = settings.agentModel ?? (() => undefined);
     this.agentEffort = settings.agentEffort ?? (() => undefined);
     this.supportedEfforts = settings.supportedEfforts;
+    this.runsAuto = settings.runsAuto ?? (() => undefined);
+    this.plugins = settings.plugins ?? (() => NO_PLUGINS);
+    this.history = settings.history ?? (() => undefined);
+    this.limits = settings.limits;
+    this.nameCursor =
+      settings.nameStart ?? Math.floor(Math.random() * NAMES.length);
   }
 
   private compatibleEffort(
@@ -277,16 +416,21 @@ export class AgentManager extends EventEmitter {
     );
   }
 
-  // The name agent `id` goes by: the one it had, or the first of its
-  // look's names (then any other) that no other agent has had.
+  // The name agent `id` goes by: the one it had, or the pool's next name
+  // that no other agent has had (numbered once all 100 are taken).
   private nameFor(id: string): string {
     const had = this.names.get(id);
     if (had) return had;
     const taken = new Set(this.names.values());
-    const candidates = nameCandidates(id);
-    let name = candidates.find((n) => !taken.has(n));
+    let name: string | undefined;
+    for (let i = 0; i < NAMES.length && !name; i++) {
+      const next = NAMES[this.nameCursor % NAMES.length];
+      this.nameCursor = (this.nameCursor + 1) % NAMES.length;
+      if (!taken.has(next)) name = next;
+    }
+    const first = NAMES[this.nameCursor % NAMES.length];
     for (let n = 2; !name; n++) {
-      const numbered = `${candidates[0]} ${n}`;
+      const numbered = `${first} ${n}`;
       if (!taken.has(numbered)) name = numbered;
     }
     this.names.set(id, name);
@@ -328,7 +472,9 @@ export class AgentManager extends EventEmitter {
     this.live(id);
     if (mode) this.overrides.set(id, mode);
     else this.overrides.delete(id);
-    this.applyMode(id);
+    // The user's own pick: picking the same mode again sends it again
+    // after Claude Code turned it off by itself (applyMode).
+    this.applyMode(id, true);
   }
 
   // Set (or clear with undefined / null) one agent's model and/or effort.
@@ -375,6 +521,12 @@ export class AgentManager extends EventEmitter {
 
     const modelChanged = nextModel !== prevModel;
     const effortChanged = nextEffort !== prevEffort;
+    // Claude Code turns Auto off on a model that can't run it: say so
+    // before the switch, not after calls start asking.
+    const noAuto =
+      modelChanged &&
+      agent.view.mode === 'auto' &&
+      this.runsAuto(nextModel) === false;
     if (modelChanged || effortChanged) {
       const label = nextModel ?? 'default';
       this.log(
@@ -383,6 +535,15 @@ export class AgentManager extends EventEmitter {
       );
     } else {
       this.changed();
+    }
+    if (noAuto) {
+      this.log(
+        agent,
+        `Auto is off: ${nextModel} can't run Auto, so its calls ask as in Manual. Pick another model to turn it back on.`,
+      );
+      // Already said: the session's own report of Manual adds nothing,
+      // and its waiting requests are retried once Auto is back.
+      if (this.isAgentRunning(agent)) this.markDropped(agent, 'default');
     }
 
     if (!this.isAgentRunning(agent)) return;
@@ -412,6 +573,7 @@ export class AgentManager extends EventEmitter {
             const syncSeq = agent.modelSwitchSeq;
             if (this.agents.get(id) === agent && agent.session.setModel) {
               await agent.session.setModel(agent.view.model);
+              await this.reapplyAuto(agent);
             }
             if (
               syncSeq === agent.modelSwitchSeq &&
@@ -421,6 +583,8 @@ export class AgentManager extends EventEmitter {
             }
             return;
           }
+          // A model that can't run Auto turns it off (noteStricter).
+          await this.reapplyAuto(agent);
         }
         if (applyEffort) {
           await sendEffort(nextEffort);
@@ -504,14 +668,52 @@ export class AgentManager extends EventEmitter {
     }
     this.makeRoom();
     const id = options?.reuseId ?? this.allocateId(project, newAgent);
-    this.agents.get(id)?.session.close();
-    this.denyAll(this.agents.get(id));
+    const before = this.agents.get(id);
+    before?.session.close();
+    this.denyAll(before);
     // A click on Bypass was for that agent: a new one in the project starts
     // without it (the config file can still give the project Bypass).
     if (this.overrides.get(id) === 'bypass') this.overrides.delete(id);
+    // A chat's lead (a chat has one) picks up its thread and its Claude
+    // conversation: from its last session in this run, or from the file.
+    const history = id === project ? this.history(project) : undefined;
+    // Its lead under a name the chat had before is gone now (stopped first
+    // if it still runs, which its thread keeps): two leads would resume the
+    // same conversation, and an old one's thread, picked up when that name
+    // came back, would overwrite what was kept since. Its saves are in the
+    // store, read below.
+    if (history)
+      for (const [otherId, other] of this.agents)
+        if (otherId !== id && other.history?.key === history.key) {
+          if (this.isAgentRunning(other))
+            this.retire(other, 'Stopped: the chat was renamed.');
+          this.agents.delete(otherId);
+        }
+    const kept = history
+      ? before?.history?.key === history.key
+        ? keptOf(before)
+        : history.load()
+      : undefined;
+    if (kept) this.adoptName(id, kept.name);
+    const defaultMode = this.defaultModeOf(project);
+    // A new lead (not Start again on a stopped card) starts in the default
+    // mode, the one chosen in Settings unless its project has one: a mode
+    // set for the lead before it, on its card, by voice or by "everything
+    // to Manual", was for that lead. One exception keeps "everything to
+    // Manual" true: a project the config file makes looser than the global
+    // mode keeps the stricter mode it was brought down to.
+    const left = this.overrides.get(id);
+    if (
+      left &&
+      options?.reuseId === undefined &&
+      !(
+        isLooser(defaultMode.mode, left) &&
+        isLooser(defaultMode.mode, this.globalMode)
+      )
+    )
+      this.overrides.delete(id);
 
     const ownMode = this.overrides.get(id);
-    const defaultMode = this.defaultModeOf(project);
     const { mode, source } = ownMode
       ? { mode: ownMode, source: 'agent' as const }
       : defaultMode;
@@ -524,7 +726,6 @@ export class AgentManager extends EventEmitter {
       options?.effort ?? this.effortOverrides.get(id) ?? this.agentEffort(),
     );
     const taskTitle = truncate(options?.title?.trim() || task, MAX_TASK_TITLE);
-    const queue = new MessageQueue();
     const agent: Agent = {
       view: {
         id,
@@ -533,31 +734,79 @@ export class AgentManager extends EventEmitter {
         task: taskTitle,
         status: 'starting',
         startedAt: Date.now(),
-        activity: [],
+        activity: kept ? settleWaiting(kept.activity).slice(-MAX_ACTIVITY) : [],
         mode,
         modeSource: source,
         defaultMode: defaultMode.mode,
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         approvals: [],
+        ...(options?.fromHuman ? {} : { lastOrder: Date.now() }),
       },
-      queue,
+      queue: new MessageQueue(),
       session: { close: () => {}, setPermissionMode: async () => {} },
       cwd,
       task,
       deniedTools: new Set(),
       pending: new Map(),
       allowedRank: sdkRank(SDK_MODE[mode]),
+      strictestSince: mode,
+      modeSeq: 0,
+      confirmedMode: mode,
       ready: Promise.resolve(false),
       idleSince: 0,
       retired: false,
       modelSwitchSeq: 0,
+      readDirs: [],
+      serverLabels: {},
+      ...(history ? { history } : {}),
+      ...(kept?.sessionId ? { conversation: kept.sessionId } : {}),
+      begun: false,
+      early: [],
+      backgroundTasks: 0,
+      looseHelpers: new Set(),
     };
     this.agents.set(id, agent);
     this.log(agent, `Task: ${task}`, options?.fromHuman ? 'you' : 'task');
+    try {
+      this.launch(agent, agent.conversation);
+    } catch (err) {
+      this.fail(agent, err);
+      throw err;
+    }
+    this.push(agent, userMessage(task, options?.fromHuman === true));
+    return { outcome: 'started', id };
+  }
+
+  // Open the agent's Claude session in its folder, in the mode, model and
+  // effort its card shows, picking up the conversation `resume` if given.
+  // Every session goes through here, a resumed one too: the same billing
+  // and settings checks, folder lock, plugins and guard hook. Throws if it
+  // can't start.
+  private launch(agent: Agent, resume: string | undefined): void {
+    const { cwd } = agent;
+    const { mode, model, effort } = agent.view;
+    const queue = new MessageQueue();
+    agent.queue = queue;
+    agent.resuming = isSessionId(resume) ? resume : undefined;
+    agent.begun = false;
+    agent.early = [];
+    agent.allowedRank = sdkRank(SDK_MODE[mode]);
+    // A new session starts in exactly this mode (a resume that failed
+    // brings one): nothing dropped yet.
+    agent.confirmedMode = mode;
+    agent.droppedTo = undefined;
+    agent.reportedMode = undefined;
 
     const canUseTool: CanUseTool = (toolName, input, options) =>
-      this.ask(agent, toolName, input, options.signal, options.blockedPath);
+      this.ask(
+        agent,
+        toolName,
+        input,
+        options.signal,
+        options.blockedPath,
+        options,
+      );
 
     // No `model` or `settingSources`: agents behave like a normal Claude Code
     // session in that folder (the user's model, settings and CLAUDE.md),
@@ -565,67 +814,253 @@ export class AgentManager extends EventEmitter {
     // and they start no tool servers (MCP) from files: a server is its own
     // program, outside the sandbox, and a project's .mcp.json is a file an
     // agent can write for the next agent in that folder to start.
-    let session: ReturnType<QueryFn>;
-    try {
-      // Never start a session whose settings could bill a paid backend.
-      const risk = this.billing(cwd);
-      if (risk) throw new Error(risk);
-      const { deny, ask } = this.rules(cwd);
-      session = this.queryFn({
-        prompt: queue,
-        options: {
-          cwd,
-          ...(model ? { model } : {}),
-          ...(effort ? { effort } : {}),
-          env: cleanEnv(
-            process.env,
-            this.claudeConfigDir
-              ? { claudeConfigDir: this.claudeConfigDir }
-              : undefined,
-          ),
-          canUseTool,
-          // An explicit mode: a project's own settings may not pick one for
-          // an agent started by voice.
-          permissionMode: SDK_MODE[mode],
-          // Only so a confirmed click can switch a running agent to Bypass
-          // (the SDK refuses otherwise). The app alone sets modes, and stops
-          // an agent that reports a looser mode than it set.
-          allowDangerouslySkipPermissions: true,
-          // Allow rules in the user's or the project's Claude settings must
-          // not answer for the user: in Manual every risky call comes here.
-          // That also drops those files' deny and ask rules, so they are
-          // handed back here (this tier keeps deny and ask rules).
-          managedSettings: {
-            allowManagedPermissionRulesOnly: true,
-            ...(deny.length || ask.length
-              ? { permissions: { deny, ask } }
-              : {}),
-          },
-          // Locked inside `cwd`: file tools and shell commands alike.
-          ...boundaryOptions(cwd, this.protectedDir),
-          // Only tool servers the app passes (none): .mcp.json, the user's
-          // settings and plugins can't start one outside the sandbox.
-          strictMcpConfig: true,
-          // A guard that fails blocks the call instead of letting it through.
-          hooks: {
-            PreToolUse: [{ hooks: [this.guard(agent)], onFailure: 'block' }],
-          },
+    // Never start a session whose settings could bill a paid backend.
+    const risk = this.billing(cwd);
+    if (risk) throw new Error(risk);
+    const { deny, ask } = this.rules(cwd);
+    // The user's allowed plugins: their skills, agents, hooks and tool
+    // servers, and read-only access to their own folders.
+    const run = this.plugins();
+    agent.readDirs = run.readDirs;
+    // So a shell command may name those folders without the read block
+    // asking in every mode (readAllowRules). None without a plugin.
+    const allow = readAllowRules(run.readDirs);
+    agent.serverLabels = run.labels ?? {};
+    const session = this.queryFn({
+      prompt: queue,
+      options: {
+        cwd,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        // Its own earlier conversation (a chat's lead), from Claude
+        // Code's saved session. Only the conversation: everything else
+        // here applies anew.
+        ...(agent.resuming ? { resume: agent.resuming } : {}),
+        env: cleanEnv(
+          process.env,
+          this.claudeConfigDir
+            ? { claudeConfigDir: this.claudeConfigDir }
+            : undefined,
+        ),
+        canUseTool,
+        // Claude Code's own instructions, plus what it is here: the lead
+        // of its project or chat, under the user's main orchestrator.
+        systemPrompt: {
+          type: 'preset',
+          preset: 'claude_code',
+          append: leadBrief(agent.view.project),
         },
-      });
-    } catch (err) {
-      this.fail(agent, err);
-      throw err;
-    }
+        // An explicit mode: a project's own settings may not pick one for
+        // an agent started by voice.
+        permissionMode: SDK_MODE[mode],
+        // Only so a confirmed click can switch a running agent to Bypass
+        // (the SDK refuses otherwise). The app alone sets modes, and stops
+        // an agent that reports a looser mode than it set.
+        allowDangerouslySkipPermissions: true,
+        // Allow rules in the user's or the project's Claude settings must
+        // not answer for the user: in Manual every risky call comes here.
+        // That also drops those files' deny and ask rules, so they are
+        // handed back here (this tier keeps deny and ask rules).
+        //
+        // No inline shell ("!`cmd`") in a skill or custom command: Claude
+        // Code runs it before the model sees the prompt, so neither the
+        // folder guard nor an approval card sees it, and a project's
+        // commands are files an agent can write.
+        managedSettings: {
+          allowManagedPermissionRulesOnly: true,
+          disableSkillShellExecution: true,
+          ...(deny.length || ask.length || allow.length
+            ? {
+                permissions: {
+                  ...(deny.length || ask.length ? { deny, ask } : {}),
+                  ...(allow.length ? { allow } : {}),
+                },
+              }
+            : {}),
+        },
+        // Locked inside `cwd`: file tools and shell commands alike.
+        ...boundaryOptions(
+          cwd,
+          this.protectedDirs,
+          undefined,
+          undefined,
+          run.readDirs,
+        ),
+        // Only tool servers the app passes (those of the plugins the user
+        // allowed): .mcp.json, the user's settings and other plugins
+        // can't start one outside the sandbox.
+        strictMcpConfig: true,
+        ...(run.plugins.length ? { plugins: run.plugins } : {}),
+        ...(Object.keys(run.mcpServers).length
+          ? {
+              mcpServers: run.mcpServers,
+              // Their settings (keys included) over stdin, never on the
+              // command line.
+              mcpServersDelivery: 'initialize' as const,
+            }
+          : {}),
+        // A guard that fails blocks the call instead of letting it through.
+        hooks: {
+          PreToolUse: [{ hooks: [this.guard(agent)], onFailure: 'block' }],
+        },
+      },
+    });
     agent.session = session;
     // Confirm the login before the task goes out: nothing is billed before.
     agent.ready = checkAccount(session).then((reason) => {
-      if (!reason) return true;
-      this.stop(agent, reason);
+      // A session already replaced (its resume failed) says nothing more.
+      if (agent.session !== session) return false;
+      if (!reason) {
+        void this.loadCommands(agent, session);
+        return true;
+      }
+      // A resume that fails ends the session early, so its login check
+      // fails too: a new session takes its place instead.
+      if (!this.resumeFailed(agent, session)) this.stop(agent, reason);
       return false;
     });
-    this.push(agent, userMessage(task, options?.fromHuman === true));
     void this.consume(agent, session);
-    return { outcome: 'started', id };
+  }
+
+  // A resumed session that ended before it began: Claude Code's saved
+  // conversation is missing or broken. A new session takes its place, once,
+  // with the thread kept and what was sent sent again. Not when the app
+  // stopped it, or for a session already replaced. Returns whether it took
+  // over.
+  private resumeFailed(agent: Agent, session: unknown): boolean {
+    if (
+      !agent.resuming ||
+      agent.begun ||
+      agent.session !== session ||
+      agent.retired ||
+      agent.view.status === 'error' ||
+      this.closing ||
+      !agent.history ||
+      this.agents.get(agent.view.id) !== agent
+    )
+      return false;
+    const resent = agent.early;
+    agent.queue.close();
+    agent.session.close();
+    this.log(
+      agent,
+      "Couldn't pick up the earlier conversation, so this is a new one: the agent doesn't remember the messages above.",
+    );
+    try {
+      // Its folder checked again, as at any start.
+      agent.cwd = agent.history.folder();
+      this.launch(agent, undefined);
+    } catch (err) {
+      this.fail(agent, err);
+      this.finished(agent, 'error');
+      return true;
+    }
+    for (const message of resent) this.push(agent, message);
+    return true;
+  }
+
+  // A chat's lead as the app last kept it, before a restart: stopped, its
+  // thread shown, nothing running. A message to the chat starts it again,
+  // picking up its conversation. Nothing if it has no thread kept, or it's
+  // already here.
+  restore(project: string): boolean {
+    if (this.agents.has(project)) return false;
+    const history = this.history(project);
+    const kept = history?.load();
+    if (!history || !kept || kept.activity.length === 0) return false;
+    const id = project;
+    this.adoptName(id, kept.name);
+    const activity = settleWaiting(kept.activity).slice(-MAX_ACTIVITY);
+    const { mode, source } = this.modeOf(id);
+    const model = this.modelOverrides.get(id) ?? this.agentModel();
+    const lastResult = activity
+      .findLast((e) => e.kind === 'result')
+      ?.text.replace(/^Finished: /, '');
+    const queue = new MessageQueue();
+    queue.close();
+    this.agents.set(id, {
+      view: {
+        id,
+        name: this.nameFor(id),
+        project,
+        task: kept.title ?? '',
+        status: 'stopped',
+        startedAt: activity[0]?.time ?? Date.now(),
+        activity,
+        ...(lastResult ? { lastResult: truncate(lastResult) } : {}),
+        mode,
+        modeSource: source,
+        defaultMode: this.defaultModeOf(project).mode,
+        ...(model ? { model } : {}),
+        approvals: [],
+        restored: true,
+      },
+      queue,
+      session: { close: () => {}, setPermissionMode: async () => {} },
+      cwd: '',
+      // Its first task isn't kept (the file is never trusted to say what
+      // to do), so Start again has nothing to send: a message to its chat
+      // continues it.
+      task: '',
+      deniedTools: new Set(),
+      pending: new Map(),
+      allowedRank: sdkRank(SDK_MODE[mode]),
+      strictestSince: mode,
+      modeSeq: 0,
+      confirmedMode: mode,
+      ready: Promise.resolve(false),
+      idleSince: 0,
+      retired: false,
+      modelSwitchSeq: 0,
+      readDirs: [],
+      serverLabels: {},
+      looseHelpers: new Set(),
+      backgroundTasks: 0,
+      history,
+      ...(kept.sessionId ? { conversation: kept.sessionId } : {}),
+      begun: false,
+      early: [],
+    });
+    this.changed();
+    return true;
+  }
+
+  // A chat removed from the sidebar: its agents and their threads go too
+  // (any still running is stopped, and saves nothing more), so a new chat
+  // that gets its name starts with nothing of the old one. `key`: its
+  // store's key, so its lead goes too under a name the chat had before.
+  // Returns the ids it forgot.
+  forget(project: string, key?: string): string[] {
+    const forgotten: string[] = [];
+    for (const [id, agent] of this.agents)
+      if (
+        agent.view.project === project ||
+        (key !== undefined && agent.history?.key === key)
+      ) {
+        this.agents.delete(id);
+        forgotten.push(id);
+        if (this.isAgentRunning(agent))
+          this.retire(agent, 'Stopped: the chat was removed.');
+      }
+    this.changed();
+    return forgotten;
+  }
+
+  // The made-up name a chat's lead had, if it is one of the pool's (maybe
+  // numbered) and no other agent goes by it.
+  private adoptName(id: string, name: string | undefined): void {
+    if (!name || this.names.has(id)) return;
+    if (!NAMES.includes(name.replace(/ \d{1,3}$/, ''))) return;
+    if ([...this.names.values()].includes(name)) return;
+    this.names.set(id, name);
+  }
+
+  // Save a chat lead's thread (the store writes it a moment later). Only
+  // for the agent current under its id: a replaced or forgotten one saves
+  // nothing.
+  private keep(agent: Agent): void {
+    if (!agent.history || this.agents.get(agent.view.id) !== agent) return;
+    agent.history.save(keptOf(agent));
   }
 
   // Keep the number of running agents under the limit: close the agents idle
@@ -638,8 +1073,13 @@ export class AgentManager extends EventEmitter {
     );
     const excess = running.length - max + 1;
     if (excess <= 0) return;
+    // A lead whose helpers still work isn't done: its report is to come.
     const idle = running
-      .filter((agent) => agent.view.status === 'idle')
+      .filter(
+        (agent) =>
+          agent.view.status === 'idle' &&
+          !agent.view.helpers?.some((h) => h.status === 'working'),
+      )
       .sort((a, b) => a.idleSince - b.idleSince);
     if (idle.length < excess) {
       const names = running.map((agent) => agent.view.id).join(', ');
@@ -659,17 +1099,32 @@ export class AgentManager extends EventEmitter {
     agent.queue.close();
     agent.session.close();
     this.denyAll(agent);
+    this.endHelpers(agent);
     this.log(agent, reason);
+  }
+
+  // Its session ended: its helpers ended with it, whatever they last said.
+  private endHelpers(agent: Agent): void {
+    for (const helper of agent.view.helpers ?? [])
+      if (helper.status === 'working') {
+        helper.status = 'stopped';
+        helper.endedAt = Date.now();
+        helper.lastTool = undefined;
+      }
   }
 
   // Start a stopped agent again under the same id, with its first task, in
   // `cwd` (the caller resolves its folder in the current workspace, which may
-  // have changed). Its own model and effort carry over; a Bypass click does
-  // not. Goes through the agent limit like any start.
+  // have changed). Its own mode, model and effort carry over; a Bypass click
+  // does not. Goes through the agent limit like any start.
   restart(id: string, cwd: string): void {
     const agent = this.byId(id);
     if (!agent) throw new Error(`No agent for ${id}.`);
     if (this.isAgentRunning(agent)) throw new Error(`${id} is still running.`);
+    if (!agent.task)
+      throw new Error(
+        `Send a message in ${agent.view.project} to continue its conversation.`,
+      );
     this.start(agent.view.project, cwd, agent.task, {
       reuseId: id,
       title: agent.view.task,
@@ -704,14 +1159,86 @@ export class AgentManager extends EventEmitter {
       throw new Error(`No agent is running for ${id}.`);
     }
     this.push(agent, userMessage(text, fromHuman));
+    // Sent while a command runs: still working once the command is done.
+    if (agent.commandTurn) agent.commandTurn.followed = true;
     agent.view.status = 'working';
+    if (!fromHuman) agent.view.lastOrder = Date.now();
     this.log(agent, `Follow-up: ${text}`, fromHuman ? 'you' : 'orchestrator');
   }
 
-  // Messages wait until the session's login is confirmed, in order.
+  // A slash command the user typed in the chat box for this agent: the only
+  // way one reaches an agent (everything else goes as plain text, see
+  // userMessage). Checked again here against the agent's own list as it is
+  // now and what the app allows (slashCommands.ts). Only while it's idle,
+  // with no background task that could start a turn of its own, so the
+  // result that comes next is the command's. Throws why not.
+  runCommand(id: string, name: string, args: string): void {
+    const agent = this.live(id);
+    const who = agent.view.name;
+    if (!agent.commands)
+      throw new Error(
+        `${who}'s commands aren't ready yet. Try again in a moment.`,
+      );
+    if (
+      agent.view.status !== 'idle' ||
+      agent.view.helpers?.some((h) => h.status === 'working')
+    )
+      throw new Error(`${who} is still working. Run /${name} when it's done.`);
+    if (agent.backgroundTasks > 0)
+      throw new Error(
+        `${who} still has a background task running. Run /${name} when it's done.`,
+      );
+    const found = resolveCommand(agent.commands, 'agent', name);
+    if ('error' in found) throw new Error(found.error);
+    const line = commandLine(found.name, args);
+    agent.commandTurn = { local: found.local };
+    this.push(agent, commandMessage(line));
+    // Working, so it isn't closed to make room while the command runs.
+    agent.view.status = 'working';
+    this.log(agent, line, 'you');
+  }
+
+  // The commands the chat box offers for this agent, once its session
+  // listed them; undefined while it isn't running.
+  commandsFor(id: string): SlashCommandView[] | undefined {
+    const agent = this.byId(id);
+    if (!agent?.commands || !this.isAgentRunning(agent)) return undefined;
+    return usableCommands(agent.commands, 'agent');
+  }
+
+  // The session's list of commands, once its login is confirmed.
+  private async loadCommands(
+    agent: Agent,
+    session: QuerySession,
+  ): Promise<void> {
+    try {
+      const list = await session.supportedCommands?.();
+      // A commands_changed that came first is the newer list.
+      if (list && !agent.commands && agent.session === session) {
+        agent.commands = list;
+        this.changed();
+      }
+    } catch {
+      // No menu for this agent; messages still work.
+    }
+  }
+
+  // Its report went up to the orchestrator (main.ts).
+  markReported(id: string): void {
+    const agent = this.byId(id);
+    if (!agent) return;
+    agent.view.lastReport = Date.now();
+    this.changed();
+  }
+
+  // Messages wait until the session's login is confirmed, in order. Each
+  // goes to the session it was sent to; until that one has begun, it is
+  // also kept, for a new session if a resume fails.
   private push(agent: Agent, message: SDKUserMessage): void {
-    void agent.ready.then((ok) => {
-      if (ok) agent.queue.push(message);
+    if (!agent.begun) agent.early.push(message);
+    const { ready, queue } = agent;
+    void ready.then((ok) => {
+      if (ok) queue.push(message);
     });
   }
 
@@ -749,8 +1276,9 @@ export class AgentManager extends EventEmitter {
     return this.byId(id)?.view.approvals ?? [];
   }
 
-  // A tool call that needs the user's yes or no. It waits on the card (and
-  // is announced) until answered, cancelled, or the session ends.
+  // A tool call that needs the user's yes or no. It waits on the card (with
+  // a transcript line and a chime) until answered, cancelled, the session
+  // ends, or a looser mode retries it.
   // blockedPath: the path outside the agent's folder that made the SDK ask
   // (a shell command naming it). That is refused without asking: no answer
   // may take an agent outside its folder.
@@ -760,11 +1288,12 @@ export class AgentManager extends EventEmitter {
     input: Record<string, unknown>,
     signal: AbortSignal,
     blockedPath?: string,
+    request?: AskDetails,
   ): Promise<PermissionResult> {
     // Its own saved output: a read Claude Code asks for itself.
     if (this.ownToolOutput(agent, toolName, input))
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
-    if (this.touchesProtected(input, agent.cwd)) {
+    if (this.touchesProtected(agent, toolName, input, agent.cwd)) {
       agent.deniedTools.add(toolName);
       this.log(
         agent,
@@ -774,6 +1303,12 @@ export class AgentManager extends EventEmitter {
     }
     if (
       blockedPath &&
+      !readsInside(
+        toolName,
+        { path: blockedPath },
+        agent.readDirs,
+        agent.cwd,
+      ) &&
       leavesDir(
         { path: blockedPath },
         agent.cwd,
@@ -801,6 +1336,11 @@ export class AgentManager extends EventEmitter {
         behavior: 'deny',
         message: NO_QUESTIONS_MESSAGE,
       });
+    const decided = this.underLeadMode(agent, toolName, input, request);
+    if (decided) return Promise.resolve(decided);
+    // Why it asks (outside its folder, the classifier, a rule…): the
+    // only way to tell later why a call waited.
+    const reason = askReason(request?.decisionReason);
     return new Promise((resolve) => {
       const view: ApprovalView = {
         id: randomUUID(),
@@ -808,6 +1348,8 @@ export class AgentManager extends EventEmitter {
         detail: visible(describeTool(toolName, input)),
         full: fullInput(input, toolName),
         extras: inputExtras(input, toolName),
+        ...(reason ? { reason } : {}),
+        ...shortApproval(toolName, input, agent.cwd, agent.serverLabels),
         time: Date.now(),
       };
       agent.pending.set(view.id, { view, toolName, input, resolve });
@@ -821,18 +1363,43 @@ export class AgentManager extends EventEmitter {
           }),
         { once: true },
       );
-      this.log(agent, `Waiting for approval: ${view.detail}`);
+      this.log(agent, waitingLine(view.detail, reason));
       this.emit('approval', agent.view.id, view);
     });
   }
 
+  // Every way a request stops waiting comes here (an answer, a cancel, its
+  // agent stopping, a mode change), so 'settled' tells the app to drop
+  // anything it still holds to say about it.
   private settle(agent: Agent, id: string, result: PermissionResult): void {
     const pending = agent.pending.get(id);
     if (!pending) return;
     agent.pending.delete(id);
     agent.view.approvals = agent.view.approvals.filter((a) => a.id !== id);
     pending.resolve(result);
+    this.emit('settled', agent.view.id, id);
     this.changed();
+  }
+
+  // The agent now runs in a looser mode than when its requests were asked:
+  // refuse them as not run yet (never a no), so it makes the same calls
+  // again and the new mode decides, asking again if it still wants the
+  // user. The app never allows anything itself.
+  private retryWaiting(agent: Agent, mode: Mode): void {
+    const waiting = [...agent.pending.values()];
+    if (!waiting.length) return;
+    for (const pending of waiting) {
+      agent.deniedTools.add(pending.toolName);
+      this.settle(agent, pending.view.id, {
+        behavior: 'deny',
+        message: retryMessage(mode),
+      });
+      this.log(
+        agent,
+        `Not run yet (now in ${MODE_LABEL[mode]} mode): ${pending.view.detail}`,
+      );
+    }
+    this.emit('retry', agent.view.id, mode);
   }
 
   private denyAll(agent: Agent | undefined): void {
@@ -855,20 +1422,83 @@ export class AgentManager extends EventEmitter {
   }
 
   // File or shell access to the app's own folder (the config file) is
-  // refused in every mode, Bypass included.
+  // refused in every mode, Bypass included. Only reading an allowed
+  // plugin's data folder (inside it) is let through.
   private touchesProtected(
+    agent: Agent,
+    toolName: string,
     input: Record<string, unknown>,
     cwd: string,
   ): boolean {
-    return (
-      Boolean(this.protectedDir) && touchesDir(input, this.protectedDir!, cwd)
+    if (!this.protectedDirs.length) return false;
+    if (readsInside(toolName, input, agent.readDirs, cwd)) return false;
+    const checked =
+      typeof input.command === 'string'
+        ? { ...input, command: withoutReadDirs(input.command, agent.readDirs) }
+        : input;
+    return this.protectedDirs.some((dir) => touchesDir(checked, dir, cwd));
+  }
+
+  // A call of a helper that set its own looser mode (the guard sent it here
+  // with LEAD_DECIDES), decided the way the lead's mode would decide it.
+  // Under Accept edits a file edit inside the agent's folder goes ahead (not
+  // in a hidden file or folder, see editsInside); everything else is the
+  // user's to answer, as under Manual. So is a call one of the user's own
+  // ask rules matched, and one made while a switch to Accept edits is still
+  // in flight (it may yet fail). Returns undefined when the user decides.
+  private underLeadMode(
+    agent: Agent,
+    toolName: string,
+    input: Record<string, unknown>,
+    request?: AskDetails,
+  ): PermissionResult | undefined {
+    if (
+      !request?.agentID ||
+      request.decisionReason !== LEAD_DECIDES ||
+      request.matchedAskRule ||
+      agent.view.mode !== 'acceptEdits' ||
+      agent.confirmedMode !== 'acceptEdits' ||
+      !EDIT_TOOLS.has(toolName) ||
+      !editsInside(input, agent.cwd)
+    )
+      return undefined;
+    this.log(
+      agent,
+      `Allowed under the mini boss's Accept edits mode: ${describeTool(toolName, input)}`,
     );
+    return { behavior: 'allow', updatedInput: input };
+  }
+
+  // Send a call of a helper in its own looser mode to canUseTool, so the
+  // lead's mode decides it. The first time, say so in the lead's activity.
+  private leadDecides(
+    agent: Agent,
+    helper: string,
+    mode: PermissionMode,
+  ): HookJSONOutput {
+    if (!agent.looseHelpers.has(helper)) {
+      agent.looseHelpers.add(helper);
+      this.log(
+        agent,
+        `A helper set its own ${sdkLabel(mode)} mode: the mini boss's ${MODE_LABEL[agent.view.mode]} mode decides its calls.`,
+      );
+    }
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'ask',
+        permissionDecisionReason: LEAD_DECIDES,
+      },
+    };
   }
 
   // Runs before every tool call, in every mode. It refuses a call made in a
   // looser mode than the app set (and stops the agent), any call into the
   // app's own folder, and a file tool's path outside the agent's folder (the
-  // SDK refuses those too; this is the app's own check).
+  // SDK refuses those too; this is the app's own check). A helper that set
+  // its own looser mode (LEAD_DECIDES) is not let off and does not stop its
+  // lead: after those checks, its calls go to canUseTool, decided under the
+  // lead's mode.
   private guard(agent: Agent): HookCallback {
     const deny = (reason: string) => ({
       hookSpecificOutput: {
@@ -880,13 +1510,34 @@ export class AgentManager extends EventEmitter {
     return async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return {};
       const mode = input.permission_mode as PermissionMode | undefined;
-      if (mode && this.tooLoose(agent, mode))
+      // Only the modes a helper's definition can give it: any other looser
+      // mode (Bypass, one the app doesn't know) still stops the agent.
+      const looseHelper =
+        input.agent_id !== undefined &&
+        (mode === 'acceptEdits' || mode === 'auto') &&
+        sdkRank(mode) > agent.allowedRank;
+      if (mode && !looseHelper && this.tooLoose(agent, mode))
         return deny('The agent is in a mode the app did not set.');
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+      if (input.tool_name === 'Skill' && skillRefused(toolInput.skill))
+        return deny(SKILL_MESSAGE);
       if (this.ownToolOutput(agent, input.tool_name, toolInput)) return {};
-      if (this.touchesProtected(toolInput, input.cwd || agent.cwd))
+      if (
+        this.touchesProtected(
+          agent,
+          input.tool_name,
+          toolInput,
+          input.cwd || agent.cwd,
+        )
+      )
         return deny(PROTECTED_MESSAGE);
       if (
+        !readsInside(
+          input.tool_name,
+          toolInput,
+          agent.readDirs,
+          input.cwd || agent.cwd,
+        ) &&
         leavesDir(
           toolInput,
           agent.cwd,
@@ -896,12 +1547,15 @@ export class AgentManager extends EventEmitter {
         )
       )
         return deny(OUTSIDE_MESSAGE);
+      if (looseHelper && !UNASKED_HELPER_TOOLS.has(input.tool_name))
+        return this.leadDecides(agent, input.agent_id!, mode!);
       return {};
     };
   }
 
   // Bring a running session in line with the mode the layers give it now.
-  private applyMode(id: string): void {
+  // repick: the user picked this agent's mode themselves (setAgentMode).
+  private applyMode(id: string, repick = false): void {
     const agent = this.agents.get(id);
     if (!agent) return;
     const { mode, source } = this.modeOf(id);
@@ -914,16 +1568,42 @@ export class AgentManager extends EventEmitter {
       agent.allowedRank = sdkRank(SDK_MODE[mode]);
       return;
     }
-    // Nothing to switch (and a switch still in flight keeps its allowance).
-    if (mode === before) return;
+    // Nothing to switch (and a switch still in flight keeps its allowance),
+    // unless Claude Code dropped the session to a stricter mode by itself:
+    // the user picking their mode again sends it again. Only their own
+    // pick for this agent (a change to the global mode is not one), and
+    // never Bypass: that is sent only on its own confirmed click, which
+    // changes the mode.
+    if (mode === before && (!repick || !agent.droppedTo || mode === 'bypass'))
+      return;
     const target = SDK_MODE[mode];
     // While the switch is in flight the session may still report the old
     // mode, so allow the looser of the two until it is done.
     agent.allowedRank = Math.max(agent.allowedRank, sdkRank(target));
     this.log(agent, `Mode: ${MODE_LABEL[mode]}`);
+    const seq = ++agent.modeSeq;
     agent.session.setPermissionMode(target).then(
       () => {
+        agent.confirmedMode = mode;
         if (agent.view.mode === mode) agent.allowedRank = sdkRank(target);
+        // Every switch that went through counts, even one a newer switch
+        // has overtaken: the session was in that mode, and the agent may
+        // have asked in it.
+        if (isLooser(agent.strictestSince, mode)) agent.strictestSince = mode;
+        // Only the latest switch's answer says which mode the session is in.
+        if (seq !== agent.modeSeq || agent.view.mode !== mode) return;
+        agent.droppedTo = undefined;
+        const was = agent.strictestSince;
+        agent.strictestSince = mode;
+        // Looser now: the requests waiting are retried. Only once the switch
+        // is done, never at the click: a retry before it would meet the old
+        // mode and just ask again.
+        if (
+          isLooser(mode, was) &&
+          this.agents.get(id) === agent &&
+          this.isAgentRunning(agent)
+        )
+          this.retryWaiting(agent, mode);
       },
       (err: unknown) => {
         // Never leave an agent looser than the user asked: if it could not
@@ -961,19 +1641,35 @@ export class AgentManager extends EventEmitter {
     this.emit('finished', agent.view.id, outcome, answer);
   }
 
-  private async consume(
-    agent: Agent,
-    session: AsyncIterable<SDKMessage>,
-  ): Promise<void> {
+  // After a turn: how full its context is now, and the plan's limits (at
+  // most once a minute, across every session).
+  private async measure(agent: Agent, session: QuerySession): Promise<void> {
+    void this.limits?.refresh(session);
+    const percent = await contextPercent(session);
+    if (percent === undefined || agent.session !== session) return;
+    if (agent.view.contextPercent === percent) return;
+    agent.view.contextPercent = percent;
+    this.changed();
+  }
+
+  private async consume(agent: Agent, session: QuerySession): Promise<void> {
     try {
       for await (const message of session) {
         // A stopped agent stays stopped: a message already on its way must
         // not mark it working again and keep a slot under the agent limit.
-        if (agent.retired) break;
-        this.handle(agent, message);
+        // A session replaced by a new one (its resume failed) is done.
+        if (agent.retired || agent.session !== session) break;
+        this.handle(agent, message, session);
+        if (message.type === 'result') void this.measure(agent, session);
+        else if (message.type === 'rate_limit_event')
+          void this.limits?.refresh(session, true);
       }
+      if (agent.session !== session || this.resumeFailed(agent, session))
+        return;
       if (agent.view.status !== 'error') agent.view.status = 'stopped';
     } catch (err) {
+      if (agent.session !== session || this.resumeFailed(agent, session))
+        return;
       // The SDK reports some failures (for example an expired login) by
       // throwing from the iterator rather than with a result message.
       // Keep an earlier, more specific error if there is one. An agent the
@@ -984,6 +1680,7 @@ export class AgentManager extends EventEmitter {
       }
     }
     this.denyAll(agent);
+    this.endHelpers(agent);
     this.changed();
   }
 
@@ -998,6 +1695,91 @@ export class AgentManager extends EventEmitter {
     return true;
   }
 
+  // Claude Code can also put a session in a stricter mode by itself: it
+  // turns Auto off when the model is switched to one that can't run it.
+  // The card would still say Auto while every call asks, so say so in its
+  // activity, once. Not while a switch is in flight: the session may still
+  // report the mode it is leaving.
+  private noteStricter(agent: Agent, reported: PermissionMode): void {
+    const { mode } = agent.view;
+    // Plan mode is the agent planning, and it returns to the mode before.
+    if (agent.confirmedMode !== mode || reported === 'plan') return;
+    if (sdkRank(reported) >= sdkRank(SDK_MODE[mode])) {
+      agent.droppedTo = undefined;
+      return;
+    }
+    if (agent.droppedTo === reported) return;
+    this.markDropped(agent, reported);
+    const model = agent.view.activeModel ?? agent.view.model;
+    // Bypass is never sent again by itself (applyMode), so a new start is
+    // the way back to it.
+    // On a model listed without Auto, picking Auto again can't help.
+    const back =
+      mode === 'bypass'
+        ? 'Start it again to use Bypass.'
+        : mode === 'auto' && this.runsAuto(agent.view.model) === false
+          ? 'Pick another model to turn it back on.'
+          : `Pick ${MODE_LABEL[mode]} again to turn it back on.`;
+    this.log(
+      agent,
+      `${MODE_LABEL[mode]} is off: the session switched to ${sdkLabel(reported)}${model ? ` (${model} may not run ${MODE_LABEL[mode]})` : ''}. ${back}`,
+    );
+  }
+
+  // Note that the session is in a stricter mode than its card's. Its
+  // waiting requests may have been asked in that mode: once the user's
+  // mode is back, they are retried (applyMode, reapplyAuto).
+  private markDropped(agent: Agent, reported: PermissionMode): void {
+    agent.droppedTo = reported;
+    const dropped =
+      MODES.find((m) => sdkRank(SDK_MODE[m]) === sdkRank(reported)) ?? 'manual';
+    if (isLooser(agent.strictestSince, dropped)) agent.strictestSince = dropped;
+  }
+
+  // Switching the model can turn Auto off. Send the user's own Auto again
+  // right after: it restores their choice and grants nothing new. Only
+  // when the card is in Auto with no switch in flight, checked right before
+  // sending, so a later click (Manual) is sent after it and wins. Not
+  // while the agent is in Plan mode: that waits on its plan, and returns
+  // to Auto by itself. Nor on a model known not to run Auto: it would only
+  // fail (setAgentModel said so). If it fails, say so; the card keeps the
+  // user's choice.
+  private async reapplyAuto(agent: Agent): Promise<void> {
+    if (
+      this.agents.get(agent.view.id) !== agent ||
+      !this.isAgentRunning(agent) ||
+      agent.view.mode !== 'auto' ||
+      agent.confirmedMode !== 'auto' ||
+      agent.reportedMode === 'plan' ||
+      this.runsAuto(agent.view.model) === false
+    )
+      return;
+    try {
+      await agent.session.setPermissionMode(SDK_MODE.auto);
+      if (agent.view.mode !== 'auto' || agent.confirmedMode !== 'auto') return;
+      agent.droppedTo = undefined;
+      if (isLooser('auto', agent.strictestSince)) {
+        agent.strictestSince = 'auto';
+        this.retryWaiting(agent, 'auto');
+      }
+    } catch (err) {
+      // Gone, or the user picked another mode meanwhile: nothing to say.
+      if (
+        this.agents.get(agent.view.id) !== agent ||
+        !this.isAgentRunning(agent) ||
+        agent.view.mode !== 'auto'
+      )
+        return;
+      // Treated as off, like a report of Manual: picking Auto sends it
+      // again, and Auto coming back retries the requests waiting.
+      this.markDropped(agent, 'default');
+      this.log(
+        agent,
+        `Auto may be off: it could not be turned back on after the model switch (${err instanceof Error ? err.message : String(err)}). Pick Auto again to try again.`,
+      );
+    }
+  }
+
   private fail(agent: Agent, err: unknown): void {
     agent.view.status = 'error';
     agent.view.error = truncate(
@@ -1006,11 +1788,21 @@ export class AgentManager extends EventEmitter {
     this.log(agent, `Error: ${agent.view.error}`, 'error');
   }
 
-  private handle(agent: Agent, message: SDKMessage): void {
+  private handle(agent: Agent, message: SDKMessage, session: unknown): void {
     const view = agent.view;
     if (message.type === 'system' && message.subtype === 'init') {
       if (typeof message.session_id === 'string')
         agent.sessionId = message.session_id;
+      if (typeof message.model === 'string' && message.model)
+        view.activeModel = message.model;
+      // It has begun: a chat's lead keeps this session as its conversation
+      // (a resumed one may report a new id).
+      agent.begun = true;
+      agent.early = [];
+      if (agent.history && isSessionId(message.session_id)) {
+        agent.conversation = message.session_id;
+        this.keep(agent);
+      }
       // A project's own Claude settings can supply an API key; that would bill
       // the paid API instead of the Max plan. Stop on the first turn, as soon
       // as the session reports it (its first request may already be in flight).
@@ -1026,11 +1818,14 @@ export class AgentManager extends EventEmitter {
         this.finished(agent, 'error');
         return;
       }
+      if (message.permissionMode) agent.reportedMode = message.permissionMode;
       if (
         message.permissionMode &&
         this.tooLoose(agent, message.permissionMode)
       )
         return;
+      if (message.permissionMode)
+        this.noteStricter(agent, message.permissionMode);
       view.status = 'working';
       this.changed();
     } else if (
@@ -1038,7 +1833,9 @@ export class AgentManager extends EventEmitter {
       message.subtype === 'status' &&
       message.permissionMode
     ) {
-      this.tooLoose(agent, message.permissionMode);
+      agent.reportedMode = message.permissionMode;
+      if (!this.tooLoose(agent, message.permissionMode))
+        this.noteStricter(agent, message.permissionMode);
     } else if (
       message.type === 'assistant' &&
       message.parent_tool_use_id === null
@@ -1052,15 +1849,56 @@ export class AgentManager extends EventEmitter {
       }
     } else if (
       message.type === 'system' &&
+      (message.subtype === 'task_started' ||
+        message.subtype === 'task_progress' ||
+        message.subtype === 'task_notification')
+    ) {
+      this.helperEvent(agent, message);
+    } else if (
+      message.type === 'system' &&
       message.subtype === 'permission_denied'
     ) {
       // Denials we made ourselves are already logged by canUseTool.
       if (!agent.deniedTools.delete(message.tool_name)) {
         this.log(agent, `Blocked: ${message.tool_name}`, 'tool');
       }
+    } else if (
+      message.type === 'system' &&
+      message.subtype === 'commands_changed'
+    ) {
+      // The whole list again (a skill found as it works): it replaces ours.
+      agent.commands = message.commands;
+      this.changed();
+    } else if (
+      message.type === 'system' &&
+      message.subtype === 'background_tasks_changed'
+    ) {
+      // The whole set of live background tasks: it replaces ours. Ambient
+      // ones are housekeeping, not the agent's work.
+      agent.backgroundTasks = message.tasks.filter((t) => !t.ambient).length;
+    } else if (
+      message.type === 'system' &&
+      message.subtype === 'compact_boundary'
+    ) {
+      // /compact, or Claude Code's own when the conversation got long.
+      this.log(
+        agent,
+        message.compact_metadata.trigger === 'auto'
+          ? 'Compacted the conversation (it was getting long).'
+          : 'Compacted the conversation.',
+      );
+    } else if (message.type === 'conversation_reset') {
+      // /clear: its context starts over (the chat pane keeps the lines).
+      this.log(agent, 'Cleared the conversation.');
     } else if (message.type === 'result') {
+      const ok = message.subtype === 'success' && !message.is_error;
+      // A resume that failed may say so in a result before it begins.
+      if (!ok && this.resumeFailed(agent, session)) return;
       agent.deniedTools.clear();
-      if (message.subtype === 'success' && !message.is_error) {
+      const command = agent.commandTurn;
+      agent.commandTurn = undefined;
+      if (command?.local) return this.commandDone(agent, message, command);
+      if (ok) {
         view.status = 'idle';
         agent.idleSince = Date.now();
         view.lastResult = truncate(message.result);
@@ -1083,6 +1921,85 @@ export class AgentManager extends EventEmitter {
     }
   }
 
+  // A command Claude Code answered itself (/compact, /context) is done. It
+  // isn't the agent's work: its output already shows as the agent's line
+  // (or a note), the card keeps its last result, and nothing is reported up
+  // or read out. The session goes on, even after a failed one.
+  private commandDone(
+    agent: Agent,
+    message: SDKResultMessage,
+    command: { followed?: boolean },
+  ): void {
+    // A message sent after the command keeps it working, until that
+    // message's own result.
+    if (!command.followed) {
+      agent.view.status = 'idle';
+      agent.idleSince = Date.now();
+    }
+    if (message.subtype === 'success' && !message.is_error) this.changed();
+    else
+      this.log(
+        agent,
+        `Error: ${message.subtype === 'success' ? message.result : `the command stopped (${message.subtype})`}`,
+        'error',
+      );
+  }
+
+  // A helper (Claude Code sub agent) the lead started, working or ending.
+  // Shell commands and other background tasks aren't helpers.
+  private helperEvent(
+    agent: Agent,
+    message: Extract<
+      SDKMessage,
+      { subtype: 'task_started' | 'task_progress' | 'task_notification' }
+    >,
+  ): void {
+    const helpers = (agent.view.helpers ??= []);
+    const known = helpers.find((h) => h.id === message.task_id);
+    if (message.subtype === 'task_started') {
+      const isAgent =
+        message.task_type === 'local_agent' || Boolean(message.subagent_type);
+      if (!isAgent || message.ambient || message.skip_transcript || known)
+        return;
+      helpers.push({
+        id: message.task_id,
+        description: truncate(message.description || 'A helper', 120),
+        ...(message.subagent_type ? { type: message.subagent_type } : {}),
+        status: 'working',
+        startedAt: Date.now(),
+      });
+      // Keep the working ones, and the latest that ended.
+      while (helpers.length > MAX_HELPERS) {
+        const old = helpers.findIndex((h) => h.status !== 'working');
+        if (old < 0) break;
+        helpers.splice(old, 1);
+      }
+      this.log(agent, `Helper started: ${message.description}`, 'note');
+      return;
+    }
+    if (!known) return;
+    if (message.subtype === 'task_progress') {
+      if (message.last_tool_name) known.lastTool = message.last_tool_name;
+      if (message.summary) known.summary = truncate(message.summary, 160);
+      this.changed();
+      return;
+    }
+    known.status =
+      message.status === 'completed'
+        ? 'done'
+        : message.status === 'failed'
+          ? 'failed'
+          : 'stopped';
+    known.endedAt = Date.now();
+    known.lastTool = undefined;
+    if (message.summary) known.summary = truncate(message.summary, 160);
+    this.log(
+      agent,
+      `Helper ${known.status === 'done' ? 'finished' : known.status}: ${known.description}`,
+      'note',
+    );
+  }
+
   private log(agent: Agent, text: string, kind: ActivityKind = 'note'): void {
     agent.view.activity.push({
       time: Date.now(),
@@ -1094,12 +2011,88 @@ export class AgentManager extends EventEmitter {
       kind,
     });
     if (agent.view.activity.length > MAX_ACTIVITY) agent.view.activity.shift();
+    this.keep(agent);
     this.changed();
   }
 
   private changed(): void {
     this.emit('change');
   }
+}
+
+// What a chat's lead keeps: its thread as the chat pane shows it, and its
+// conversation's session.
+function keptOf(agent: Agent): KeptThread {
+  return {
+    ...(agent.conversation ? { sessionId: agent.conversation } : {}),
+    name: agent.view.name,
+    ...(agent.view.task ? { title: agent.view.task } : {}),
+    activity: [...agent.view.activity],
+  };
+}
+
+const WAITING = 'Waiting for approval: ';
+// After the call on that line: why Claude Code asked (askReason).
+const WHY = ' (why: ';
+
+// The waiting line for a call, with why it was asked in the room left: the
+// line must never be cut (log), or it loses the closing ')' settleWaiting
+// looks for. Too little room: the reason stays on the card only.
+const MIN_REASON = 12;
+export function waitingLine(detail: string, reason?: string): string {
+  const line = `${WAITING}${detail}`;
+  const room = MAX_TEXT - line.length - WHY.length - 1;
+  if (!reason || room < MIN_REASON) return line;
+  return `${line}${WHY}${truncate(reason, room)})`;
+}
+
+// Approvals never outlast a session. In a kept thread, a request that was
+// still waiting becomes a plain note (the thread hides the waiting line,
+// as it shows the live request with its buttons instead); one answered
+// later is left to its answer ("Allowed: …").
+export function settleWaiting(activity: ActivityEntry[]): ActivityEntry[] {
+  const answered = new Map<string, number>();
+  const kept: ActivityEntry[] = [];
+  for (const entry of [...activity].reverse()) {
+    const answer = /^(?:Allowed|Denied): (.*)$/s.exec(entry.text);
+    if (answer && entry.kind === 'note')
+      answered.set(answer[1], (answered.get(answer[1]) ?? 0) + 1);
+    // Only the app's own notes: an agent's words that read like one stay
+    // the agent's.
+    if (entry.kind !== 'note' || !entry.text.startsWith(WAITING)) {
+      kept.push(entry);
+      continue;
+    }
+    const rest = entry.text.slice(WAITING.length);
+    // Its answer names the call without why it was asked. The whole line
+    // first: a call can itself end in "(why: …)".
+    const cut =
+      !answered.get(rest) && rest.endsWith(')') ? rest.lastIndexOf(WHY) : -1;
+    const detail = cut >= 0 ? rest.slice(0, cut) : rest;
+    const times = answered.get(detail) ?? 0;
+    if (times > 0) answered.set(detail, times - 1);
+    else
+      kept.push({
+        ...entry,
+        kind: 'note',
+        text: `Was waiting for approval: ${rest}`,
+      });
+  }
+  return kept.reverse();
+}
+
+// What every agent is told about its place: the one lead (mini boss) of its
+// project or chat. The main orchestrator hands it the user's work and reads
+// its report to the user; it hands parts to its own helpers (Claude Code's
+// sub agents), whose full results come back to it.
+export function leadBrief(project: string): string {
+  return `You are the lead agent for "${project}" in ClaudeGentic, a voice app. The user talks to a main orchestrator, which hands work to one lead per project or chat: you. Messages come from the user directly, or from the orchestrator on their behalf.
+- For work that splits into independent parts, or needs a fresh context, hand those parts to helpers with the Agent tool. They work in this same folder, and their full results come back to you. Do small or tightly linked work yourself.
+- When you finish a piece of work (not a quick answer), end your reply with a short report in plain words:
+  Findings: what you found or did, the important parts only.
+  Decisions needed: numbered questions only the user can answer, or "none".
+  Next steps: what you'd do next.
+  The orchestrator reads this report to the user, who may not be looking at the screen.`;
 }
 
 // One-line summary of a tool call, e.g. "Read src/main.ts" or "Bash: ls -la".
@@ -1161,6 +2154,37 @@ export function inputExtras(
     ),
     500,
   );
+}
+
+// Claude Code's reason for asking, short and shown as text only. It can
+// quote the command, so a --token value is hidden. Not the app's own
+// LEAD_DECIDES note, which isn't Claude Code's.
+const MAX_REASON = 160;
+export function askReason(reason: unknown): string | undefined {
+  if (typeof reason !== 'string' || reason === LEAD_DECIDES) return undefined;
+  const short = truncate(
+    visible(reason.replace(/(--token[=\s]+)\S+/gi, '$1…')),
+    MAX_REASON,
+  );
+  return short || undefined;
+}
+
+// The short card's two lines (see "The short approval card" in
+// permissions.ts): what it is and what it's for, then what it may touch.
+// The action stays the only thing spoken.
+export function shortApproval(
+  toolName: string,
+  input: Record<string, unknown>,
+  cwd: string,
+  labels: Record<string, string> = {},
+): Pick<ApprovalView, 'kind' | 'purpose' | 'effects'> {
+  const purpose = approvalPurpose(toolName, input);
+  const effects = approvalEffects(toolName, input, cwd, labels);
+  return {
+    kind: approvalKind(toolName, labels),
+    ...(purpose ? { purpose } : {}),
+    ...(effects.length ? { effects } : {}),
+  };
 }
 
 function truncate(text: string, max = MAX_TEXT): string {

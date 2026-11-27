@@ -1,9 +1,9 @@
 {
-  "name": "voice-orchestrator",
-  "productName": "Voice Orchestrator",
+  "name": "claudegentic",
+  "productName": "ClaudeGentic",
   "version": "1.0.0",
   "private": true,
-  "description": "Personal voice orchestrator for Claude Code agents",
+  "description": "Personal voice app for Claude Code agents",
   "keywords": [],
   "license": "UNLICENSED",
   "author": {
@@ -49,6 +49,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.326",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@monaco-editor/react": "4.7.0",
     "@pipecat-ai/client-js": "^1.16.0",
     "@pipecat-ai/small-webrtc-transport": "^1.11.2",

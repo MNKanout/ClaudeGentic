@@ -6,26 +6,38 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AgentView, ChatTarget, ProjectInfo } from '../shared/types';
 import type { StartOptions } from './agentManager';
+import { chatFolder } from './chats';
 import { configDir } from './config';
 import { LINES, checkWorkspace } from './permissions';
 
-export type ProjectSetting = { path: string; permissionMode?: string };
+export type ProjectSetting = {
+  path: string;
+  permissionMode?: string;
+  // A chat (chats.ts): a folder the app made, its name and its plugin.
+  chat?: true;
+  name?: string;
+  plugin?: string;
+};
 
 // Names for the projects, in the order they were added. A folder that is
 // gone (deleted, or a disk that isn't attached) is still listed, as missing,
 // so the user sees it and can remove it.
 export function projectList(settings: ProjectSetting[]): ProjectInfo[] {
-  const bases = settings.map((p) => path.basename(p.path));
+  const bases = settings.map((p) =>
+    p.chat && p.name ? p.name : path.basename(p.path),
+  );
   return settings.map((p, i) => {
     const base = bases[i];
     const clash = bases.some(
       (other, j) => j !== i && other.toLowerCase() === base.toLowerCase(),
     );
-    const parent = path.basename(path.dirname(p.path));
+    const parent = p.chat ? 'chat' : path.basename(path.dirname(p.path));
     return {
       name: clash ? `${base} (${parent})` : base,
       path: p.path,
       missing: !isFolder(p.path),
+      ...(p.chat ? { chat: true as const } : {}),
+      ...(p.chat && p.plugin ? { plugin: p.plugin } : {}),
     };
   });
 }
@@ -64,6 +76,8 @@ export function projectFolder(
   project: ProjectInfo,
   home = os.homedir(),
 ): string {
+  // A chat's folder: only the one the app made for it (chats.ts).
+  if (project.chat) return chatFolder(project.path);
   const problem = checkWorkspace(project.path, home);
   if (problem)
     throw new Error(`The project ${project.name} can't be used: ${problem}`);
@@ -98,9 +112,34 @@ type AgentsLike = {
   ): unknown;
 };
 
+// The running agent the chat box talks to for `target`: the picked agent,
+// or the picked project's lead (its latest running agent; on a tie, the one
+// started last). undefined: none runs.
+export function targetAgent(
+  agents: Pick<AgentsLike, 'list' | 'isRunning'>,
+  target: ChatTarget,
+): AgentView | undefined {
+  if ('agent' in target)
+    return agents.isRunning(target.agent)
+      ? agents.list().find((a) => a.id === target.agent)
+      : undefined;
+  return agents
+    .list()
+    .filter(
+      (a) =>
+        a.project === target.project &&
+        a.status !== 'stopped' &&
+        a.status !== 'error',
+    )
+    .reduce<AgentView | undefined>(
+      (latest, a) => (!latest || a.startedAt >= latest.startedAt ? a : latest),
+      undefined,
+    );
+}
+
 // The user's own words to the picked agent, or to the picked project: its
-// most recent running agent, or a new one started with the words as its task
-// (through the agent limit). Returns true, or the line to say instead.
+// lead, started with the words as its task if it isn't running (through the
+// agent limit). Returns true, or the line to say instead.
 export function sendToTarget(
   agents: AgentsLike,
   projects: ProjectInfo[],
@@ -114,17 +153,7 @@ export function sendToTarget(
     return true;
   }
   const name = target.project;
-  // The latest one (on a tie, the one started last).
-  const running = agents
-    .list()
-    .filter(
-      (a) =>
-        a.project === name && a.status !== 'stopped' && a.status !== 'error',
-    )
-    .reduce<AgentView | undefined>(
-      (latest, a) => (!latest || a.startedAt >= latest.startedAt ? a : latest),
-      undefined,
-    );
+  const running = targetAgent(agents, target);
   if (running) {
     agents.send(running.id, text, true);
     return true;
@@ -132,10 +161,36 @@ export function sendToTarget(
   const project = projects.find((p) => p.name === name && !p.missing);
   if (!project) return `${name} is no longer a project.`;
   try {
+    // Its lead, started again (a project or chat has one lead).
     agents.start(project.name, projectFolder(project), text, {
-      newAgent: true,
       fromHuman: true,
     });
+    return true;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
+// A slash command the user typed for the picked agent or project: only to
+// one that runs already (a command is no task to start a lead with), and
+// the same one the chat box's menu listed commands for. Returns true, or
+// the line to show instead.
+export function commandToTarget(
+  agents: Pick<AgentsLike, 'list' | 'isRunning'> & {
+    runCommand(id: string, name: string, args: string): void;
+  },
+  target: ChatTarget | undefined,
+  name: string,
+  args: string,
+): true | string {
+  if (!target) return LINES.notRunning('the agent');
+  const agent = targetAgent(agents, target);
+  if (!agent)
+    return 'agent' in target
+      ? LINES.notRunning(target.agent)
+      : `Nothing runs in ${target.project} yet. Send it a message first, then its commands work here.`;
+  try {
+    agents.runCommand(agent.id, name, args);
     return true;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);

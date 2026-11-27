@@ -84,25 +84,20 @@ describe('app page checks, edge cases', () => {
   });
 
   it('matches a packaged index.html whose path has spaces', () => {
-    // The product name is "Voice Orchestrator", so the app path has a space;
-    // Chromium reports the page URL percent-encoded.
+    // The app can sit in a folder whose name has a space; Chromium reports
+    // the page URL percent-encoded.
     const page = {
       indexFile:
-        '/Applications/Voice Orchestrator.app/Contents/Resources/app.asar/.vite/renderer/main_window/index.html',
+        '/Applications/My Apps/ClaudeGentic.app/Contents/Resources/app.asar/.vite/renderer/main_window/index.html',
     };
     const url =
-      'file:///Applications/Voice%20Orchestrator.app/Contents/Resources/app.asar/.vite/renderer/main_window/index.html';
+      'file:///Applications/My%20Apps/ClaudeGentic.app/Contents/Resources/app.asar/.vite/renderer/main_window/index.html';
     expect(isAppUrl(page, url)).toBe(true);
     expect(isAppUrl(page, `${url}#/`)).toBe(true);
     expect(isAppUrl(page, url.replace('%20', ' '))).toBe(true);
     // Same folder, another file; a sibling folder with a similar name.
     expect(isAppUrl(page, url.replace('index.html', 'other.html'))).toBe(false);
-    expect(
-      isAppUrl(
-        page,
-        url.replace('Voice%20Orchestrator', 'Voice%20Orchestrator2'),
-      ),
-    ).toBe(false);
+    expect(isAppUrl(page, url.replace('My%20Apps', 'My%20Apps2'))).toBe(false);
     expect(isAppUrl(page, url.replace('index.html', 'index%2Ehtml'))).toBe(
       false,
     );

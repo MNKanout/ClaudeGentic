@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   EFFORT_LABEL,
   findModelOption,
   modelDisplayName,
+  modelLabel,
   supportedEffortsFor,
   withCurrentModel,
 } from '../shared/models';
@@ -11,12 +12,24 @@ import type {
   AgentView,
   EffortLevel,
   ModelOption,
+  SlashCommandView,
   TranscriptEntry,
 } from '../shared/types';
+import { ApprovalSummary } from './ApprovalSummary';
+import { MINI_BOSS } from '../shared/agentLook';
 import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, MicOffIcon, WaveformIcon, XIcon } from './icons';
 import { Dropdown } from './Dropdown';
 import { RecordingWave } from './RecordingWave';
+import { SHORTCUT_HINT } from './shortcuts';
+import {
+  SlashMenu,
+  commandToRun,
+  filterCommands,
+  menuHint,
+  menuKey,
+  menuQuery,
+} from './slashMenu';
 
 const INHERIT = '';
 
@@ -75,6 +88,8 @@ export type VoiceControls = {
 };
 
 export function Transcript(props: {
+  // Folded away: kept (the draft stays), out of sight and the tab order.
+  folded?: boolean;
   entries: TranscriptEntry[];
   busy: boolean;
   // The project or agent the user is talking to (its name), if any: the pane
@@ -91,10 +106,21 @@ export function Transcript(props: {
   orchestratorEffort?: EffortLevel;
   defaultAgentModel?: string;
   defaultAgentEffort?: EffortLevel;
+  // The slash commands main lets the chat box run here (none: no agent
+  // runs for the target, or they aren't listed yet).
+  commands?: SlashCommandView[];
   onSend: (text: string) => void;
+  // "/name args" typed in the box; without it, it's sent as text.
+  onCommand?: (name: string, args: string) => void;
   onClearTarget?: () => void;
 }) {
   const [draft, setDraft] = useState('');
+  // The slash menu: the highlighted command, and the draft Escape closed
+  // it for (it opens again once the draft changes).
+  const [menuActive, setMenuActive] = useState(0);
+  const [menuClosedFor, setMenuClosedFor] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+  const menuId = useId();
   const list = useRef<HTMLDivElement>(null);
   // Follow new lines only while the user is at the bottom: scrolling up to
   // read stays put.
@@ -133,7 +159,9 @@ export function Transcript(props: {
     event.preventDefault();
     if (!draft.trim() || targetStopped) return;
     following.current = true;
-    props.onSend(draft);
+    const command = props.onCommand && commandToRun(draft, props.commands);
+    if (command) props.onCommand!(command.name, command.args);
+    else props.onSend(draft);
     setDraft('');
   };
 
@@ -149,6 +177,55 @@ export function Transcript(props: {
   // Talking to an agent that has stopped: read-only, like an archived
   // session. Clear the target to talk to the orchestrator again.
   const targetStopped = props.readOnly === true;
+
+  // The slash menu, while a command's name is being typed.
+  const query =
+    props.onCommand && !targetStopped ? menuQuery(draft) : undefined;
+  const menuOpen = query !== undefined && menuClosedFor !== draft;
+  const menuItems = menuOpen ? filterCommands(props.commands ?? [], query) : [];
+  const active = Math.min(menuActive, Math.max(0, menuItems.length - 1));
+  const runningAgent =
+    agent && agent.status !== 'stopped' && agent.status !== 'error'
+      ? agent
+      : undefined;
+  const hint = menuOpen
+    ? menuHint({
+        commands: props.commands,
+        matches: menuItems.length,
+        query,
+        target: props.target,
+        agent: runningAgent && {
+          name: runningAgent.name,
+          status: runningAgent.status,
+          helpersWorking: runningAgent.helpers?.some(
+            (h) => h.status === 'working',
+          ),
+        },
+      })
+    : undefined;
+  const pickCommand = (index: number) => {
+    const command = menuItems[index];
+    if (!command) return;
+    setDraft(`/${command.name} `);
+    setMenuActive(0);
+    input.current?.focus();
+  };
+  const onComposerKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    // An input method's keys (Enter commits what it composed) are its own.
+    if (!menuOpen || event.nativeEvent.isComposing) return;
+    const action = menuKey(event.key, active, menuItems, query);
+    if (action.kind === 'none' || action.kind === 'send') return;
+    event.preventDefault();
+    if (action.kind === 'move') setMenuActive(action.index);
+    else if (action.kind === 'pick') pickCommand(action.index);
+    else setMenuClosedFor(draft);
+  };
+  useEffect(() => {
+    if (menuOpen)
+      document
+        .getElementById(`${menuId}-${active}`)
+        ?.scrollIntoView?.({ block: 'nearest' });
+  }, [menuOpen, active, menuId]);
   const activeModels = withCurrentModel(
     props.availableModels,
     agent ? agent.model : props.orchestratorModel,
@@ -225,8 +302,12 @@ export function Transcript(props: {
   };
 
   return (
-    <section className="transcript" aria-label="Conversation">
-      <header className="transcript-header">
+    <section
+      className="transcript"
+      aria-label="Conversation"
+      inert={props.folded === true}
+    >
+      <header className="transcript-header top-bar">
         <div className="transcript-title-row">
           <span className="pane-title-row">
             {thread ? (
@@ -247,7 +328,14 @@ export function Transcript(props: {
               )
             )}
             <h2 className="pane-title">
-              {thread ? thread.name : (props.target ?? 'Home')}
+              {thread ? (
+                <>
+                  {thread.name}
+                  <span className="agent-role"> · {MINI_BOSS}</span>
+                </>
+              ) : (
+                (props.target ?? 'Home')
+              )}
             </h2>
           </span>
           {props.target && (
@@ -332,10 +420,7 @@ export function Transcript(props: {
                 className="thread-approval"
                 data-testid="thread-approval"
               >
-                <p className="thread-approval-title">
-                  Wants to {approval.action}
-                </p>
-                <pre>{approval.full}</pre>
+                <ApprovalSummary approval={approval} />
                 <div className="approval-actions">
                   <button
                     type="button"
@@ -387,7 +472,7 @@ export function Transcript(props: {
               <div className="messages-empty">
                 <p className="messages-empty-title">Home</p>
                 <p className="messages-empty-hint">
-                  Talk to the orchestrator here, for example “start an agent in
+                  Talk to the main boss here, for example “start an agent in
                   billing to fix the failing test”, or pick a project on the
                   left to talk to it.
                 </p>
@@ -422,7 +507,7 @@ export function Transcript(props: {
                   <span />
                   <span />
                 </span>
-                <span>Orchestrator is thinking…</span>
+                <span>Main boss is thinking…</span>
               </div>
             )}
           </>
@@ -433,10 +518,10 @@ export function Transcript(props: {
         <div className="chat-controls" data-testid="chat-model-bar">
           <span className="chat-target">
             {agent
-              ? `Agent: ${agent.name}`
+              ? `${agent.name} · ${MINI_BOSS}`
               : props.target
                 ? props.target
-                : 'Orchestrator'}
+                : 'Main boss'}
           </span>
           <div className="chat-selects">
             <Dropdown
@@ -459,7 +544,7 @@ export function Transcript(props: {
                   : []),
                 ...activeModels.map((model) => ({
                   value: model.id,
-                  label: model.name,
+                  label: modelLabel(model, agent?.mode),
                 })),
               ]}
               testId="chat-model"
@@ -490,17 +575,39 @@ export function Transcript(props: {
           </div>
         </div>
         <form className="composer-form" onSubmit={submit}>
+          {menuOpen && (
+            <SlashMenu
+              id={menuId}
+              items={menuItems}
+              active={active}
+              hint={hint}
+              onPick={pickCommand}
+              onHover={setMenuActive}
+            />
+          )}
           <input
+            ref={input}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setMenuActive(0);
+            }}
+            onKeyDown={onComposerKey}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={menuOpen && menuItems.length > 0}
+            aria-controls={menuOpen && menuItems.length ? menuId : undefined}
+            aria-activedescendant={
+              menuOpen && menuItems.length ? `${menuId}-${active}` : undefined
+            }
             placeholder={
               targetStopped
-                ? `${props.target} has stopped. Clear the target to talk to the orchestrator.`
+                ? `${props.target} has stopped. Clear the target to talk to the main boss.`
                 : props.voice?.dictating
                   ? 'Listening…'
                   : props.target
                     ? `Message ${thread?.name ?? props.target}…`
-                    : 'Talk to the orchestrator…'
+                    : 'Talk to the main boss…'
             }
             disabled={targetStopped}
             data-testid="composer-input"
@@ -529,8 +636,8 @@ export function Transcript(props: {
                   }
                   title={
                     props.voice.muted
-                      ? "Unmute: the app can't hear you"
-                      : 'Mute the microphone (voice mode stays on)'
+                      ? `Unmute: the app can't hear you (${SHORTCUT_HINT.mute})`
+                      : `Mute the microphone, voice mode stays on (${SHORTCUT_HINT.mute})`
                   }
                   data-testid="mute-toggle"
                 >
@@ -569,8 +676,8 @@ export function Transcript(props: {
                 }
                 title={
                   props.voice.voiceOn
-                    ? 'End voice mode'
-                    : 'Voice mode: talk with the app out loud'
+                    ? `End voice mode (${SHORTCUT_HINT.voice})`
+                    : `Voice mode: talk with the app out loud (${SHORTCUT_HINT.voice})`
                 }
                 data-testid="voice-toggle"
               >

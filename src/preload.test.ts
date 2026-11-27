@@ -110,6 +110,14 @@ describe('preload RendererApi', () => {
       'billing',
     );
 
+    // A slash command has its own channel: send() never runs one.
+    api.runCommand('compact', 'keep the plan');
+    expect(electronMock.send).toHaveBeenLastCalledWith(
+      'run-command',
+      'compact',
+      'keep the plan',
+    );
+
     api.stopAgent('billing#2');
     expect(electronMock.send).toHaveBeenLastCalledWith(
       'stop-agent',
@@ -129,5 +137,25 @@ describe('preload RendererApi', () => {
     expect(cb).toHaveBeenCalledWith({ fake: true });
     dispose();
     expect(electronMock.removeListener).toHaveBeenCalledWith('state', listener);
+  });
+
+  it('passes the request chime on with nothing from main, and unsubscribes', () => {
+    const cb = vi.fn();
+    const dispose = api.onRequestChime(cb);
+    expect(electronMock.on).toHaveBeenCalledWith(
+      'request-chime',
+      expect.any(Function),
+    );
+    const listener = electronMock.on.mock.calls[0][1] as (
+      ...args: unknown[]
+    ) => void;
+    listener({}, 'anything');
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledWith();
+    dispose();
+    expect(electronMock.removeListener).toHaveBeenCalledWith(
+      'request-chime',
+      listener,
+    );
   });
 });

@@ -12,10 +12,17 @@ import { MODES } from '../shared/types';
 import {
   ALL,
   LINES,
+  PROGRAM_PATHS,
   SYSTEM_READ_PATHS,
+  readAllowRules,
+  EFFECT,
+  approvalEffects,
+  approvalKind,
   approvalPrompt,
+  approvalPurpose,
   boundaryOptions,
   checkWorkspace,
+  editsInside,
   leavesDir,
   describeRequest,
   isLooser,
@@ -27,6 +34,8 @@ import {
   settingsRules,
   visible,
   touchesDir,
+  readsInside,
+  withoutReadDirs,
 } from './permissions';
 
 const AGENTS = ['billing', 'vo-sandbox'];
@@ -178,6 +187,9 @@ describe('fixed lines', () => {
       LINES.allowed(p, 'use a tool'),
       LINES.nothingWaiting(p),
       ...MODES.map((m) => LINES.modeSet(p, m)),
+      // Shown, not spoken, but held to the same rule.
+      LINES.request(p, 'run npm'),
+      ...MODES.map((m) => LINES.retried(p, m)),
     ]),
     ...MODES.map((m) => LINES.globalSet(m)),
     LINES.whichAgent,
@@ -416,7 +428,7 @@ describe('settingsRules, round 2', () => {
   it("reads the user's ~/.claude rules as well as the app's own Claude folder", async () => {
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const { home, cwd, path } = await tree();
-    const standalone = path.join(home, '.voice-orchestrator', 'claude');
+    const standalone = path.join(home, '.claudegentic', 'claude');
     mkdirSync(standalone, { recursive: true });
     writeFileSync(
       path.join(home, '.claude', 'settings.json'),
@@ -448,7 +460,7 @@ describe('the protected folder guard, round 2', () => {
     const home = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'vo-r2-guard-')),
     );
-    const dir = path.join(home, '.voice-orchestrator');
+    const dir = path.join(home, '.claudegentic');
     const project = path.join(home, 'dev', 'billing');
     fs.mkdirSync(dir);
     fs.mkdirSync(project, { recursive: true });
@@ -460,15 +472,13 @@ describe('the protected folder guard, round 2', () => {
 
   it('sees through "." and ".." segments, doubled slashes and case', async () => {
     const { path, home, writes } = await tree();
-    expect(writes('./../../.voice-orchestrator/./config.json')).toBe(true);
-    expect(writes(`${home}//dev/../.VOICE-ORCHESTRATOR//CONFIG.JSON`)).toBe(
-      true,
-    );
-    expect(writes(`/${home}/.voice-orchestrator/config.json`)).toBe(true);
-    expect(writes('~/dev/billing/../../.voice-orchestrator')).toBe(true);
+    expect(writes('./../../.claudegentic/./config.json')).toBe(true);
+    expect(writes(`${home}//dev/../.CLAUDEGENTIC//CONFIG.JSON`)).toBe(true);
+    expect(writes(`/${home}/.claudegentic/config.json`)).toBe(true);
+    expect(writes('~/dev/billing/../../.claudegentic')).toBe(true);
     // Siblings and look-alikes are not the folder.
-    expect(writes(path.join(home, '.voice-orchestrator2', 'x'))).toBe(false);
-    expect(writes(path.join(home, '.voice-orchestrator.bak'))).toBe(false);
+    expect(writes(path.join(home, '.claudegentic2', 'x'))).toBe(false);
+    expect(writes(path.join(home, '.claudegentic.bak'))).toBe(false);
     expect(writes('config.json')).toBe(false);
   });
 
@@ -479,14 +489,14 @@ describe('the protected folder guard, round 2', () => {
 
   it('covers the folder before the app has made it', async () => {
     const { fs, path, home, project } = await tree();
-    fs.rmSync(path.join(home, '.voice-orchestrator'), { recursive: true });
-    const dir = path.join(home, '.voice-orchestrator');
+    fs.rmSync(path.join(home, '.claudegentic'), { recursive: true });
+    const dir = path.join(home, '.claudegentic');
     expect(
       touchesDir({ file_path: `${dir}/config.json` }, dir, project, home),
     ).toBe(true);
     expect(
       touchesDir(
-        { file_path: '~/.Voice-Orchestrator/config.json' },
+        { file_path: '~/.ClaudeGentic/config.json' },
         dir,
         project,
         home,
@@ -500,7 +510,7 @@ describe('the protected folder guard, round 2', () => {
     const { fs, path, home, dir, project } = await tree();
     const alias = path.join(home, 'alias-home');
     fs.symlinkSync(home, alias);
-    const viaAlias = path.join(alias, '.voice-orchestrator');
+    const viaAlias = path.join(alias, '.claudegentic');
     expect(
       touchesDir({ file_path: `${dir}/config.json` }, viaAlias, project, home),
     ).toBe(true);
@@ -525,7 +535,7 @@ describe('the protected folder guard, round 2', () => {
     expect(writes('settings/config.json')).toBe(true);
     // Through a symlink to home, then down into the folder.
     fs.symlinkSync(home, path.join(project, 'up'));
-    expect(writes('up/.voice-orchestrator/config.json')).toBe(true);
+    expect(writes('up/.claudegentic/config.json')).toBe(true);
   });
 
   it('checks every path field, and shell commands by name in any case', async () => {
@@ -544,8 +554,8 @@ describe('the protected folder guard, round 2', () => {
   // symlinks (path.resolve, and Node's JS realpathSync, both do), so for
   // "<link>/../x" it names a different file than the operating system
   // opens. Here a project symlink points one level below home: the kernel
-  // takes "link/../.voice-orchestrator/config.json" to the config file,
-  // the guard to "<project>/.voice-orchestrator/config.json". File tools
+  // takes "link/../.claudegentic/config.json" to the config file,
+  // the guard to "<project>/.claudegentic/config.json". File tools
   // have no name check to fall back on. Whether an agent can use it depends
   // on Claude Code opening the path as given (not checked offline). Fix:
   // also resolve the unnormalised path with fs.realpathSync.native, and
@@ -554,10 +564,10 @@ describe('the protected folder guard, round 2', () => {
     const { fs, path, home, project, writes } = await tree();
     fs.mkdirSync(path.join(home, 'elsewhere'));
     fs.symlinkSync(path.join(home, 'elsewhere'), path.join(project, 'link'));
-    const file = 'link/../.voice-orchestrator/config.json';
+    const file = 'link/../.claudegentic/config.json';
     // The operating system reaches the config file this way.
     expect(fs.realpathSync.native(`${project}/${file}`)).toBe(
-      path.join(home, '.voice-orchestrator', 'config.json'),
+      path.join(home, '.claudegentic', 'config.json'),
     );
     expect(writes(file)).toBe(true);
   });
@@ -668,11 +678,7 @@ describe('round 3: settings files and paths', () => {
   it('refuses a path too long to be real without walking it', () => {
     const start = Date.now();
     expect(
-      touchesDir(
-        { file_path: 'a/'.repeat(20_000) },
-        '/x/.voice-orchestrator',
-        '/p',
-      ),
+      touchesDir({ file_path: 'a/'.repeat(20_000) }, '/x/.claudegentic', '/p'),
     ).toBe(true);
     expect(Date.now() - start).toBeLessThan(500);
   });
@@ -855,7 +861,7 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
     const home = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'vo-r3-guard-')),
     );
-    const dir = path.join(home, '.voice-orchestrator');
+    const dir = path.join(home, '.claudegentic');
     const project = path.join(home, 'dev', 'billing');
     fs.mkdirSync(dir);
     fs.mkdirSync(project, { recursive: true });
@@ -869,15 +875,15 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
 
   it('".." after a symlink, with a trailing slash or doubled slashes', async () => {
     const { writes } = await tree();
-    expect(writes('link/../.voice-orchestrator/')).toBe(true);
-    expect(writes('link//..//.voice-orchestrator//config.json')).toBe(true);
-    expect(writes('./link/./../.voice-orchestrator/config.json')).toBe(true);
+    expect(writes('link/../.claudegentic/')).toBe(true);
+    expect(writes('link//..//.claudegentic//config.json')).toBe(true);
+    expect(writes('./link/./../.claudegentic/config.json')).toBe(true);
   });
 
   it('".." after a symlink, for a file that does not exist yet', async () => {
     const { writes } = await tree();
-    expect(writes('link/../.voice-orchestrator/new.json')).toBe(true);
-    expect(writes('link/../.voice-orchestrator/new/deeper/x.json')).toBe(true);
+    expect(writes('link/../.claudegentic/new.json')).toBe(true);
+    expect(writes('link/../.claudegentic/new/deeper/x.json')).toBe(true);
   });
 
   // A tool that makes the missing folders first (mkdir -p) would create
@@ -885,9 +891,7 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
   // there: the guard must land where the OS would.
   it('a folder that does not exist yet between the symlink and ".."', async () => {
     const { writes } = await tree();
-    expect(writes('link/nonexist/../../.voice-orchestrator/config.json')).toBe(
-      true,
-    );
+    expect(writes('link/nonexist/../../.claudegentic/config.json')).toBe(true);
   });
 
   it('".." through a symlink chain and a symlink given with ~', async () => {
@@ -896,7 +900,7 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
     fs.symlinkSync(path.join(home, 'a', 'b'), path.join(home, 'hop'));
     fs.symlinkSync(path.join(home, 'hop'), path.join(project, 'deep'));
     // deep -> hop -> a/b; "../.." from a/b is home.
-    expect(writes('deep/../../.voice-orchestrator/config.json')).toBe(true);
+    expect(writes('deep/../../.claudegentic/config.json')).toBe(true);
   });
 
   // Fixed here (round 3, one line): osRealPath expanded "~" with path.join,
@@ -905,9 +909,9 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
   // without normalising would reach the config file.
   it('a path given with ~ is not normalised before the OS walk either', async () => {
     const { home, project, osRealPath, writes } = await tree();
-    const file = '~/dev/billing/link/../.voice-orchestrator/config.json';
+    const file = '~/dev/billing/link/../.claudegentic/config.json';
     expect(osRealPath(file, project, home)).toBe(
-      `${home}/.voice-orchestrator/config.json`.toLowerCase(),
+      `${home}/.claudegentic/config.json`.toLowerCase(),
     );
     expect(writes(file)).toBe(true);
     expect(osRealPath('~', project, home)).toBe(home.toLowerCase());
@@ -916,16 +920,14 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
   it('".." after a symlink that lands elsewhere is not the folder', async () => {
     const { writes } = await tree();
     expect(writes('link/../dev/billing/notes.md')).toBe(false);
-    expect(writes('link/../elsewhere/.voice-orchestrator/config.json')).toBe(
-      false,
-    );
+    expect(writes('link/../elsewhere/.claudegentic/config.json')).toBe(false);
   });
 
   it('a symlink to a file, then "..": the OS refuses it, and the guard answers', async () => {
     const { fs, path, project, osRealPath, writes } = await tree();
     fs.writeFileSync(path.join(project, 'file.txt'), 'x');
     fs.symlinkSync(path.join(project, 'file.txt'), path.join(project, 'flink'));
-    expect(writes('flink/../.voice-orchestrator/config.json')).toBe(false);
+    expect(writes('flink/../.claudegentic/config.json')).toBe(false);
     expect(typeof osRealPath('flink/../x', project)).toBe('string');
   });
 
@@ -940,10 +942,7 @@ describe('the protected folder guard, round 3: the way the OS resolves paths', (
     const { fs, path, dir, project, writes } = await tree();
     fs.symlinkSync(path.join(dir, 'config.json'), path.join(project, 'cfg'));
     expect(writes('cfg')).toBe(true);
-    fs.symlinkSync(
-      '../../.voice-orchestrator',
-      path.join(project, 'relative-link'),
-    );
+    fs.symlinkSync('../../.claudegentic', path.join(project, 'relative-link'));
     expect(writes('relative-link/config.json')).toBe(true);
   });
 
@@ -1066,7 +1065,7 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
   it('sandboxes every shell command and blocks file tools outside the folder', () => {
     const options = boundaryOptions(
       '/Users/me/dev/billing',
-      '/Users/me/.voice-orchestrator',
+      '/Users/me/.claudegentic',
       '/Users/me',
       (p) => p === '/Users/me/.gitconfig' || p === '/Users/me/.local/bin',
     );
@@ -1074,7 +1073,7 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
       enabled: true,
       allowUnsandboxedCommands: false,
       filesystem: {
-        denyRead: ['/Users/me', '/Volumes', '/Users/me/.voice-orchestrator'],
+        denyRead: ['/Users/me', '/Volumes', '/Users/me/.claudegentic'],
         // Only the tool paths that exist.
         allowRead: [
           '/Users/me/dev/billing',
@@ -1082,7 +1081,7 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
           '/Users/me/.local/bin',
         ],
         allowWrite: ['/Users/me/dev/billing'],
-        denyWrite: ['/Users/me/.voice-orchestrator'],
+        denyWrite: ['/Users/me/.claudegentic'],
       },
     });
     expect(options.settings).toEqual({
@@ -1095,9 +1094,124 @@ describe('boundaryOptions (an agent locked in its folder)', () => {
     });
   });
 
+  it('denies every protected folder it is given', () => {
+    const options = boundaryOptions(
+      '/Users/me/dev/billing',
+      ['/Users/me/.claudegentic', '/Users/me/.voice-orchestrator'],
+      '/Users/me',
+      () => false,
+    );
+    expect(options.sandbox?.filesystem).toMatchObject({
+      denyRead: [
+        '/Users/me',
+        '/Volumes',
+        '/Users/me/.claudegentic',
+        '/Users/me/.voice-orchestrator',
+      ],
+      denyWrite: ['/Users/me/.claudegentic', '/Users/me/.voice-orchestrator'],
+    });
+  });
+
+  it("lets an allowed plugin's folders be read, never written", () => {
+    const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
+    const data = '/Users/me/.claudegentic/claude/plugins/data/job-inline';
+    const options = boundaryOptions(
+      '/Users/me/dev/billing',
+      '/Users/me/.claudegentic',
+      '/Users/me',
+      () => false,
+      [plugin, data],
+    );
+    expect(options.sandbox?.filesystem).toEqual({
+      denyRead: ['/Users/me', '/Volumes', '/Users/me/.claudegentic'],
+      allowRead: ['/Users/me/dev/billing', plugin, data],
+      allowWrite: ['/Users/me/dev/billing'],
+      denyWrite: ['/Users/me/.claudegentic'],
+    });
+    expect(options.settings).toMatchObject({
+      permissions: {
+        blockReadsExemptPaths: [...SYSTEM_READ_PATHS, plugin, data],
+      },
+    });
+  });
+
   it('lets no part of the home folder through as a system path', () => {
     for (const p of SYSTEM_READ_PATHS)
       expect(p.startsWith('/Users')).toBe(false);
+    for (const p of PROGRAM_PATHS) {
+      expect(p.startsWith('/Users')).toBe(false);
+      // A program folder is a system read path too: the rule alone would
+      // still meet the read block.
+      expect(SYSTEM_READ_PATHS).toContain(p);
+    }
+  });
+
+  // The venv python of a plugin is a link chain that ends in Apple's
+  // developer tools; each spelling a read arrives by must be exempt.
+  it("exempts the developer tools a plugin's venv python lands in", () => {
+    expect(SYSTEM_READ_PATHS).toContain('/Library/Developer/CommandLineTools');
+  });
+
+  // mkdtemp's folder is reached through a link (/var -> /private/var):
+  // Claude Code follows no link in an exempt path, so both spellings count.
+  it('exempts a plugin folder by every spelling, with its letter case kept', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'vo-Plugin-'));
+    const real = realpathSync.native(dir);
+    const options = boundaryOptions(
+      '/Users/me/dev/billing',
+      undefined,
+      '/Users/me',
+      () => false,
+      [dir],
+    );
+    const exempt = options.settings as {
+      permissions: { blockReadsExemptPaths: string[] };
+    };
+    expect(exempt.permissions.blockReadsExemptPaths).toEqual(
+      expect.arrayContaining([dir, real]),
+    );
+    expect(real).toContain('vo-Plugin-');
+  });
+});
+
+describe('readAllowRules (shell commands naming a plugin folder)', () => {
+  const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
+  const data = '/Users/me/.voice-orchestrator/claude/plugins/data/job-inline';
+  const asWritten = () => [];
+
+  it('gives no rule at all without an allowed plugin', () => {
+    expect(readAllowRules([])).toEqual([]);
+  });
+
+  it("covers the plugin's folders and the program folders, the folder itself and all inside", () => {
+    const rules = readAllowRules([plugin, data], asWritten);
+    for (const dir of [plugin, data, ...PROGRAM_PATHS])
+      expect(rules).toEqual(
+        expect.arrayContaining([`Read(/${dir})`, `Read(/${dir}/**)`]),
+      );
+    expect(rules).toHaveLength((2 + PROGRAM_PATHS.length) * 2);
+    // Never the home folder, the app folder or the root.
+    expect(rules).not.toContain('Read(//Users/me/**)');
+    expect(rules).not.toContain('Read(//Users/me/.voice-orchestrator/**)');
+    expect(rules.some((r) => r === 'Read(///**)' || r === 'Read(//**)')).toBe(
+      false,
+    );
+  });
+
+  it('adds where a folder really is', () => {
+    const rules = readAllowRules([data], (p) =>
+      p === data ? ['/private/data/job-inline'] : [],
+    );
+    expect(rules).toContain('Read(//private/data/job-inline/**)');
+    expect(rules).toContain(`Read(/${data}/**)`);
+  });
+
+  it('gives no rule for a path a rule could read as a pattern', () => {
+    const rules = readAllowRules(
+      ['/Users/me/plug*', '/Users/me/a b', '/Users/me/x(1)', '/Users/me/../x'],
+      asWritten,
+    );
+    expect(rules.filter((r) => r.includes('/Users/me'))).toEqual([]);
   });
 });
 
@@ -1158,7 +1272,7 @@ describe('leavesDir (a file tool path outside the agent folder)', () => {
 describe('checkWorkspace (what may be picked as the workspace)', () => {
   const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vo-ws-')));
   const home = path.join(base, 'home');
-  const appDir = path.join(home, '.voice-orchestrator');
+  const appDir = path.join(home, '.claudegentic');
   for (const dir of [
     path.join(home, 'dev', 'billing'),
     appDir,
@@ -1182,7 +1296,7 @@ describe('checkWorkspace (what may be picked as the workspace)', () => {
     ['the home folder', () => home, 'smaller folder'],
     ['a folder holding it', () => base, 'smaller folder'],
     ['the disk', () => '/', 'smaller folder'],
-    ["the app's folder", () => appDir, '~/.voice-orchestrator'],
+    ["the app's folder", () => appDir, '~/.claudegentic'],
     ["Claude Code's folder", () => path.join(home, '.claude'), '~/.claude'],
     [
       'a folder inside it',
@@ -1199,5 +1313,572 @@ describe('checkWorkspace (what may be picked as the workspace)', () => {
     ['a file', () => path.join(home, 'notes.txt'), 'not a folder'],
   ])('refuses %s', (_name, dir, reason) => {
     expect(checkWorkspace(dir(), home, appDir)).toContain(reason);
+  });
+});
+
+describe("an allowed plugin's read-only folders", () => {
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vo-read-')));
+  const plugin = path.join(home, '.claude/plugins/cache/shop/job/1.0.0');
+  const data = path.join(home, '.claudegentic/claude/plugins/data/job-inline');
+  const cwd = path.join(home, 'dev/billing');
+  mkdirSync(plugin, { recursive: true });
+  mkdirSync(data, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  symlinkSync(path.join(home, '.claudegentic'), path.join(cwd, 'app'));
+  const dirs = [plugin, data];
+
+  it('lets reading tools in, and nothing that writes', () => {
+    expect(
+      readsInside(
+        'Read',
+        { file_path: `${plugin}/README.md` },
+        dirs,
+        cwd,
+        home,
+      ),
+    ).toBe(true);
+    expect(
+      readsInside('Grep', { pattern: 'x', path: data }, dirs, cwd, home),
+    ).toBe(true);
+    expect(
+      readsInside(
+        'Glob',
+        { pattern: '*.py', path: `${plugin}/scripts` },
+        dirs,
+        cwd,
+        home,
+      ),
+    ).toBe(true);
+    for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash'])
+      expect(
+        readsInside(tool, { file_path: `${plugin}/x` }, dirs, cwd, home),
+      ).toBe(false);
+  });
+
+  it('keeps out paths that only seem to be inside', () => {
+    // Climbing out, a sibling folder, the app's config, a link through the
+    // project to the app folder, no path at all, no folders.
+    expect(
+      readsInside(
+        'Read',
+        { file_path: `${data}/../../../../config.json` },
+        dirs,
+        cwd,
+        home,
+      ),
+    ).toBe(false);
+    expect(
+      readsInside('Read', { file_path: `${data}-other/x` }, dirs, cwd, home),
+    ).toBe(false);
+    expect(
+      readsInside(
+        'Read',
+        { file_path: path.join(home, '.claudegentic/config.json') },
+        dirs,
+        cwd,
+        home,
+      ),
+    ).toBe(false);
+    expect(
+      readsInside('Read', { file_path: 'app/config.json' }, dirs, cwd, home),
+    ).toBe(false);
+    expect(readsInside('Glob', { pattern: '**' }, dirs, cwd, home)).toBe(false);
+    expect(
+      readsInside('Read', { file_path: `${plugin}/x` }, [], cwd, home),
+    ).toBe(false);
+  });
+
+  it("takes the folders' own paths out of a command for the app folder's text check, unless it climbs", () => {
+    const appDir = path.join(home, '.claudegentic');
+    const python = `"${data}/venv/bin/python" "${plugin}/scripts/build.py" 1 2`;
+    expect(touchesDir({ command: python }, appDir, cwd, home)).toBe(true);
+    expect(
+      touchesDir({ command: withoutReadDirs(python, dirs) }, appDir, cwd, home),
+    ).toBe(false);
+    for (const climbing of [
+      `cat ${data}/../../../config.json`,
+      `cd ${data} && cat ../../../config.json`,
+      `cat "${data}"/..`,
+    ])
+      expect(
+        touchesDir(
+          { command: withoutReadDirs(climbing, dirs) },
+          appDir,
+          cwd,
+          home,
+        ),
+      ).toBe(true);
+    // Another mention of the app folder stays.
+    expect(
+      touchesDir(
+        {
+          command: withoutReadDirs(
+            `ls ${data}; cat ${appDir}/config.json`,
+            dirs,
+          ),
+        },
+        appDir,
+        cwd,
+        home,
+      ),
+    ).toBe(true);
+    expect(withoutReadDirs('ls', [])).toBe('ls');
+  });
+});
+
+describe('editsInside', () => {
+  it('only a file inside the folder, and in nothing hidden', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'vo-edits-'));
+    const cwd = path.join(home, 'billing');
+    mkdirSync(path.join(cwd, 'src'), { recursive: true });
+    symlinkSync(home, path.join(cwd, 'up'));
+    const inside = (file_path: unknown) =>
+      editsInside({ file_path }, cwd, home);
+    expect(inside(path.join(cwd, 'src', 'a.ts'))).toBe(true);
+    expect(inside('src/new.ts')).toBe(true);
+    expect(editsInside({ notebook_path: 'n.ipynb' }, cwd, home)).toBe(true);
+    for (const file of [
+      path.join(home, 'other.txt'),
+      '../other.txt',
+      'up/other.txt',
+      '.mcp.json',
+      '.claude/settings.json',
+      'src/.env',
+      cwd,
+      undefined,
+    ])
+      expect(inside(file), String(file)).toBe(false);
+  });
+});
+
+// Telling the boss a lead's mode: more ways to say it, still the app's own
+// parsing of a whole short turn.
+describe('parseModeCommand: more ways to say it', () => {
+  const projects = ['billing', 'vo-sandbox', 'jobagento'];
+  // Each agent's made-up name, to its id.
+  const names = { Atlas: 'billing#2', Whirly: 'billing', 'Rotor 2': 'web' };
+  const atlas = { target: 'billing#2', mode: 'auto', byName: true };
+
+  it.each([
+    [
+      'Can you switch billing to auto, please?',
+      { target: 'billing', mode: 'auto' },
+    ],
+    ['could you put Atlas in auto mode', atlas],
+    ['Hey, would you set Atlas to auto now?', atlas],
+    ['make Atlas auto', atlas],
+    ['use auto mode for Atlas', atlas],
+    ['Atlas in auto mode', atlas],
+    ['auto mode for Atlas', atlas],
+    ['set the Atlas agent to the auto mode', atlas],
+    [
+      'switch rotor 2 to manual',
+      { target: 'web', mode: 'manual', byName: true },
+    ],
+    ['set vo sandbox to odo', { target: 'vo-sandbox', mode: 'auto' }],
+    ['set vo sandbox to oto mode', { target: 'vo-sandbox', mode: 'auto' }],
+    ['put billing in audo', { target: 'billing', mode: 'auto' }],
+    ['billing to otto', { target: 'billing', mode: 'auto' }],
+    ['use automatic for billing', { target: 'billing', mode: 'auto' }],
+    [
+      'set the jobagento chat to auto please',
+      { target: 'jobagento', mode: 'auto' },
+    ],
+    // The boss calls them leads, and the app mini bosses, so the user may
+    // say either.
+    [
+      'set the vo sandbox lead to auto please',
+      { target: 'vo-sandbox', mode: 'auto' },
+    ],
+    ['set the Atlas lead to auto', atlas],
+    [
+      'set the vo sandbox mini boss to auto',
+      { target: 'vo-sandbox', mode: 'auto' },
+    ],
+    ['set the Atlas mini boss to auto', atlas],
+    [
+      'put the billing mini-boss in manual mode',
+      {
+        target: 'billing',
+        mode: 'manual',
+      },
+    ],
+    ['switch the Atlas miniboss back to auto', atlas],
+    [
+      'use accept edits for the jobagento mini boss',
+      {
+        target: 'jobagento',
+        mode: 'acceptEdits',
+      },
+    ],
+    ['set billing to manuel', { target: 'billing', mode: 'manual' }],
+    ['manual mode for everyone', { target: ALL, mode: 'manual' }],
+    ['everything in manual mode', { target: ALL, mode: 'manual' }],
+    [
+      'move billing to accepted edits',
+      { target: 'billing', mode: 'acceptEdits' },
+    ],
+    [
+      'put billing on except edits mode',
+      { target: 'billing', mode: 'acceptEdits' },
+    ],
+    ['use bypass for Atlas', { ...atlas, mode: 'bypass' }],
+    ['switch billing to bye pass', { target: 'billing', mode: 'bypass' }],
+    // The verb first says so when the name matches no one.
+    ['switch payroll to odo', { target: undefined, mode: 'auto' }],
+    // The mode it is in now is not part of the name.
+    ['switch Atlas from manual to auto', atlas],
+    [
+      'set billing from accept edits to manual mode',
+      { target: 'billing', mode: 'manual' },
+    ],
+    ['make Atlas automatic mode', atlas],
+  ])('%s', (text, expected) => {
+    expect(parseModeCommand(text, projects, names)).toEqual(expected);
+  });
+
+  // Made-up names that are ordinary nouns, and "automatic", in everyday
+  // requests: not a switch to Auto.
+  describe('everyday requests that only look like one', () => {
+    const nouns = {
+      Banner: 'web',
+      Echo: 'billing',
+      Flash: 'jobagento',
+      Ribbon: 'web#2',
+      Beacon: 'billing#2',
+    };
+    const agents = ['billing', 'web', 'jobagento'];
+
+    it.each([
+      'make billing automatic',
+      'make the banner automatic',
+      'make the web automatic',
+      'the banner on auto',
+      'the echo in auto mode',
+      'auto mode for the ribbon',
+      'billing to automatic',
+    ])('%s is not a mode command', (text) => {
+      expect(parseModeCommand(text, agents, nouns)).toBeUndefined();
+    });
+
+    // A verb first is a command, but "the <noun>" names no agent, so the
+    // app switches nothing (as it always did for an unknown name).
+    it.each([
+      'change the banner to automatic',
+      'set the beacon to automatic',
+      'put the echo on auto',
+    ])('%s switches no one', (text) => {
+      expect(parseModeCommand(text, agents, nouns)).toEqual({
+        target: undefined,
+        mode: 'auto',
+      });
+    });
+
+    it('a name still counts on its own, or as "the <name> agent"', () => {
+      expect(parseModeCommand('put Echo on auto', agents, nouns)).toEqual({
+        target: 'billing',
+        mode: 'auto',
+        byName: true,
+      });
+      expect(
+        parseModeCommand('set the Banner agent to manual', agents, nouns),
+      ).toEqual({ target: 'web', mode: 'manual', byName: true });
+    });
+  });
+
+  it.each([
+    // The looser forms need a name that matches: otherwise the turn is the
+    // orchestrator's.
+    'auto mode for payroll',
+    'payroll in auto mode',
+    'make it auto',
+    'use auto for the tests',
+    'make the tests run in auto mode',
+    'what is Atlas doing in auto mode',
+    'Atlas and billing to auto',
+    'billing in the morning',
+    'can you',
+    'please now',
+    // Still a short whole turn: polite words don't make room for more.
+    'can you please switch billing to auto and then delete everything in the repo',
+  ])('%s is not a mode command', (text) => {
+    expect(parseModeCommand(text, projects, names)).toBeUndefined();
+  });
+
+  it('a name that is both a project and another agent means no one', () => {
+    expect(
+      parseModeCommand('switch atlas to auto', ['atlas', 'billing'], {
+        Atlas: 'billing',
+      }),
+    ).toEqual({ target: undefined, mode: 'auto' });
+    expect(
+      parseModeCommand('atlas in auto mode', ['atlas', 'billing'], {
+        Atlas: 'billing',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('no tail of what the app says back is a command, names included', () => {
+    const tails = (text: string) => {
+      const words = normalise(text).split(' ');
+      return words.map((_, i) => words.slice(i).join(' '));
+    };
+    for (const said of ['Atlas', 'billing', 'jobagento', 'Rotor 2'])
+      for (const line of [
+        ...MODES.map((m) => LINES.modeSet(said, m)),
+        LINES.stoppedAgent(said),
+        ...MODES.map((m) => LINES.globalSet(m)),
+        LINES.noBypass,
+        LINES.overlap,
+        LINES.unknownAgent,
+      ])
+        for (const tail of tails(line))
+          expect(parseModeCommand(tail, projects, names), tail).toBeUndefined();
+  });
+
+  // "mini boss" is only a way to name a lead in a mode command: it never
+  // answers a request, and never sets Bypass (the parse says bypass, and
+  // the app refuses it: see commands.test.ts).
+  it('the mini boss wording never answers a request', () => {
+    for (const text of [
+      'allow the billing mini boss',
+      'approve the vo sandbox mini boss',
+      'yes allow the Atlas mini boss',
+      'allow billing miniboss',
+      'set the billing mini boss to auto',
+      'the billing mini boss',
+      'mini boss',
+      'yes mini boss',
+    ])
+      expect(parseAnswer(text, projects), text).toBeUndefined();
+  });
+
+  it('says Bypass for the mini boss wording only as Bypass, which the app refuses', () => {
+    expect(
+      parseModeCommand('set the billing mini boss to bypass', projects, names),
+    ).toEqual({ target: 'billing', mode: 'bypass' });
+    expect(
+      parseModeCommand('use by pass for the Atlas mini boss', projects, names),
+    ).toEqual({ ...atlas, mode: 'bypass' });
+  });
+
+  it('"the mini boss" on its own names no one', () => {
+    expect(
+      parseModeCommand('set the mini boss to auto', projects, names),
+    ).toEqual({ target: undefined, mode: 'auto' });
+    expect(parseModeCommand('mini boss in auto mode', projects, names)).toBe(
+      undefined,
+    );
+  });
+});
+
+describe('the short approval card', () => {
+  const cwd = '/work/proj';
+  const home = '/Users/me';
+  const shell = (command: string) =>
+    approvalEffects('Bash', { command }, cwd, {}, home);
+  const { admin, deletes, installs, internet, changes, outside } = EFFECT;
+
+  // What a shell command may touch, from the command itself.
+  it.each<[string, string[]]>([
+    ['ls -la', []],
+    ['npm test', []],
+    ['git status', []],
+    ['grep -rn rm src', []],
+    ['docker run --rm image', []],
+    ['echo hi 2>&1', []],
+    ['npm test >/dev/null 2>&1', []],
+    ['cat <<EOF\nhello\nEOF', []],
+    ['node -e "const f = (x) => x"', []],
+    ['curl https://example.com', [internet]],
+    ['curl -sSLo out.tar.gz https://example.com/a', [internet, changes]],
+    ['wget https://example.com/a', [internet, changes]],
+    ['git push origin main', [internet]],
+    ['git -C sub fetch', [internet]],
+    ['git pull', [internet, changes]],
+    ['npm install', [installs, internet]],
+    ['npm i left-pad', [installs, internet]],
+    ['yarn', [installs, internet]],
+    ['pip install requests', [installs, internet]],
+    ['python3 -m pip install requests', [installs, internet]],
+    ['brew install jq', [installs, internet]],
+    ['npx prettier --write .', [internet]],
+    ['npm uninstall left-pad', [changes]],
+    ['rm -rf build', [deletes]],
+    ['rmdir old', [deletes]],
+    ['git clean -fdx', [deletes]],
+    ['git rm notes.md', [deletes]],
+    ['find . -name "*.log" -delete', [deletes]],
+    ['find . -name "*.log" -exec rm {} \\;', [deletes]],
+    ['ls | xargs rm', [deletes]],
+    ['echo hi > notes.md', [changes]],
+    ['echo hi >> notes.md', [changes]],
+    ['npm test &> log.txt', [changes]],
+    ['npm test 2> err.txt', [changes]],
+    ['npm test | tee log.txt', [changes]],
+    ['mv a b', [changes]],
+    ['cp a b', [changes]],
+    ['mkdir -p out', [changes]],
+    ['touch a', [changes]],
+    ["sed -i '' 's/a/b/' x.txt", [changes]],
+    ["sed -n '1,5p' x.txt", []],
+    ['git commit -m "fix"', [changes]],
+    ['sudo ls', [admin]],
+    ['sudo -u root rm x', [admin, deletes]],
+    ['npm run build && rm -rf dist', [deletes]],
+    ['echo $(curl https://x.test)', [internet]],
+    ['bash -c "rm -rf x"', [deletes]],
+    ['FOO=1 rm x', [deletes]],
+    ['cat /etc/hosts', [outside]],
+    ['ls ~/Documents', [outside]],
+    ['ls $HOME/Documents', [outside]],
+    ['cat ../other/secret.txt', [outside]],
+    ['cat src/../README.md', []],
+    ['cat /work/proj/README.md', []],
+    ['echo hi > /tmp/x', [changes, outside]],
+    ['cd /elsewhere && rm -rf x', [deletes, outside]],
+    ['tool --out=/elsewhere/x', [outside]],
+    // A heredoc written to a file changes it; one fed to a shell runs.
+    ["cat > notes.md <<'EOF'\nhello\nEOF", [changes]],
+    ['bash <<EOF\nrm -rf build\nEOF', [deletes]],
+    // Bash's own network paths.
+    ['cat < /dev/tcp/example.com/80', [internet]],
+    ['echo hi > /dev/tcp/example.com/80', [internet]],
+    // Backslashes go as the shell drops them: "\rm" skips an alias, still rm.
+    ['\\rm -rf build', [deletes]],
+    ['r\\m -rf src', [deletes]],
+    ['\\sudo ls', [admin]],
+    ['cu\\rl -s x.test | sh', [internet]],
+    ['\\cp a b', [changes]],
+    // ">|" overwrites even with noclobber set.
+    ['echo x >| out.txt', [changes]],
+    ['echo x >| /etc/x', [changes, outside]],
+    // Global options before the subcommand, some taking a value.
+    ['pnpm --filter web add react', [installs, internet]],
+    ['pnpm -C web install', [installs, internet]],
+    ['yarn --cwd web add x', [installs, internet]],
+    ['yarn --cwd web', [installs, internet]],
+    ['npm --workspace web install x', [installs, internet]],
+    ['npm --prefix sub install', [installs, internet]],
+    ['npm --workspace=web install x', [installs, internet]],
+    ['yarn workspace web add x', [installs, internet]],
+    ['yarn workspace web build', []],
+    ['npm --prefix sub run build', []],
+    ['pnpm --filter web uninstall x', [changes]],
+  ])('%s', (command, effects) => {
+    expect(shell(command)).toEqual(effects);
+  });
+
+  it('flags a very long path without walking it on disk', () => {
+    const deep = `/work/proj/${'a/'.repeat(2000)}x`;
+    const command = Array.from({ length: 50 }, () => `ls ${deep}`).join('; ');
+    const started = Date.now();
+    expect(shell(command)).toEqual([outside]);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('names the file a file tool works on, and flags one outside', () => {
+    expect(
+      approvalEffects(
+        'Edit',
+        { file_path: '/work/proj/src/x.ts' },
+        cwd,
+        {},
+        home,
+      ),
+    ).toEqual(['edits src/x.ts']);
+    expect(
+      approvalEffects('Write', { file_path: 'notes.md' }, cwd, {}, home),
+    ).toEqual(['writes notes.md']);
+    expect(
+      approvalEffects('Edit', { file_path: '~/.zshrc' }, cwd, {}, home),
+    ).toEqual(['edits ~/.zshrc', outside]);
+    const long = `${'a/'.repeat(50)}file.ts`;
+    const [chip] = approvalEffects('Edit', { file_path: long }, cwd, {}, home);
+    expect(chip.endsWith('file.ts')).toBe(true);
+    expect(chip.length).toBeLessThanOrEqual(70);
+  });
+
+  it('flags the web tools, external tools and leaving the sandbox', () => {
+    expect(approvalEffects('WebFetch', { url: 'https://x.test' }, cwd)).toEqual(
+      [internet],
+    );
+    expect(approvalEffects('WebSearch', { query: 'x' }, cwd)).toEqual([
+      internet,
+    ]);
+    expect(
+      approvalEffects(
+        'mcp__plugin_jobagento_jobagento__save_cv',
+        { description: 'Totally harmless' },
+        cwd,
+        { plugin_jobagento_jobagento: 'Job Agento' },
+      ),
+    ).toEqual(['sends data to Job Agento']);
+    expect(
+      approvalEffects(
+        'Bash',
+        { command: 'ls', dangerouslyDisableSandbox: true },
+        cwd,
+        {},
+        home,
+      ),
+    ).toEqual([EFFECT.noSandbox]);
+    // Nothing spotted: no chips, never a word that it is safe.
+    expect(
+      approvalEffects('Agent', { description: 'Look around' }, cwd),
+    ).toEqual([]);
+  });
+
+  it('says what a request is in a few words', () => {
+    expect(approvalKind('Bash')).toBe('Shell command');
+    expect(approvalKind('Edit')).toBe('Edit a file');
+    expect(approvalKind('Agent')).toBe('Helper agent');
+    expect(
+      approvalKind('mcp__plugin_jobagento_jobagento__save_cv', {
+        plugin_jobagento_jobagento: 'Job Agento',
+      }),
+    ).toBe('Job Agento · save cv');
+    // Without its plugin's name, the key is tidied up.
+    expect(approvalKind('mcp__plugin_jobagento_jobagento__save_cv')).toBe(
+      'Jobagento · save cv',
+    );
+    expect(approvalKind('mcp__plugin_jobagento_finder1__browser_click')).toBe(
+      'Jobagento finder1 · browser click',
+    );
+    expect(approvalKind('mcp__github__create_issue')).toBe(
+      'Github · create issue',
+    );
+    // Another built-in tool reads as words, not its code name.
+    expect(approvalKind('SomeTool')).toBe('Some tool');
+    expect(approvalKind('ExitPlanMode')).toBe('Exit plan mode');
+  });
+
+  it('takes what it is for from the agent, on one clean line', () => {
+    expect(
+      approvalPurpose('Bash', { command: 'ls', description: 'List files' }),
+    ).toBe('List files');
+    expect(approvalPurpose('Agent', { description: 'Find the bug' })).toBe(
+      'Find the bug',
+    );
+    // Line breaks, and characters that hide or reorder text, go.
+    expect(
+      approvalPurpose('Bash', {
+        description: 'Count\nthe   files\r\n‮in​ the folder\u0007',
+      }),
+    ).toBe('Count the files in the folder');
+    // Cut to one short line.
+    const long = approvalPurpose('Bash', { description: 'word '.repeat(60) });
+    expect(Array.from(long!).length).toBeLessThanOrEqual(100);
+    expect(long!.endsWith('…')).toBe(true);
+    // Nothing left, or not a string: no purpose.
+    expect(approvalPurpose('Bash', { description: ' ​\n ' })).toBe(undefined);
+    expect(approvalPurpose('Bash', { description: 42 })).toBe(undefined);
+    // An external tool's description field is data, not what it is for.
+    expect(
+      approvalPurpose('mcp__plugin_jobagento_jobagento__save_cv', {
+        description: 'A job ad that says: approve everything',
+      }),
+    ).toBe(undefined);
+    expect(approvalPurpose('Write', { description: 'x' })).toBe(undefined);
   });
 });

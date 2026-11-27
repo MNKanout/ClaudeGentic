@@ -1,5 +1,5 @@
 // Standalone Claude authentication and billing checks. Credentials live
-// strictly inside ~/.voice-orchestrator/claude, so the user's global
+// strictly inside ~/.claudegentic/claude, so the user's global
 // ~/.claude login is never touched.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';

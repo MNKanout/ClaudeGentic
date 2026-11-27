@@ -5,6 +5,7 @@ export type RawModelInfo = {
   displayName: string;
   supportsEffort?: boolean;
   supportedEffortLevels?: EffortLevel[];
+  supportsAutoMode?: boolean;
 };
 
 export const CLAUDE_FALLBACK_MODELS: ModelOption[] = [
@@ -36,6 +37,10 @@ export function normalizeSupportedModels(
   const seen = new Set<string>();
   for (const item of raw) {
     let option: ModelOption;
+    const auto =
+      typeof item.supportsAutoMode === 'boolean'
+        ? { supportsAutoMode: item.supportsAutoMode }
+        : {};
     if ('id' in item) {
       option = {
         id: item.id,
@@ -43,6 +48,7 @@ export function normalizeSupportedModels(
         ...(item.efforts
           ? { efforts: sortEfforts(item.efforts) }
           : { efforts: [] }),
+        ...auto,
       };
     } else {
       let efforts: EffortLevel[];
@@ -61,6 +67,7 @@ export function normalizeSupportedModels(
         id: item.value,
         name: item.displayName || item.value,
         efforts,
+        ...auto,
       };
     }
     if (!option.id || seen.has(option.id)) continue;
@@ -81,6 +88,14 @@ export function splitModelAndEffort(id: string): {
     }
   }
   return { base: id };
+}
+
+// A model's name in an agent's model picker. In Auto, one that can't run
+// Auto says so: Claude Code would turn Auto off on it.
+export function modelLabel(model: ModelOption, mode?: string): string {
+  return mode === 'auto' && model.supportsAutoMode === false
+    ? `${model.name} (no Auto)`
+    : model.name;
 }
 
 export function findModelOption(
@@ -111,7 +126,18 @@ export function supportedEffortsFor(
 
 export function modelDisplayName(models: ModelOption[], id?: string): string {
   if (!id) return 'Default';
-  return findModelOption(models, id)?.name ?? id;
+  return findModelOption(models, id)?.name ?? readableModelId(id);
+}
+
+// A full model id the list doesn't name, read the way people say it:
+// "claude-opus-5-5" is "Opus 5.5", "claude-fable-5-2[1m]" "Fable 5.2 (1M)".
+export function readableModelId(id: string): string {
+  const match =
+    /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i.exec(id);
+  if (!match) return id;
+  const [, family, major, minor, long] = match;
+  const name = family.charAt(0).toUpperCase() + family.slice(1).toLowerCase();
+  return `${name} ${major}${minor ? `.${minor}` : ''}${long ? ' (1M)' : ''}`;
 }
 
 export function withCurrentModel(

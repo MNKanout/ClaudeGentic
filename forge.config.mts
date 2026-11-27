@@ -10,6 +10,8 @@ import { FuseV1Options, FuseVersion } from '@electron/fuses';
 const config: ForgeConfig = {
   packagerConfig: {
     asar: true,
+    // The app icon (icon.icns on a Mac); assets/icon.png is its source.
+    icon: './assets/icon',
   },
   rebuildConfig: {},
   makers: [

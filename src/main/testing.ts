@@ -64,6 +64,13 @@ export class FakeSession implements AsyncIterable<SDKMessage> {
     return this.account as never;
   }
 
+  // What supportedCommands() lists: none unless a test sets some.
+  commands: Record<string, unknown>[] = [];
+  async supportedCommands(): Promise<never> {
+    await Promise.resolve();
+    return this.commands as never;
+  }
+
   close(): void {
     this.closed = true;
     this.waiting?.({ value: undefined, done: true });

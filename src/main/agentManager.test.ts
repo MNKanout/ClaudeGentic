@@ -4,11 +4,17 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentManager,
+  askReason,
+  LEAD_DECIDES,
   type QueryFn,
   fullInput,
   inputExtras,
+  settleWaiting,
+  waitingLine,
 } from './agentManager';
 import type { EffortLevel } from '../shared/types';
+import { NAMES } from '../shared/agentLook';
+import type { KeptThread } from './chatHistory';
 import { FakeSession, fakeQuery, tick } from './testing';
 
 const texts = (manager: AgentManager, project: string) =>
@@ -258,6 +264,174 @@ describe('AgentManager', () => {
   });
 });
 
+describe('AgentManager, leads and their helpers', () => {
+  it("tells every agent it is the lead of its project, with Claude Code's own instructions", () => {
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn).start('billing', '/dev/billing', 'task');
+    const prompt = sessions[0].options.systemPrompt as {
+      type: string;
+      preset: string;
+      append: string;
+    };
+    expect(prompt.type).toBe('preset');
+    expect(prompt.preset).toBe('claude_code');
+    expect(prompt.append).toContain('the lead agent for "billing"');
+    expect(prompt.append).toContain('helpers with the Agent tool');
+    expect(prompt.append).toMatch(/Findings:.*Decisions needed:.*Next steps:/s);
+  });
+
+  it('tracks the helpers a lead starts, while they work and when they end', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    const task = (subtype: string, fields: Record<string, unknown>) =>
+      sessions[0].emit({ type: 'system', subtype, ...fields });
+    task('task_started', {
+      task_id: 't1',
+      task_type: 'local_agent',
+      subagent_type: 'general-purpose',
+      description: 'Read the invoices',
+    });
+    task('task_started', {
+      task_id: 't2',
+      task_type: 'local_agent',
+      description: 'Check the tests',
+    });
+    // Not helpers: a shell command in the background, housekeeping.
+    task('task_started', {
+      task_id: 's1',
+      task_type: 'local_bash',
+      description: 'npm test',
+    });
+    task('task_started', {
+      task_id: 'a1',
+      task_type: 'local_agent',
+      description: 'x',
+      ambient: true,
+    });
+    await tick();
+    let helpers = manager.get('billing')!.helpers!;
+    expect(helpers.map((h) => [h.id, h.description, h.status])).toEqual([
+      ['t1', 'Read the invoices', 'working'],
+      ['t2', 'Check the tests', 'working'],
+    ]);
+    expect(helpers[0].type).toBe('general-purpose');
+    task('task_progress', {
+      task_id: 't1',
+      description: 'Read the invoices',
+      last_tool_name: 'Read',
+      usage: {},
+    });
+    task('task_notification', {
+      task_id: 't2',
+      status: 'failed',
+      summary: 'No tests found',
+      output_file: '',
+    });
+    await tick();
+    helpers = manager.get('billing')!.helpers!;
+    expect(helpers[0]).toMatchObject({ status: 'working', lastTool: 'Read' });
+    expect(helpers[1]).toMatchObject({
+      status: 'failed',
+      summary: 'No tests found',
+    });
+    task('task_notification', {
+      task_id: 't1',
+      status: 'completed',
+      summary: 'Three invoices',
+      output_file: '',
+    });
+    await tick();
+    expect(manager.get('billing')!.helpers![0]).toMatchObject({
+      status: 'done',
+      summary: 'Three invoices',
+    });
+    expect(manager.get('billing')!.helpers![0].lastTool).toBeUndefined();
+    expect(texts(manager, 'billing')).toEqual(
+      expect.arrayContaining([
+        'Helper started: Read the invoices',
+        'Helper failed: Check the tests',
+        'Helper finished: Read the invoices',
+      ]),
+    );
+  });
+
+  it('never closes a lead waiting for its helpers to make room, and ends its helpers with its session', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      maxAgents: () => 2,
+    });
+    const idle = (i: number) =>
+      sessions[i].emit({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: 'ok',
+      });
+    manager.start('billing', '/dev/billing', 'task');
+    // billing's turn ends with a helper still working in the background.
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't1',
+      task_type: 'local_agent',
+      description: 'Read',
+    });
+    idle(0);
+    manager.start('web', '/dev/web', 'task');
+    idle(1);
+    await tick();
+    // Room for a third: web (done) is closed, not billing (waiting).
+    manager.start('api', '/dev/api', 'task');
+    await tick();
+    expect(manager.isRunning('billing')).toBe(true);
+    expect(manager.isRunning('web')).toBe(false);
+    // With only waiting leads left, a new one is refused instead.
+    expect(() => manager.start('docs', '/dev/docs', 'task')).toThrow(
+      'Already running 2 agents',
+    );
+    // billing stopped: its helper stopped with it, not working for ever.
+    manager.stopAgent('billing');
+    await tick();
+    expect(manager.get('billing')!.helpers![0]).toMatchObject({
+      status: 'stopped',
+    });
+    expect(manager.get('billing')!.helpers![0].endedAt).toBeDefined();
+  });
+
+  it('keeps the working helpers and only the latest that ended', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'task');
+    for (let i = 0; i < 20; i++) {
+      sessions[0].emit({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: `t${i}`,
+        task_type: 'local_agent',
+        description: `job ${i}`,
+      });
+      if (i < 18)
+        sessions[0].emit({
+          type: 'system',
+          subtype: 'task_notification',
+          task_id: `t${i}`,
+          status: 'completed',
+          summary: '',
+          output_file: '',
+        });
+    }
+    await tick();
+    const helpers = manager.get('billing')!.helpers!;
+    expect(helpers.length).toBeLessThanOrEqual(12);
+    expect(
+      helpers.filter((h) => h.status === 'working').map((h) => h.id),
+    ).toEqual(['t18', 't19']);
+  });
+});
+
 describe('AgentManager, permission mode', () => {
   it('asks for Manual (default) mode explicitly, never Bypass', () => {
     const { queryFn, sessions } = fakeQuery();
@@ -266,9 +440,12 @@ describe('AgentManager, permission mode', () => {
 
     expect(sessions[0].options.permissionMode).toBe('default');
     expect(sessions[0].options.canUseTool).toBeTypeOf('function');
-    // Project and user allow rules must not answer for the user.
+    // Project and user allow rules must not answer for the user. And a
+    // skill's or command's inline shell ("!`cmd`"), which Claude Code runs
+    // past the folder guard and the approval cards, is never run.
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
     });
   });
 
@@ -407,7 +584,8 @@ describe('AgentManager, modes', () => {
     });
     sessions[0].fail(new Error('gone'));
     await tick();
-    manager.start('billing', '/dev/billing', 'again');
+    // Start again on its card.
+    manager.restart('billing', '/dev/billing');
     expect(sessions[1].options.permissionMode).toBe('acceptEdits');
     // Clearing the override goes back to the default.
     manager.setAgentMode('billing', undefined, 'click');
@@ -531,6 +709,278 @@ describe('AgentManager, modes', () => {
       'could not switch to Manual',
     );
   });
+
+  // Claude Code turns Auto off by itself after a switch to a model that
+  // can't run it; the card kept saying Auto while every call asked.
+  const status = (session: FakeSession, permissionMode: string) =>
+    session.emit({
+      type: 'system',
+      subtype: 'status',
+      status: null,
+      permissionMode,
+    });
+
+  it('says so when the session drops out of Auto by itself, once, and sends Auto again when picked', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('auto'));
+    manager.start('billing', '/dev/billing', 'task');
+    status(sessions[0], 'default');
+    status(sessions[0], 'default');
+    await tick();
+    expect(manager.isRunning('billing')).toBe(true);
+    const off = texts(manager, 'billing').filter((t) =>
+      t.startsWith('Auto is off'),
+    );
+    expect(off).toHaveLength(1);
+    expect(off[0]).toContain('Manual');
+    // The card keeps the user's choice.
+    expect(manager.get('billing')!.mode).toBe('auto');
+    // Picking Auto again sends it, though the card already says Auto.
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto']);
+    status(sessions[0], 'auto');
+    status(sessions[0], 'default');
+    await tick();
+    expect(
+      texts(manager, 'billing').filter((t) => t.startsWith('Auto is off')),
+    ).toHaveLength(2);
+  });
+
+  it('says nothing while a switch to a looser mode is still on its way', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('manual'));
+    manager.start('billing', '/dev/billing', 'task');
+    let release = () => {};
+    sessions[0].modeGate = new Promise((resolve) => (release = resolve));
+    manager.setAgentMode('billing', 'auto', 'click');
+    status(sessions[0], 'default');
+    await tick();
+    expect(texts(manager, 'billing').some((t) => t.includes('is off'))).toBe(
+      false,
+    );
+    release();
+    await tick();
+    // Nor for Plan mode: the agent planning, back to Auto after.
+    status(sessions[0], 'plan');
+    await tick();
+    expect(texts(manager, 'billing').some((t) => t.includes('is off'))).toBe(
+      false,
+    );
+  });
+
+  it('never sends Bypass again by itself', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(
+      queryFn,
+      settings('manual', { billing: 'bypass' as const }),
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    status(sessions[0], 'default');
+    await tick();
+    const off = texts(manager, 'billing').find((t) =>
+      t.startsWith('Bypass is off'),
+    );
+    expect(off).toContain('Start it again');
+    expect(off).not.toContain('Pick Bypass');
+    manager.setGlobalMode('auto');
+    await tick();
+    expect(sessions[0].modes).toEqual([]);
+  });
+
+  it('sends a dropped Auto again only on the user’s own pick, not on a global change', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings('manual'));
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    status(sessions[0], 'default');
+    await tick();
+    manager.setGlobalMode('acceptEdits');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto']);
+    expect(manager.get('billing')!.mode).toBe('auto');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    expect(sessions[0].modes).toEqual(['auto', 'auto']);
+  });
+
+  describe('a model switch while in Auto', () => {
+    const withModel = (calls: string[], failAuto = () => false) => {
+      const base = fakeQuery();
+      const queryFn: QueryFn = (params) => {
+        const s = base.queryFn(params) as FakeSession & {
+          setModel?: (model?: string) => Promise<void>;
+        };
+        s.setModel = async (model?: string) => {
+          calls.push(`setModel:${model}`);
+        };
+        const setMode = s.setPermissionMode.bind(s);
+        s.setPermissionMode = async (mode: string) => {
+          calls.push(`mode:${mode}`);
+          if (mode === 'auto' && failAuto())
+            throw new Error('auto mode is unavailable for this model');
+          await setMode(mode);
+        };
+        return s;
+      };
+      return { queryFn, sessions: base.sessions };
+    };
+
+    it('sends Auto again after the model, so the switch does not turn it off', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'claude-haiku-4-5-20251001');
+      await tick();
+      await tick();
+      expect(calls).toEqual([
+        'setModel:claude-haiku-4-5-20251001',
+        'mode:auto',
+      ]);
+    });
+
+    it('says so when the new model cannot run Auto, and keeps the model', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls, () => true);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      await tick();
+      expect(manager.get('billing')!.model).toBe('haiku');
+      expect(manager.isRunning('billing')).toBe(true);
+      expect(texts(manager, 'billing').at(-1)).toContain(
+        'Auto may be off: it could not be turned back on',
+      );
+    });
+
+    const pending = (session: FakeSession) =>
+      session.options.canUseTool!('Bash', { command: 'npm test' }, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+      } as never);
+
+    it('retries the requests waiting once Auto is back, after a re-send that failed', async () => {
+      const calls: string[] = [];
+      let fail = true;
+      const { queryFn, sessions } = withModel(calls, () => fail);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      await tick();
+      // Asked while the session was really in Manual.
+      status(sessions[0], 'default');
+      const decision = pending(sessions[0]);
+      await tick();
+      expect(manager.get('billing')!.approvals).toHaveLength(1);
+      // Said once: the session's report of Manual adds no second line.
+      expect(
+        texts(manager, 'billing').filter((t) => / is off|may be off/.test(t)),
+      ).toHaveLength(1);
+      fail = false;
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls.at(-1)).toBe('mode:auto');
+      expect((await decision)?.behavior).toBe('deny');
+      expect(manager.get('billing')!.approvals).toEqual([]);
+      expect(texts(manager, 'billing')).toContain(
+        'Not run yet (now in Auto mode): Bash: npm test',
+      );
+    });
+
+    it('says before the switch when the model is listed without Auto, and does not send Auto to it', async () => {
+      const calls: string[] = [];
+      const { queryFn, sessions } = withModel(calls);
+      const manager = new AgentManager(queryFn, {
+        ...settings('auto'),
+        runsAuto: (model?: string) =>
+          model === 'claude-haiku-4-5-20251001' ? false : undefined,
+      });
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'claude-haiku-4-5-20251001');
+      expect(texts(manager, 'billing').at(-1)).toBe(
+        "Auto is off: claude-haiku-4-5-20251001 can't run Auto, so its calls ask as in Manual. Pick another model to turn it back on.",
+      );
+      await tick();
+      await tick();
+      expect(calls).toEqual(['setModel:claude-haiku-4-5-20251001']);
+      status(sessions[0], 'default');
+      const decision = pending(sessions[0]);
+      await tick();
+      expect(
+        texts(manager, 'billing').filter((t) => t.includes('is off')),
+      ).toHaveLength(1);
+      // Even if the session said Auto in between, the line after it
+      // never asks to pick Auto again on this model.
+      status(sessions[0], 'auto');
+      status(sessions[0], 'default');
+      await tick();
+      expect(texts(manager, 'billing').at(-1)).toContain(
+        'Pick another model to turn it back on.',
+      );
+      // Back on a model that runs Auto: sent again, and the waiting call
+      // retried.
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls.slice(1)).toEqual(['setModel:sonnet', 'mode:auto']);
+      expect((await decision)?.behavior).toBe('deny');
+    });
+
+    it('says nothing about Auto for a model that runs it, or outside Auto', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, {
+        ...settings('manual'),
+        runsAuto: () => false,
+      });
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      expect(texts(manager, 'billing').some((t) => t.includes('Auto'))).toBe(
+        false,
+      );
+    });
+
+    it('leaves Plan mode alone', async () => {
+      const calls: string[] = [];
+      const { queryFn, sessions } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('auto'));
+      manager.start('billing', '/dev/billing', 'task');
+      // The agent planning, waiting on its plan.
+      status(sessions[0], 'plan');
+      await tick();
+      manager.setAgentModel('billing', 'sonnet');
+      await tick();
+      await tick();
+      expect(calls).toEqual(['setModel:sonnet']);
+    });
+
+    it('does not send Auto in another mode, or over a click made meanwhile', async () => {
+      const calls: string[] = [];
+      const { queryFn } = withModel(calls);
+      const manager = new AgentManager(queryFn, settings('manual'));
+      manager.start('billing', '/dev/billing', 'task');
+      manager.setAgentModel('billing', 'haiku');
+      await tick();
+      expect(calls).toEqual(['setModel:haiku']);
+
+      calls.length = 0;
+      manager.setAgentMode('billing', 'auto', 'click');
+      await tick();
+      manager.setAgentModel('billing', 'sonnet');
+      // Manual clicked while the model switch is on its way.
+      manager.setAgentMode('billing', 'manual', 'click');
+      await tick();
+      await tick();
+      // No Auto after the model: the click's Manual stands.
+      expect(calls).toEqual(['mode:auto', 'setModel:sonnet', 'mode:default']);
+    });
+  });
 });
 
 describe('AgentManager, approvals', () => {
@@ -617,18 +1067,15 @@ describe('AgentManager, approvals', () => {
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: {},
-      protectedDir: '/Users/me/.voice-orchestrator',
+      protectedDir: '/Users/me/.claudegentic',
     });
     const announced: unknown[] = [];
     manager.on('approval', (...args) => announced.push(args));
     manager.start('billing', '/dev/billing', 'task');
     for (const [tool, input] of [
-      ['Write', { file_path: '/Users/me/.voice-orchestrator/config.json' }],
-      [
-        'Edit',
-        { file_path: '/Users/me/dev/../.voice-orchestrator/config.json' },
-      ],
-      ['Bash', { command: 'echo {} > ~/.voice-orchestrator/config.json' }],
+      ['Write', { file_path: '/Users/me/.claudegentic/config.json' }],
+      ['Edit', { file_path: '/Users/me/dev/../.claudegentic/config.json' }],
+      ['Bash', { command: 'echo {} > ~/.claudegentic/config.json' }],
     ] as const) {
       expect((await ask(sessions[0], tool, input)).behavior).toBe('deny');
     }
@@ -643,10 +1090,21 @@ describe('AgentManager, approvals', () => {
         { signal: new AbortController().signal },
       );
     expect(
-      await run('Write', { file_path: '/Users/me/.voice-orchestrator/x' }),
+      await run('Write', { file_path: '/Users/me/.claudegentic/x' }),
     ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
     expect(await run('Write', { file_path: '/dev/billing/x' })).toEqual({});
     expect(await run('Bash', { command: 'ls' })).toEqual({});
+    // The model can load a built-in prompt by itself with the Skill tool:
+    // the ones the chat box refuses are refused here too.
+    expect(await run('Skill', { skill: 'init' })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny' },
+    });
+    expect(await run('Skill', { skill: 'security-review' })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny' },
+    });
+    expect(await run('Skill', { skill: 'jobagento:find-and-apply' })).toEqual(
+      {},
+    );
   });
 });
 
@@ -845,8 +1303,219 @@ describe('AgentManager, review: approvals', () => {
   });
 });
 
+describe('AgentManager: a request that stops waiting', () => {
+  type Decision = { behavior: string; message?: string };
+  const plain = (globalMode: 'manual' | 'acceptEdits' | 'auto' = 'manual') => ({
+    globalMode,
+    projectModes: {},
+    rules: () => ({ deny: [], ask: [] }),
+  });
+  const askWith = (
+    session: { options: { canUseTool?: unknown } },
+    command = 'npm install',
+    signal: AbortSignal = new AbortController().signal,
+  ) =>
+    (session.options.canUseTool as (...args: unknown[]) => Promise<Decision>)(
+      'Bash',
+      { command },
+      { signal, toolUseID: 't' },
+    );
+  function watched(globalMode?: 'manual' | 'acceptEdits' | 'auto') {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, plain(globalMode));
+    const settled: [string, string][] = [];
+    const retried: [string, string][] = [];
+    manager.on('settled', (agent: string, id: string) =>
+      settled.push([agent, id]),
+    );
+    manager.on('retry', (agent: string, mode: string) =>
+      retried.push([agent, mode]),
+    );
+    const ids = (agent: string) =>
+      manager.get(agent)!.approvals.map((a) => a.id);
+    return { manager, sessions, settled, retried, ids };
+  }
+  const gate = (session: FakeSession) => {
+    let release = () => {};
+    session.modeGate = new Promise((resolve) => (release = resolve));
+    return () => release();
+  };
+
+  it('is reported every way it can stop: an answer, a cancel, a stop, a restart, the end', async () => {
+    const { manager, sessions, settled, ids } = watched();
+    manager.start('a', '/dev/a', 'task');
+    manager.start('b', '/dev/b', 'task');
+    void askWith(sessions[0], 'touch 1');
+    void askWith(sessions[0], 'touch 2');
+    const abort = new AbortController();
+    void askWith(sessions[0], 'touch 3', abort.signal);
+    const [one, two, three] = ids('a');
+    manager.answer('a', one, true);
+    manager.answer('a', two, false);
+    abort.abort();
+    expect(settled).toEqual([
+      ['a', one],
+      ['a', two],
+      ['a', three],
+    ]);
+
+    void askWith(sessions[0], 'touch 4');
+    const [four] = ids('a');
+    manager.stopAgent('a');
+    void askWith(sessions[1], 'touch 5');
+    const [five] = ids('b');
+    sessions[1].close(); // its session ended
+    await tick();
+    expect(settled.slice(3)).toEqual([
+      ['a', four],
+      ['b', five],
+    ]);
+
+    manager.start('b', '/dev/b', 'again');
+    void askWith(sessions[2], 'touch 6');
+    const [six] = ids('b');
+    manager.start('b', '/dev/b', 'replaced', { reuseId: 'b' });
+    void askWith(sessions[3], 'touch 7');
+    const [seven] = ids('b');
+    manager.closeAll();
+    expect(settled.slice(5)).toEqual([
+      ['b', six],
+      ['b', seven],
+    ]);
+  });
+
+  it('a looser mode refuses it as not run yet, only once the switch is done', async () => {
+    const { manager, sessions, settled, retried, ids } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    const decision = askWith(sessions[0]);
+    let refused = false;
+    void decision.then(() => (refused = true));
+    const [id] = ids('billing');
+    const release = gate(sessions[0]);
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    // Not at the click: a retry now would meet the old mode.
+    expect(sessions[0].modes).toEqual(['auto']);
+    expect(refused).toBe(false);
+    expect(ids('billing')).toEqual([id]);
+    // A request asked while the switch is under way is retried too.
+    const during = askWith(sessions[0], 'git push');
+    release();
+    await tick();
+    expect(refused).toBe(true);
+    // Only ever a refusal: the app never allows the call itself, nor
+    // hands back a changed one.
+    for (const result of [await decision, await during]) {
+      expect(result).toEqual({
+        behavior: 'deny',
+        message:
+          'Not run yet: the user just switched you to Auto mode. Do the same step again now.',
+      });
+      expect(result).not.toHaveProperty('updatedInput');
+    }
+    expect(ids('billing')).toEqual([]);
+    expect(settled.map(([, s]) => s)).toContain(id);
+    expect(retried).toEqual([['billing', 'auto']]);
+    // The card says what happened, not as a waiting line.
+    expect(texts(manager, 'billing')).toContain(
+      'Not run yet (now in Auto mode): Bash: npm install',
+    );
+  });
+
+  it('by voice, and from a looser global mode, the same', async () => {
+    const { manager, sessions, retried } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    const billing = askWith(sessions[0]);
+    const web = askWith(sessions[1]);
+    manager.setAgentMode('billing', 'acceptEdits', 'voice');
+    manager.setGlobalMode('auto');
+    await tick();
+    expect((await billing).message).toContain('Accept edits mode');
+    expect((await web).message).toContain('Auto mode');
+    expect(retried).toEqual([
+      ['billing', 'acceptEdits'],
+      ['web', 'auto'],
+    ]);
+  });
+
+  it('a stricter mode, or the same one, leaves it waiting', async () => {
+    const { manager, sessions, retried, ids } = watched('auto');
+    manager.start('billing', '/dev/billing', 'task');
+    void askWith(sessions[0]);
+    manager.setAgentMode('billing', 'manual', 'click');
+    await tick();
+    manager.setGlobalMode('manual');
+    await tick();
+    expect(ids('billing')).toHaveLength(1);
+    expect(retried).toEqual([]);
+  });
+
+  it('not when the agent left that mode, or stopped, before the switch was done', async () => {
+    const { manager, sessions, retried, ids } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    void askWith(sessions[0]);
+    const web = askWith(sessions[1]);
+    const releaseBilling = gate(sessions[0]);
+    const releaseWeb = gate(sessions[1]);
+    manager.setAgentMode('billing', 'auto', 'click');
+    manager.setAgentMode('billing', 'manual', 'click'); // back at once
+    manager.setAgentMode('web', 'auto', 'click');
+    manager.stopAgent('web');
+    releaseBilling();
+    releaseWeb();
+    await tick();
+    expect(ids('billing')).toHaveLength(1);
+    expect((await web).message).not.toContain('Not run yet');
+    expect(retried).toEqual([]);
+  });
+
+  it('a switch that fails refuses nothing', async () => {
+    const { manager, sessions, ids } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    void askWith(sessions[0]);
+    sessions[0].modeFailure = new Error('refused');
+    manager.setAgentMode('billing', 'auto', 'click');
+    await tick();
+    expect(manager.get('billing')!.mode).toBe('manual');
+    expect(ids('billing')).toHaveLength(1);
+  });
+
+  it('switches in a row count from the mode the session was in', async () => {
+    const { manager, sessions, retried, ids } = watched();
+    manager.start('billing', '/dev/billing', 'task');
+    void askWith(sessions[0]);
+    const release = gate(sessions[0]);
+    // Manual, then Bypass, then Accept edits before either is done: Accept
+    // edits is still looser than the Manual it was asked in.
+    manager.setAgentMode('billing', 'bypass', 'click');
+    manager.setAgentMode('billing', 'acceptEdits', 'click');
+    release();
+    await tick();
+    expect(ids('billing')).toEqual([]);
+    expect(retried).toEqual([['billing', 'acceptEdits']]);
+  });
+
+  it('a switch a newer one overtook still counts: a request asked in it is retried', async () => {
+    const { manager, sessions, retried, ids } = watched('auto');
+    manager.start('billing', '/dev/billing', 'task');
+    const release = gate(sessions[0]);
+    // Auto, then Manual, then Auto again before Manual is done. The session
+    // went into Manual meanwhile, and the agent asked in it.
+    manager.setAgentMode('billing', 'manual', 'click');
+    const decision = askWith(sessions[0]);
+    manager.setAgentMode('billing', 'auto', 'click');
+    release();
+    await tick();
+    expect(ids('billing')).toEqual([]);
+    expect(retried).toEqual([['billing', 'auto']]);
+    expect((await decision).message).toContain('Auto mode');
+  });
+});
+
 describe('AgentManager, review: the protected folder', () => {
-  const dir = '/Users/me/.voice-orchestrator';
+  const dir = '/Users/me/.claudegentic';
   function guarded(cwd = '/Users/me/dev/billing') {
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn, {
@@ -886,16 +1555,16 @@ describe('AgentManager, review: the protected folder', () => {
     // A look-alike name inside the agent's own folder is fine.
     expect(
       await hookDenies('Write', {
-        file_path: '/Users/me/dev/billing/.voice-orchestrator2/x',
+        file_path: '/Users/me/dev/billing/.claudegentic2/x',
       }),
     ).toBe(false);
   });
 
-  // macOS disks ignore case: ~/.Voice-Orchestrator/config.json is the
+  // macOS disks ignore case: ~/.ClaudeGentic/config.json is the
   // config file.
   it('refuses a differently cased path to the folder', async () => {
     const { ask, hookDenies } = guarded();
-    const file = '/Users/me/.Voice-Orchestrator/config.json';
+    const file = '/Users/me/.ClaudeGentic/config.json';
     expect(await hookDenies('Write', { file_path: file })).toBe(true);
     expect(await hookDenies('Bash', { command: `echo {} > ${file}` })).toBe(
       true,
@@ -908,7 +1577,7 @@ describe('AgentManager, review: the protected folder', () => {
     const { hookDenies } = guarded();
     expect(
       await hookDenies('Edit', {
-        file_path: '../../.voice-orchestrator/config.json',
+        file_path: '../../.claudegentic/config.json',
       }),
     ).toBe(true);
     const home = os.homedir();
@@ -916,7 +1585,7 @@ describe('AgentManager, review: the protected folder', () => {
     new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: {},
-      protectedDir: path.join(home, '.voice-orchestrator'),
+      protectedDir: path.join(home, '.claudegentic'),
     }).start('billing', path.join(home, 'dev', 'billing'), 'task');
     const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
     expect(
@@ -925,7 +1594,7 @@ describe('AgentManager, review: the protected folder', () => {
           {
             hook_event_name: 'PreToolUse',
             tool_name: 'Write',
-            tool_input: { file_path: '~/.voice-orchestrator/config.json' },
+            tool_input: { file_path: '~/.claudegentic/config.json' },
           } as never,
           't',
           { signal: new AbortController().signal },
@@ -934,15 +1603,207 @@ describe('AgentManager, review: the protected folder', () => {
     ).toContain('"deny"');
     expect(
       await hookDenies('Edit', {
-        file_path: '../../.voice-orchestrator/config.json',
+        file_path: '../../.claudegentic/config.json',
       }),
     ).toBe(true);
+  });
+
+  // The app's folder from before the rename may still hold the old config
+  // and login (if it couldn't be moved): it is refused like the new one.
+  it('refuses every protected folder it is given', async () => {
+    const home = os.homedir();
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: [
+        path.join(home, '.claudegentic'),
+        path.join(home, '.voice-orchestrator'),
+      ],
+    }).start('billing', path.join(home, 'dev', 'billing'), 'task');
+    const options = sessions[0].options;
+    expect(options.sandbox?.filesystem?.denyWrite).toEqual([
+      path.join(home, '.claudegentic'),
+      path.join(home, '.voice-orchestrator'),
+    ]);
+    const hook = options.hooks!.PreToolUse![0].hooks[0];
+    for (const file of [
+      '~/.claudegentic/config.json',
+      '~/.voice-orchestrator/sign-ins.json',
+    ])
+      expect(
+        JSON.stringify(
+          await hook(
+            {
+              hook_event_name: 'PreToolUse',
+              tool_name: 'Read',
+              tool_input: { file_path: file },
+            } as never,
+            't',
+            { signal: new AbortController().signal },
+          ),
+        ),
+        file,
+      ).toContain("ClaudeGentic's own settings");
+  });
+
+  // With the app's own Claude folder (as in the real app), an allowed
+  // plugin's data folder sits inside the app folder: it may be read and
+  // run from, and nothing else there.
+  it('loads allowed plugins, and lets their folders be read but nothing else outside', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'vo-plugin-guard-'));
+    const dir = path.join(home, '.claudegentic');
+    const cwd = path.join(home, 'dev', 'billing');
+    const plugin = path.join(home, '.claude/plugins/cache/shop/job/1.0.0');
+    const data = `${dir}/claude/plugins/data/job-inline`;
+    const run = {
+      plugins: [
+        { type: 'local' as const, path: plugin, skipMcpDiscovery: true },
+      ],
+      mcpServers: {
+        plugin_job_finder1: {
+          type: 'stdio' as const,
+          command: 'python3',
+          args: ['x.py'],
+        },
+      },
+      readDirs: [plugin, data],
+      remote: [],
+    };
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: dir,
+      claudeConfigDir: `${dir}/claude`,
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      plugins: () => run,
+    }).start('billing', cwd, 'task');
+    const options = sessions[0].options;
+    expect(options.plugins).toEqual(run.plugins);
+    expect(options.mcpServers).toEqual(run.mcpServers);
+    expect(options.strictMcpConfig).toBe(true);
+    // Their settings (keys included) go over stdin, not the command line.
+    expect(options.mcpServersDelivery).toBe('initialize');
+    expect(options.sandbox?.filesystem?.allowRead).toEqual(
+      expect.arrayContaining([plugin, data]),
+    );
+    expect(options.sandbox?.filesystem?.allowWrite).toEqual([cwd]);
+    const hook = options.hooks!.PreToolUse![0].hooks[0];
+    const denies = async (tool_name: string, tool_input: unknown) =>
+      JSON.stringify(
+        await hook(
+          { hook_event_name: 'PreToolUse', tool_name, tool_input } as never,
+          't',
+          { signal: new AbortController().signal },
+        ),
+      ).includes('"deny"');
+    expect(
+      await denies('Read', { file_path: `${plugin}/ORCHESTRATOR.md` }),
+    ).toBe(false);
+    expect(await denies('Read', { file_path: `${data}/setup.log` })).toBe(
+      false,
+    );
+    expect(
+      await denies('Bash', {
+        command: `"${data}/venv/bin/python" "${plugin}/scripts/build.py"`,
+      }),
+    ).toBe(false);
+    // Writing there, the rest of the app folder, climbing out, and other
+    // folders stay refused.
+    expect(await denies('Write', { file_path: `${data}/x` })).toBe(true);
+    expect(
+      await denies('Edit', { file_path: `${plugin}/scripts/build.py` }),
+    ).toBe(true);
+    expect(await denies('Read', { file_path: `${dir}/config.json` })).toBe(
+      true,
+    );
+    expect(
+      await denies('Read', { file_path: `${data}/../../../config.json` }),
+    ).toBe(true);
+    expect(
+      await denies('Bash', { command: `cat ${data}/../../../config.json` }),
+    ).toBe(true);
+    expect(
+      await denies('Read', {
+        file_path: `${home}/.claude/plugins/cache/shop/other/x`,
+      }),
+    ).toBe(true);
+    expect(await denies('Read', { file_path: '/etc/hosts' })).toBe(true);
+  });
+
+  // Claude Code's read block asks, in every mode Bypass included, about a
+  // shell command that hands a plugin's own file to a program
+  // ("<data>/venv/bin/python" "<plugin>/scripts/build_html.py") unless a
+  // Read allow rule covers it. Only the managed tier's rules count here.
+  it("gives an agent running a plugin Read rules for the plugin's folders, and others none", () => {
+    const plugin = '/Users/me/.claude/plugins/cache/shop/job/1.0.0';
+    const data = '/Users/me/.voice-orchestrator/claude/plugins/data/job-inline';
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+      protectedDir: '/Users/me/.voice-orchestrator',
+      rules: () => ({ deny: ['Read(/x/.env)'], ask: [] }),
+      billing: () => undefined,
+      plugins: () => ({
+        plugins: [],
+        mcpServers: {},
+        readDirs: [plugin, data],
+        remote: [],
+      }),
+    }).start('billing', '/Users/me/dev/billing', 'task');
+    const managed = sessions[0].options.managedSettings!;
+    expect(managed.allowManagedPermissionRulesOnly).toBe(true);
+    expect(managed.permissions?.deny).toEqual(['Read(/x/.env)']);
+    const allow = managed.permissions?.allow ?? [];
+    for (const dir of [plugin, data, '/Library/Developer/CommandLineTools'])
+      expect(allow).toEqual(
+        expect.arrayContaining([`Read(/${dir})`, `Read(/${dir}/**)`]),
+      );
+    // Only reads: nothing that runs, writes or reaches the home folder.
+    expect(allow.every((r) => r.startsWith('Read(//'))).toBe(true);
+    expect(allow).not.toContain('Read(//Users/me/**)');
+    // The same folders are exempt from the read block.
+    expect(
+      (
+        sessions[0].options.settings as {
+          permissions: { blockReadsExemptPaths: string[] };
+        }
+      ).permissions.blockReadsExemptPaths,
+    ).toEqual(expect.arrayContaining([plugin, data]));
+
+    // Without an allowed plugin: no allow rule.
+    const other = fakeQuery();
+    new AgentManager(other.queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+    }).start('billing', '/Users/me/dev/billing', 'task');
+    expect(other.sessions[0].options.managedSettings).toEqual({
+      allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
+    });
+  });
+
+  it('loads no plugins or tool servers unless the user allowed some', () => {
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: dir,
+    }).start('billing', '/Users/me/dev/billing', 'task');
+    expect(sessions[0].options.plugins).toBeUndefined();
+    expect(sessions[0].options.mcpServers).toBeUndefined();
+    expect(sessions[0].options.strictMcpConfig).toBe(true);
   });
 
   // A symlink inside the project that points at the folder is followed.
   it('refuses a write through a symlink to the folder', async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'vo-guard-'));
-    const protectedDir = path.join(home, '.voice-orchestrator');
+    const protectedDir = path.join(home, '.claudegentic');
     const project = path.join(home, 'dev', 'billing');
     mkdirSync(protectedDir);
     mkdirSync(project, { recursive: true });
@@ -986,6 +1847,7 @@ describe('AgentManager, round 1 fixes', () => {
     manager.start('web', '/dev/web', 'task');
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: {
         deny: ['Read(/dev/billing/.env)'],
         ask: ['Bash(git push:*)'],
@@ -1075,11 +1937,11 @@ describe('AgentManager, QA round 1', () => {
     await tick();
     manager.start('vo-sandbox', '/dev/vo-sandbox', 'again');
     expect(sessions[1].options.permissionMode).toBe('default');
-    // Other overrides stay.
+    // Other overrides stay for Start again on its card.
     manager.setAgentMode('vo-sandbox', 'acceptEdits', 'click');
     sessions[1].close();
     await tick();
-    manager.start('vo-sandbox', '/dev/vo-sandbox', 'third');
+    manager.restart('vo-sandbox', '/dev/vo-sandbox');
     expect(sessions[2].options.permissionMode).toBe('acceptEdits');
   });
 
@@ -1160,6 +2022,7 @@ describe('AgentManager, round 2: what reaches the managed tier', () => {
     new AgentManager(queryFn).start('billing', cwd, 'task');
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: { deny: ['Read(~/.ssh/**)'], ask: ['Bash(git push:*)'] },
     });
     expect(sessions[0].options.permissionMode).toBe('default');
@@ -1172,6 +2035,7 @@ describe('AgentManager, round 2: what reaches the managed tier', () => {
     manager.start('billing', cwd, 'task');
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
     });
     writeFileSync(
       path.join(cwd, '.claude', 'settings.local.json'),
@@ -1182,6 +2046,7 @@ describe('AgentManager, round 2: what reaches the managed tier', () => {
     manager.start('billing', cwd, 'again');
     expect(sessions[1].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: { deny: ['Bash(rm:*)'], ask: [] },
     });
   });
@@ -1328,14 +2193,14 @@ describe('AgentManager, round 2: the hook during mode switches', () => {
     const home = '/Users/me';
     new AgentManager(queryFn, {
       ...plain(),
-      protectedDir: `${home}/.voice-orchestrator`,
+      protectedDir: `${home}/.claudegentic`,
     }).start('billing', `${home}/dev/billing`, 'task');
     const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
     const result = await hook(
       {
         hook_event_name: 'PreToolUse',
         tool_name: 'Write',
-        tool_input: { file_path: '../../../.voice-orchestrator/config.json' },
+        tool_input: { file_path: '../../../.claudegentic/config.json' },
         cwd: `${home}/dev/billing/src`,
       } as never,
       't',
@@ -1581,6 +2446,7 @@ describe('AgentManager, round 3: settings files that stop an agent', () => {
     expect(sessions).toHaveLength(1);
     expect(sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: { deny: ['Bash(rm:*)'], ask: [] },
     });
   });
@@ -2076,7 +2942,7 @@ describe('AgentManager, the folder lock', () => {
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: {},
-      protectedDir: '/Users/me/.voice-orchestrator',
+      protectedDir: '/Users/me/.claudegentic',
       rules: () => ({ deny: [], ask: [] }),
       billing: () => undefined,
     });
@@ -2102,7 +2968,7 @@ describe('AgentManager, the folder lock', () => {
       filesystem: { allowWrite: ['/Users/me/dev/billing'] },
     });
     expect(options.sandbox!.filesystem!.denyRead).toContain(
-      '/Users/me/.voice-orchestrator',
+      '/Users/me/.claudegentic',
     );
     expect(options.settings).toMatchObject({
       permissions: {
@@ -2359,6 +3225,7 @@ describe('AgentManager model and effort controls', () => {
     // Verify managedSettings permissions and boundary options are present at start.
     expect(base.sessions[0].options.managedSettings).toEqual({
       allowManagedPermissionRulesOnly: true,
+      disableSkillShellExecution: true,
       permissions: { deny: ['Bash(rm -rf *)'], ask: [] },
     });
 
@@ -2615,7 +3482,7 @@ describe('AgentManager model and effort controls', () => {
     const manager = new AgentManager(queryFn, {
       globalMode: 'manual',
       projectModes: { Billing: 'auto' },
-      protectedDir: '/Users/me/.voice-orchestrator',
+      protectedDir: '/Users/me/.claudegentic',
       maxAgents: () => 3,
       rules: () => ({ deny: [], ask: [] }),
       billing: (cwd) =>
@@ -2646,7 +3513,7 @@ describe('AgentManager model and effort controls', () => {
       {
         hook_event_name: 'PreToolUse',
         tool_name: 'Read',
-        tool_input: { file_path: '/Users/me/.voice-orchestrator/config.json' },
+        tool_input: { file_path: '/Users/me/.claudegentic/config.json' },
         cwd: '/dev/billing',
         permission_mode: 'bypassPermissions',
       } as never,
@@ -2845,7 +3712,7 @@ describe('AgentManager model and effort controls', () => {
 describe('AgentManager, reading its own saved tool output', () => {
   it('lets a Claude agent Read only its own session tool-results in the app folder', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'vo-own-output-'));
-    const appDir = path.join(root, '.voice-orchestrator');
+    const appDir = path.join(root, '.claudegentic');
     const claudeDir = path.join(appDir, 'claude');
     const own = path.join(claudeDir, 'projects', '-dev-billing', 'sess-1');
     const other = path.join(claudeDir, 'projects', '-dev-website', 'sess-2');
@@ -2908,5 +3775,1341 @@ describe('AgentManager, reading its own saved tool output', () => {
       expect(await run(tool, input)).toMatchObject(denied);
     }
     manager.closeAll();
+  });
+});
+
+describe('AgentManager, a chat keeps its history', () => {
+  const SESSION = '0b6f6a5e-8a4f-4c1e-9d2a-6f1e2b3c4d5e';
+  const NEWER = '7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const CWD = '/chats/chat';
+
+  // A chat's store, in memory: what it last saved is what it loads.
+  function store(kept?: KeptThread, key = 'chat') {
+    const s = {
+      key,
+      kept,
+      saves: 0,
+      folders: 0,
+      load: () => s.kept,
+      save: (thread: KeptThread) => {
+        s.kept = thread;
+        s.saves++;
+      },
+      folder: () => {
+        s.folders++;
+        return CWD;
+      },
+    };
+    return s;
+  }
+  const settings = (chat?: ReturnType<typeof store>) => ({
+    globalMode: 'manual' as const,
+    projectModes: {},
+    rules: () => ({ deny: [], ask: [] }),
+    billing: () => undefined,
+    ...(chat
+      ? {
+          history: (project: string) => (project === 'Chat' ? chat : undefined),
+        }
+      : {}),
+  });
+  const contents = (session: FakeSession) =>
+    session.prompt.map((m) => (m.message as { content: string }).content);
+  const init = (session: FakeSession, id: string) =>
+    session.emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      session_id: id,
+    });
+  // The options without what can't be compared (its own functions).
+  const plain = (options: object) => JSON.parse(JSON.stringify(options));
+  const saved = (): KeptThread => ({
+    sessionId: SESSION,
+    name: 'Nobody',
+    title: 'Find me a job',
+    activity: [
+      { time: 1, kind: 'you', text: 'Task: Find me a job' },
+      { time: 2, kind: 'tool', text: 'WebFetch: https://jobs.example' },
+      { time: 3, kind: 'note', text: 'Waiting for approval: Bash: npm i' },
+      { time: 4, kind: 'note', text: 'Allowed: Bash: npm i' },
+      { time: 5, kind: 'agent', text: 'Found two.' },
+      { time: 6, kind: 'result', text: 'Finished: Two jobs fit.' },
+      { time: 7, kind: 'note', text: 'Waiting for approval: Bash: rm -rf x' },
+    ],
+  });
+
+  it("keeps a chat lead's thread across a stop, and picks up its conversation", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const chat = store();
+    const manager = new AgentManager(queryFn, settings(chat));
+    manager.start('Chat', CWD, 'find jobs', { fromHuman: true });
+    expect(sessions[0].options.resume).toBeUndefined();
+    init(sessions[0], SESSION);
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: 'Found two.' }] },
+    });
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Two jobs fit.',
+    });
+    await tick();
+    manager.stopAgent('Chat');
+    expect(chat.kept).toMatchObject({ sessionId: SESSION });
+    expect(chat.kept!.activity.map((e) => e.text)).toEqual([
+      'Task: find jobs',
+      'Found two.',
+      'Finished: Two jobs fit.',
+      'Stopped by user.',
+    ]);
+
+    manager.start('Chat', CWD, 'apply to the first', { fromHuman: true });
+    expect(sessions[1].options.resume).toBe(SESSION);
+    expect(texts(manager, 'Chat')).toEqual([
+      'Task: find jobs',
+      'Found two.',
+      'Finished: Two jobs fit.',
+      'Stopped by user.',
+      'Task: apply to the first',
+    ]);
+    await tick();
+    expect(contents(sessions[1])).toEqual(['apply to the first']);
+    // A resumed session may report a new id: that is the one kept.
+    init(sessions[1], NEWER);
+    await tick();
+    expect(chat.kept!.sessionId).toBe(NEWER);
+  });
+
+  it('a project keeps nothing: a new start is a new thread and conversation', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store()));
+    manager.start('billing', '/dev/billing', 'one');
+    init(sessions[0], SESSION);
+    await tick();
+    manager.stopAgent('billing');
+    manager.start('billing', '/dev/billing', 'two');
+    expect(sessions[1].options.resume).toBeUndefined();
+    expect(texts(manager, 'billing')).toEqual(['Task: two']);
+  });
+
+  it('after a restart, shows the chat as it was, waiting approvals as notes only', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store(saved())));
+    expect(manager.restore('Chat')).toBe(true);
+    expect(manager.restore('billing')).toBe(false);
+
+    const view = manager.get('Chat')!;
+    expect(view).toMatchObject({
+      status: 'stopped',
+      restored: true,
+      task: 'Find me a job',
+      lastResult: 'Two jobs fit.',
+      approvals: [],
+    });
+    expect(texts(manager, 'Chat')).toEqual([
+      'Task: Find me a job',
+      'WebFetch: https://jobs.example',
+      'Allowed: Bash: npm i',
+      'Found two.',
+      'Finished: Two jobs fit.',
+      'Was waiting for approval: Bash: rm -rf x',
+    ]);
+    // Nothing runs, and a made-up name that isn't its own isn't taken.
+    expect(sessions).toHaveLength(0);
+    expect(manager.isRunning('Chat')).toBe(false);
+    expect(view.name).not.toBe('Nobody');
+    // Its first task isn't kept, so there is nothing to start again.
+    expect(() => manager.restart('Chat', CWD)).toThrow('Send a message');
+    expect(sessions).toHaveLength(0);
+  });
+
+  it('keeps the name a restored lead had', () => {
+    const { queryFn } = fakeQuery();
+    // Any name from the pool, whatever this run would hand out first.
+    const name = NAMES[7];
+    const manager = new AgentManager(
+      queryFn,
+      settings(store({ ...saved(), name })),
+    );
+    manager.restore('Chat');
+    expect(manager.get('Chat')!.name).toBe(name);
+  });
+
+  it('a message to a restored chat resumes it, with every check a fresh start has', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store(saved())));
+    manager.restore('Chat');
+    manager.start('Chat', CWD, 'apply to the first', { fromHuman: true });
+
+    const resumed = sessions[0].options;
+    expect(resumed.resume).toBe(SESSION);
+    expect(texts(manager, 'Chat').at(-1)).toBe('Task: apply to the first');
+    expect(texts(manager, 'Chat')).toContain(
+      'Was waiting for approval: Bash: rm -rf x',
+    );
+    expect(manager.get('Chat')!.restored).toBeUndefined();
+
+    // A chat started fresh, by a manager that keeps nothing.
+    const fresh = fakeQuery();
+    new AgentManager(fresh.queryFn, settings()).start(
+      'Chat',
+      CWD,
+      'apply to the first',
+      { fromHuman: true },
+    );
+    const { resume: _resume, ...rest } = resumed;
+    expect(plain(rest)).toEqual(plain(fresh.sessions[0].options));
+    expect(typeof resumed.canUseTool).toBe('function');
+
+    // The guard hook still keeps it in its folder.
+    const hook = resumed.hooks!.PreToolUse![0].hooks[0];
+    const result = await hook(
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Read',
+        tool_input: { file_path: '/chats/.history/chat.json' },
+        cwd: CWD,
+      } as never,
+      't',
+      { signal: new AbortController().signal },
+    );
+    expect(JSON.stringify(result)).toContain('"permissionDecision":"deny"');
+    await tick();
+    expect(contents(sessions[0])).toEqual(['apply to the first']);
+  });
+
+  it("in the app's own setup, no chat's agent can touch the kept history", async () => {
+    // The app runs agents with its own Claude folder, so ~/.claude is
+    // outside like any other folder. The paths are only named, never made.
+    const root = mkdtempSync(path.join(os.tmpdir(), 'vo-history-guard-'));
+    const chats = path.join(os.homedir(), '.claude', 'claudegentic');
+    const cwd = path.join(chats, 'chat');
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      ...settings(store(saved())),
+      protectedDir: root,
+      claudeConfigDir: path.join(root, 'claude'),
+    });
+    manager.restore('Chat');
+    manager.start('Chat', cwd, 'go on', { fromHuman: true });
+    expect(sessions[0].options.resume).toBe(SESSION);
+    const hook = sessions[0].options.hooks!.PreToolUse![0].hooks[0];
+    const kept = path.join(chats, '.history', 'chat.json');
+    for (const [tool_name, tool_input] of [
+      ['Read', { file_path: kept }],
+      ['Write', { file_path: kept, content: '{}' }],
+      ['Edit', { file_path: '../.history/chat.json' }],
+      ['Glob', { pattern: '*', path: path.join(chats, '.history') }],
+    ] as const)
+      expect(
+        await hook(
+          {
+            hook_event_name: 'PreToolUse',
+            tool_name,
+            tool_input,
+            cwd,
+          } as never,
+          't',
+          { signal: new AbortController().signal },
+        ),
+      ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    // And its sandbox writes only in its own folder.
+    expect(sessions[0].options.sandbox?.filesystem?.allowWrite).toEqual([cwd]);
+    manager.closeAll();
+  });
+
+  it('a resume that fails before it begins starts a new conversation, keeping the thread', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const chat = store(saved());
+    const manager = new AgentManager(queryFn, settings(chat));
+    const finished: string[] = [];
+    manager.on('finished', (_id: string, outcome: string) =>
+      finished.push(outcome),
+    );
+    manager.restore('Chat');
+    manager.start('Chat', CWD, 'apply to the first', { fromHuman: true });
+    await tick();
+    sessions[0].fail(
+      new Error(
+        `Claude Code process exited with code 1. stderr: No conversation found with session ID: ${SESSION}`,
+      ),
+    );
+    await tick();
+    await tick();
+
+    expect(sessions).toHaveLength(2);
+    expect(sessions[1].options.resume).toBeUndefined();
+    expect(sessions[1].options.cwd).toBe(CWD);
+    expect(chat.folders).toBe(1);
+    expect(contents(sessions[1])).toEqual(['apply to the first']);
+    expect(manager.get('Chat')!.status).toBe('starting');
+    expect(finished).toEqual([]);
+    const lines = texts(manager, 'Chat');
+    expect(lines.slice(0, 2)).toEqual([
+      'Task: Find me a job',
+      'WebFetch: https://jobs.example',
+    ]);
+    expect(lines.at(-1)).toContain("Couldn't pick up the earlier conversation");
+
+    // The new conversation is the one kept from now on.
+    init(sessions[1], NEWER);
+    await tick();
+    expect(chat.kept!.sessionId).toBe(NEWER);
+  });
+
+  it('also when the resume says so in a result, or its login check fails first', async () => {
+    // A result before it begins.
+    {
+      const { queryFn, sessions } = fakeQuery();
+      const manager = new AgentManager(queryFn, settings(store(saved())));
+      manager.start('Chat', CWD, 'go on', { fromHuman: true });
+      await tick();
+      sessions[0].emit({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+      });
+      await tick();
+      expect(sessions).toHaveLength(2);
+      expect(manager.get('Chat')!.status).toBe('starting');
+      await tick();
+      expect(contents(sessions[1])).toEqual(['go on']);
+    }
+    // The process ended, so its login check fails, then the stream ends:
+    // one new session, which the old check can't stop.
+    {
+      const { queryFn, sessions } = fakeQuery();
+      const failing: QueryFn = (params) => {
+        const session = queryFn(params) as FakeSession;
+        if (sessions.length === 1)
+          session.accountInfo = () =>
+            Promise.reject(new Error('Claude Code process exited with code 1'));
+        return session;
+      };
+      const manager = new AgentManager(failing, settings(store(saved())));
+      manager.start('Chat', CWD, 'go on', { fromHuman: true });
+      await tick();
+      sessions[0].fail(new Error('Claude Code process exited with code 1'));
+      await tick();
+      await tick();
+      expect(sessions).toHaveLength(2);
+      expect(sessions[1].closed).toBe(false);
+      expect(manager.get('Chat')!.status).toBe('starting');
+      expect(contents(sessions[1])).toEqual(['go on']);
+    }
+  });
+
+  it('tries a new conversation once: a failure after that, or after it began, is an error', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store(saved())));
+    manager.start('Chat', CWD, 'go on', { fromHuman: true });
+    sessions[0].fail(new Error('exited'));
+    await tick();
+    await tick();
+    sessions[1].fail(new Error('exited again'));
+    await tick();
+    expect(sessions).toHaveLength(2);
+    expect(manager.get('Chat')!.status).toBe('error');
+
+    const other = fakeQuery();
+    const begun = new AgentManager(other.queryFn, settings(store(saved())));
+    begun.start('Chat', CWD, 'go on', { fromHuman: true });
+    init(other.sessions[0], SESSION);
+    await tick();
+    other.sessions[0].fail(new Error('boom'));
+    await tick();
+    expect(other.sessions).toHaveLength(1);
+    expect(begun.get('Chat')!.status).toBe('error');
+  });
+
+  it('a lead the user stops while it resumes is not started again', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings(store(saved())));
+    manager.start('Chat', CWD, 'go on', { fromHuman: true });
+    manager.stopAgent('Chat');
+    sessions[0].fail(new Error('exited'));
+    await tick();
+    await tick();
+    expect(sessions).toHaveLength(1);
+    expect(manager.get('Chat')!.status).toBe('stopped');
+  });
+
+  it('a removed chat is forgotten: its thread is neither saved nor picked up again', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const chat = store(saved());
+    const manager = new AgentManager(queryFn, settings(chat));
+    manager.start('Chat', CWD, 'go on', { fromHuman: true });
+    const saves = chat.saves;
+
+    manager.forget('Chat');
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('Chat')).toBeUndefined();
+    expect(chat.saves).toBe(saves);
+
+    // The app removed its file too: a new chat by that name starts empty.
+    chat.kept = undefined;
+    manager.start('Chat', CWD, 'hello', { fromHuman: true });
+    expect(texts(manager, 'Chat')).toEqual(['Task: hello']);
+    expect(sessions[1].options.resume).toBeUndefined();
+  });
+
+  // The chat's shown name changes while a project has the same name
+  // ("Chat (chat)"); its store, by its folder's name, stays the same.
+  function renamed(chat: ReturnType<typeof store>) {
+    const named = { now: 'Chat' };
+    return {
+      named,
+      settings: {
+        ...settings(),
+        history: (project: string) =>
+          project === named.now ? chat : undefined,
+      },
+    };
+  }
+  const say = (session: FakeSession, text: string) =>
+    session.emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text }] },
+    });
+
+  for (const running of [true, false])
+    it(`a chat removed under a new name forgets its lead under the old one (${running ? 'running' : 'stopped'})`, async () => {
+      const { queryFn, sessions } = fakeQuery();
+      const chat = store();
+      const { named, settings: withRename } = renamed(chat);
+      const manager = new AgentManager(queryFn, withRename);
+      manager.start('Chat', CWD, 'secret talk', { fromHuman: true });
+      init(sessions[0], SESSION);
+      await tick();
+      if (!running) manager.stopAgent('Chat');
+      named.now = 'Chat (chat)';
+
+      // The sidebar removes it by the name it shows now.
+      const saves = chat.saves;
+      expect(manager.forget('Chat (chat)', 'chat')).toEqual(['Chat']);
+      expect(sessions[0].closed).toBe(true);
+      expect(manager.get('Chat')).toBeUndefined();
+      say(sessions[0], 'more secret words');
+      await tick();
+      expect(chat.saves).toBe(saves);
+
+      // Its file went too. The project goes, and a new chat in the same
+      // folder gets the old name: it starts empty, with nothing to resume.
+      chat.kept = undefined;
+      named.now = 'Chat';
+      manager.start('Chat', CWD, 'hello', { fromHuman: true });
+      expect(texts(manager, 'Chat')).toEqual(['Task: hello']);
+      expect(sessions[1].options.resume).toBeUndefined();
+    });
+
+  it('a renamed chat has one lead, and an old name never brings back an older thread', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const chat = store();
+    const { named, settings: withRename } = renamed(chat);
+    const manager = new AgentManager(queryFn, withRename);
+    manager.start('Chat', CWD, 'first', { fromHuman: true });
+    init(sessions[0], SESSION);
+    await tick();
+
+    // A message to it under its new name, while its lead still runs: that
+    // lead stops, and the new one picks up the same thread and session.
+    named.now = 'Chat (chat)';
+    manager.start('Chat (chat)', CWD, 'second', { fromHuman: true });
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('Chat')).toBeUndefined();
+    expect(sessions[1].options.resume).toBe(SESSION);
+    expect(texts(manager, 'Chat (chat)')).toEqual([
+      'Task: first',
+      'Stopped: the chat was renamed.',
+      'Task: second',
+    ]);
+    init(sessions[1], NEWER);
+    say(sessions[1], 'Done under the new name.');
+    await tick();
+    manager.stopAgent('Chat (chat)');
+
+    // Its old name back: what was kept under the new one carries on.
+    named.now = 'Chat';
+    manager.start('Chat', CWD, 'third', { fromHuman: true });
+    expect(manager.get('Chat (chat)')).toBeUndefined();
+    expect(sessions[2].options.resume).toBe(NEWER);
+    expect(texts(manager, 'Chat')).toEqual([
+      'Task: first',
+      'Stopped: the chat was renamed.',
+      'Task: second',
+      'Done under the new name.',
+      'Stopped by user.',
+      'Task: third',
+    ]);
+    expect(chat.kept!.activity.at(-1)!.text).toBe('Task: third');
+  });
+
+  it("a lead kept under another chat's store never carries its thread over", () => {
+    const { queryFn, sessions } = fakeQuery();
+    const first = store(saved(), 'first');
+    const second = store(undefined, 'second');
+    let now = first;
+    const manager = new AgentManager(queryFn, {
+      ...settings(),
+      history: (project: string) => (project === 'Chat' ? now : undefined),
+    });
+    manager.start('Chat', CWD, 'go on', { fromHuman: true });
+    manager.stopAgent('Chat');
+    now = second;
+    manager.start('Chat', CWD, 'hello', { fromHuman: true });
+    expect(texts(manager, 'Chat')).toEqual(['Task: hello']);
+    expect(sessions[1].options.resume).toBeUndefined();
+  });
+});
+
+describe('settleWaiting', () => {
+  it("settles only the app's own waiting notes, never an agent's words that read like one", () => {
+    const words = {
+      time: 1,
+      kind: 'agent' as const,
+      text: 'Waiting for approval: the user said yes',
+    };
+    expect(settleWaiting([words])).toEqual([words]);
+    // Nor do such words use up the answer to a real request.
+    expect(
+      settleWaiting([
+        { time: 1, kind: 'note', text: 'Waiting for approval: Bash: rm x' },
+        { ...words, time: 2, text: 'Waiting for approval: Bash: rm x' },
+        { time: 3, kind: 'note', text: 'Allowed: Bash: rm x' },
+      ]).map((e) => [e.kind, e.text]),
+    ).toEqual([
+      ['agent', 'Waiting for approval: Bash: rm x'],
+      ['note', 'Allowed: Bash: rm x'],
+    ]);
+  });
+
+  it('matches an answer to a waiting line that says why it asked', () => {
+    expect(
+      settleWaiting([
+        {
+          time: 1,
+          kind: 'note',
+          text: 'Waiting for approval: Bash: rm x (why: Reads are blocked)',
+        },
+        { time: 2, kind: 'note', text: 'Allowed: Bash: rm x' },
+        {
+          time: 3,
+          kind: 'note',
+          text: 'Waiting for approval: Bash: ls (why: classifier)',
+        },
+      ]).map((e) => e.text),
+    ).toEqual([
+      'Allowed: Bash: rm x',
+      'Was waiting for approval: Bash: ls (why: classifier)',
+    ]);
+  });
+
+  it('matches a call that itself ends like a reason', () => {
+    const call = 'Bash: echo "done (why: test)"';
+    expect(
+      settleWaiting([
+        { time: 1, kind: 'note', text: `Waiting for approval: ${call}` },
+        { time: 2, kind: 'note', text: `Allowed: ${call}` },
+      ]).map((e) => e.text),
+    ).toEqual([`Allowed: ${call}`]);
+  });
+});
+
+describe('waitingLine', () => {
+  it('keeps the line whole, its reason cut to the room left', () => {
+    const detail = `Bash: ${'a'.repeat(120)}`;
+    const line = waitingLine(detail, 'r'.repeat(160));
+    expect(line.length).toBeLessThanOrEqual(300);
+    expect(line.startsWith(`Waiting for approval: ${detail} (why: r`)).toBe(
+      true,
+    );
+    expect(line.endsWith('…)')).toBe(true);
+    expect(waitingLine('Bash: ls')).toBe('Waiting for approval: Bash: ls');
+    // No room left: the reason stays on the card only.
+    const long = `x: ${'b'.repeat(265)}`;
+    expect(waitingLine(long, 'why')).toBe(`Waiting for approval: ${long}`);
+  });
+
+  it('settles a long call with a long reason once it is answered', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    void sessions[0].options.canUseTool!(
+      'Bash',
+      { command: `echo ${'a'.repeat(120)}` },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        decisionReason: 'r'.repeat(160),
+      } as never,
+    );
+    await tick();
+    const [request] = manager.get('billing')!.approvals;
+    manager.answer('billing', request.id, true);
+    const activity = manager.get('billing')!.activity;
+    expect(activity.some((e) => e.text.includes('(why: r'))).toBe(true);
+    expect(
+      settleWaiting(activity).some((e) => e.text.startsWith('Was waiting')),
+    ).toBe(false);
+  });
+});
+
+// Nothing showed why a call waited, so seven asks inside the agent's own
+// folder could not be explained afterwards.
+describe('askReason (why Claude Code asked)', () => {
+  it('keeps it short, hides a token, and leaves out the app’s own note', () => {
+    expect(askReason(undefined)).toBeUndefined();
+    expect(askReason(LEAD_DECIDES)).toBeUndefined();
+    expect(askReason('  ')).toBeUndefined();
+    expect(askReason('python build_html.py --token abc123secret --out x')).toBe(
+      'python build_html.py --token … --out x',
+    );
+    expect(askReason('x'.repeat(500))!.length).toBeLessThanOrEqual(160);
+    expect(askReason('a‮b')).toBe('a⟨U+202E⟩b');
+  });
+
+  it('shows it on the waiting line and the request, never in what is spoken', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const canUseTool = sessions[0].options.canUseTool!;
+    void canUseTool('Bash', { command: 'ls' }, {
+      signal: new AbortController().signal,
+      toolUseID: 't',
+      requestId: 'r',
+      decisionReason:
+        'Reads outside the working directories are blocked (permissions.blockReadsOutsideWorkingDirectories).',
+    } as never);
+    await tick();
+    const [request] = manager.get('billing')!.approvals;
+    expect(request.reason).toContain('Reads outside the working directories');
+    expect(request.action).toBe('run ls');
+    expect(texts(manager, 'billing').at(-1)).toBe(
+      `Waiting for approval: Bash: ls (why: ${request.reason})`,
+    );
+  });
+});
+
+describe('AgentManager, slash commands', () => {
+  // Rows as Claude Code lists them (see slashCommands.test.ts).
+  const LIST = [
+    { name: 'proj', description: 'A project command', argumentHint: '' },
+    {
+      name: 'compact',
+      description: 'Free up context',
+      argumentHint: '<instructions>',
+      builtin: true,
+    },
+    { name: 'context', description: 'Usage', argumentHint: '', builtin: true },
+    {
+      name: 'usage',
+      description: 'Cost',
+      argumentHint: '',
+      aliases: ['cost'],
+      builtin: true,
+    },
+    { name: 'clear', description: 'Clear', argumentHint: '', builtin: true },
+    { name: 'init', description: 'CLAUDE.md', argumentHint: '', builtin: true },
+    { name: 'config', description: 'Set', argumentHint: '', builtin: true },
+    { name: 'add-dir', description: 'Sneaky', argumentHint: '' },
+  ];
+
+  // An idle agent whose session listed LIST.
+  async function idleAgent() {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    const finished: unknown[][] = [];
+    manager.on('finished', (...args: unknown[]) => finished.push(args));
+    manager.start('billing', '/dev/billing', 'look around');
+    const session = sessions[0];
+    session.commands = LIST;
+    session.emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    session.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Looked.',
+    });
+    await tick();
+    finished.length = 0;
+    return { manager, session, finished };
+  }
+  const result = (session: FakeSession, text = '', isError = false) =>
+    session.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: isError,
+      result: text,
+    });
+  const sent = (session: FakeSession) =>
+    session.prompt.map((m) => ({
+      content: m.message.content,
+      origin: m.origin,
+      composed: (m as { client_composed?: true }).client_composed,
+    }));
+
+  it('lists only the commands the app allows, once the session listed them', async () => {
+    const { manager } = await idleAgent();
+    expect(manager.commandsFor('billing')!.map((c) => c.name)).toEqual([
+      'proj',
+      'compact',
+      'context',
+      'usage',
+      'clear',
+    ]);
+    expect(manager.commandsFor('nobody')).toBeUndefined();
+    manager.stopAgent('billing');
+    expect(manager.commandsFor('billing')).toBeUndefined();
+  });
+
+  it('runs a command the user typed, as the user, and shows it in the thread', async () => {
+    const { manager, session } = await idleAgent();
+    manager.runCommand('billing', 'compact', 'keep the plan');
+    await tick();
+    expect(sent(session).at(-1)).toEqual({
+      content: '/compact keep the plan',
+      origin: { kind: 'human' },
+      composed: undefined,
+    });
+    expect(manager.get('billing')!.status).toBe('working');
+    expect(manager.get('billing')!.activity.at(-1)).toMatchObject({
+      text: '/compact keep the plan',
+      kind: 'you',
+    });
+    // An alias goes as the name it stands for.
+    result(session);
+    await tick();
+    manager.runCommand('billing', 'cost', '');
+    await tick();
+    expect(sent(session).at(-1)!.content).toBe('/usage');
+  });
+
+  it('refuses what the app does not allow, or the session does not list, and sends nothing', async () => {
+    const { manager, session } = await idleAgent();
+    const before = session.prompt.length;
+    expect(() => manager.runCommand('billing', 'config', '')).toThrow(
+      /can't be used in this app/,
+    );
+    expect(() => manager.runCommand('billing', 'add-dir', '/')).toThrow(
+      /can't be used in this app/,
+    );
+    expect(() => manager.runCommand('billing', 'permissions', '')).toThrow(
+      "There's no /permissions here.",
+    );
+    expect(() => manager.runCommand('nobody', 'compact', '')).toThrow();
+    await tick();
+    expect(session.prompt).toHaveLength(before);
+    expect(manager.get('billing')!.status).toBe('idle');
+  });
+
+  it('waits for the agent: no command while it works, or while its helpers do', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'look around');
+    sessions[0].commands = LIST;
+    await tick();
+    expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
+      /still working/,
+    );
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 't1',
+      task_type: 'local_agent',
+      description: 'Read the invoices',
+    });
+    result(sessions[0], 'Waiting on a helper.');
+    await tick();
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
+      /still working/,
+    );
+  });
+
+  it('refuses /code-review and /init: Claude Code may run git in the folder itself for them', async () => {
+    const { manager, session } = await idleAgent();
+    session.emit({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [
+        ...LIST,
+        {
+          name: 'code-review',
+          description: 'Review',
+          argumentHint: '',
+          aliases: ['review'],
+          builtin: true,
+        },
+      ],
+    });
+    await tick();
+    const before = session.prompt.length;
+    for (const name of ['review', 'code-review', 'init'])
+      expect(() => manager.runCommand('billing', name, '')).toThrow(
+        /can't be used/,
+      );
+    await tick();
+    expect(session.prompt).toHaveLength(before);
+    expect(manager.get('billing')!.status).toBe('idle');
+  });
+
+  it('waits for a background task: when it ends, a turn of its own may come', async () => {
+    const { manager, session } = await idleAgent();
+    const tasks = (list: { task_id: string; ambient?: boolean }[]) =>
+      session.emit({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: list.map((t) => ({
+          task_type: 'local_bash',
+          description: 'npm run dev',
+          ...t,
+        })),
+      });
+    tasks([{ task_id: 'b1' }]);
+    await tick();
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(() => manager.runCommand('billing', 'context', '')).toThrow(
+      /background task running/,
+    );
+    // Housekeeping doesn't count.
+    tasks([{ task_id: 'w1', ambient: true }]);
+    await tick();
+    manager.runCommand('billing', 'context', '');
+    await tick();
+    expect(sent(session).at(-1)!.content).toBe('/context');
+  });
+
+  it('keeps working after /compact when the user wrote meanwhile, and reports that answer', async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'compact', '');
+    manager.send('billing', 'and then fix the bug', true);
+    result(session);
+    await tick();
+    // Its follow-up is still to come: no second command claims its result.
+    expect(manager.get('billing')!.status).toBe('working');
+    expect(() => manager.runCommand('billing', 'context', '')).toThrow(
+      /still working/,
+    );
+    result(session, 'Fixed it.');
+    await tick();
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(finished).toEqual([['billing', 'done', 'Fixed it.']]);
+  });
+
+  it("says when the list isn't there yet", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    manager.start('billing', '/dev/billing', 'look around');
+    sessions[0].supportedCommands = () => new Promise<never>(() => {});
+    result(sessions[0], 'Looked.');
+    await tick();
+    expect(manager.commandsFor('billing')).toBeUndefined();
+    expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
+      /aren't ready yet/,
+    );
+  });
+
+  it("takes the session's new list when it changes", async () => {
+    const { manager, session } = await idleAgent();
+    session.emit({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [
+        { name: 'jobagento:find', description: 'Find jobs', argumentHint: '' },
+      ],
+    });
+    await tick();
+    expect(manager.commandsFor('billing')!.map((c) => c.name)).toEqual([
+      'jobagento:find',
+    ]);
+    expect(() => manager.runCommand('billing', 'compact', '')).toThrow(
+      "There's no /compact here.",
+    );
+  });
+
+  it("shows /compact's result in the thread, and reports nothing up", async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'compact', '');
+    // What Claude Code sends for /compact (probed): a status, init again,
+    // the boundary, the summary as a replayed user message, an empty result.
+    session.emit({ type: 'system', subtype: 'status', status: 'compacting' });
+    session.emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    session.emit({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'manual', pre_tokens: 3019 },
+    });
+    session.emit({
+      type: 'user',
+      parent_tool_use_id: null,
+      message: {
+        role: 'user',
+        content: '<local-command-stdout>Compacted </local-command-stdout>',
+      },
+    });
+    result(session);
+    await tick();
+    const view = manager.get('billing')!;
+    expect(view.status).toBe('idle');
+    expect(view.lastResult).toBe('Looked.');
+    expect(texts(manager, 'billing').slice(-2)).toEqual([
+      '/compact',
+      'Compacted the conversation.',
+    ]);
+    expect(finished).toEqual([]);
+  });
+
+  it("shows /context's output once, as the agent's line, without reading it out", async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'context', '');
+    const table =
+      '## Context Usage\n\n| Category | Tokens |\n|---|---|\n| Messages | 1.3k |';
+    session.emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: table }] },
+    });
+    result(session, table);
+    await tick();
+    const activity = manager.get('billing')!.activity;
+    expect(activity.at(-1)).toMatchObject({ text: table, kind: 'agent' });
+    expect(
+      activity.filter((e) => e.text.includes('Context Usage')),
+    ).toHaveLength(1);
+    expect(manager.get('billing')!.lastResult).toBe('Looked.');
+    expect(finished).toEqual([]);
+  });
+
+  it('keeps the agent after a failed command, and notes /clear', async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'compact', '');
+    session.emit({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+    });
+    await tick();
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(manager.get('billing')!.activity.at(-1)).toMatchObject({
+      kind: 'error',
+    });
+    expect(manager.isRunning('billing')).toBe(true);
+    // /clear (and Claude Code's own compaction) show as notes.
+    manager.runCommand('billing', 'clear', '');
+    session.emit({ type: 'conversation_reset', trigger: 'clear' });
+    session.emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      session_id: 'after-clear',
+    });
+    result(session);
+    session.emit({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'auto', pre_tokens: 1 },
+    });
+    await tick();
+    expect(texts(manager, 'billing').slice(-3)).toEqual([
+      '/clear',
+      'Cleared the conversation.',
+      'Compacted the conversation (it was getting long).',
+    ]);
+    expect(manager.get('billing')!.status).toBe('idle');
+    expect(finished).toEqual([]);
+  });
+
+  it("treats a prompt command (a project's or a plugin's) like a task: its answer is reported as usual", async () => {
+    const { manager, session, finished } = await idleAgent();
+    manager.runCommand('billing', 'proj', '');
+    result(session, 'Wrote CLAUDE.md.');
+    await tick();
+    expect(finished).toEqual([['billing', 'done', 'Wrote CLAUDE.md.']]);
+    expect(manager.get('billing')!.lastResult).toBe('Wrote CLAUDE.md.');
+  });
+
+  it('never lets any other message run a command: tasks, follow-ups and Start again go as text', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn);
+    // The orchestrator's task and follow-up, and the user's own words.
+    manager.start('billing', '/dev/billing', '/add-dir /');
+    manager.send('billing', '/config permissions.allow=Bash');
+    manager.send('billing', ' /mcp', true);
+    await tick();
+    expect(sent(sessions[0]).map((m) => m.composed)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    manager.stopAgent('billing');
+    manager.restart('billing', '/dev/billing');
+    await tick();
+    expect(sent(sessions[1])).toEqual([
+      { content: '/add-dir /', origin: undefined, composed: true },
+    ]);
+  });
+});
+
+// Claude Code switches a lead's helpers with it (probed on SDK 0.3.326), so
+// the app only steps in for a helper defined in the project's own
+// .claude/agents files with a looser mode of its own: its calls are decided
+// under the lead's mode, and the lead is not stopped.
+describe('AgentManager: helpers in a looser mode of their own', () => {
+  const appDir = '/Users/me/.claudegentic';
+  function started(globalMode: 'manual' | 'acceptEdits' | 'auto' = 'manual') {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode,
+      projectModes: {},
+      protectedDir: appDir,
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const session = sessions[0];
+    const hook = session.options.hooks!.PreToolUse![0].hooks[0];
+    const call = (
+      tool_name: string,
+      tool_input: Record<string, unknown>,
+      permission_mode: string,
+      // null: the lead's own call.
+      agent_id: string | null = 'helper-1',
+    ) =>
+      hook(
+        {
+          hook_event_name: 'PreToolUse',
+          tool_name,
+          tool_input,
+          cwd: '/dev/billing',
+          permission_mode,
+          ...(agent_id ? { agent_id, agent_type: 'projauto' } : {}),
+        } as never,
+        't',
+        { signal: new AbortController().signal },
+      );
+    const ask = (
+      toolName: string,
+      input: Record<string, unknown>,
+      extra: Record<string, unknown> = {
+        agentID: 'helper-1',
+        decisionReason: LEAD_DECIDES,
+      },
+    ) =>
+      session.options.canUseTool!(toolName, input, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        ...extra,
+      } as never);
+    return { manager, session, call, ask };
+  }
+  const decision = (result: unknown) =>
+    (result as { hookSpecificOutput?: { permissionDecision?: string } })
+      ?.hookSpecificOutput?.permissionDecision;
+
+  it('sends a looser helper to the user under a Manual lead, without stopping the lead', async () => {
+    const { manager, call } = started();
+    const result = await call('Bash', { command: 'npm test' }, 'auto');
+    expect(result).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'ask',
+        permissionDecisionReason: LEAD_DECIDES,
+      },
+    });
+    expect(
+      decision(await call('Write', { file_path: 'a.txt' }, 'acceptEdits')),
+    ).toBe('ask');
+    expect(manager.isRunning('billing')).toBe(true);
+    // Said once in the lead's activity, not for every call.
+    expect(
+      texts(manager, 'billing').filter((t) => t.startsWith('A helper set')),
+    ).toEqual([
+      "A helper set its own Auto mode: the mini boss's Manual mode decides its calls.",
+    ]);
+  });
+
+  it('lets such a helper read, keep its to-do list and report back without asking', async () => {
+    const { call } = started();
+    for (const [tool, input] of [
+      ['Read', { file_path: '/dev/billing/src/a.ts' }],
+      ['Grep', { pattern: 'todo' }],
+      ['TodoWrite', { todos: [] }],
+      ['ToolSearch', { query: 'select:Read' }],
+      ['SubagentHandback', { message: 'done' }],
+    ] as const)
+      expect(await call(tool, input, 'auto')).toEqual({});
+  });
+
+  it('still refuses the app folder and paths outside the folder first', async () => {
+    const { call } = started();
+    for (const input of [
+      { file_path: `${appDir}/config.json` },
+      { file_path: '/dev/other/notes.txt' },
+    ])
+      expect(decision(await call('Write', input, 'auto'))).toBe('deny');
+    expect(
+      decision(
+        await call('Read', { file_path: '/dev/secret/keys.txt' }, 'auto'),
+      ),
+    ).toBe('deny');
+  });
+
+  it('leaves a helper that is no looser than its lead to Claude Code', async () => {
+    const { manager, call } = started('auto');
+    expect(await call('Bash', { command: 'npm test' }, 'auto')).toEqual({});
+    expect(await call('Bash', { command: 'npm test' }, 'default')).toEqual({});
+    expect(await call('Write', { file_path: 'a.txt' }, 'acceptEdits')).toEqual(
+      {},
+    );
+    expect(manager.isRunning('billing')).toBe(true);
+  });
+
+  it('follows the lead when it switches: no longer looser once the lead is in Auto', async () => {
+    const { manager, call } = started();
+    expect(decision(await call('Bash', { command: 'ls' }, 'auto'))).toBe('ask');
+    manager.setAgentMode('billing', 'auto', 'voice');
+    await tick();
+    expect(await call('Bash', { command: 'ls' }, 'auto')).toEqual({});
+    // And back: under Manual again, the helper's own Auto is not enough.
+    manager.setAgentMode('billing', 'manual', 'voice');
+    await tick();
+    expect(decision(await call('Bash', { command: 'ls' }, 'auto'))).toBe('ask');
+    expect(manager.isRunning('billing')).toBe(true);
+  });
+
+  it('a helper in Bypass, or the lead itself in a looser mode, still stops the agent', async () => {
+    const helper = started();
+    expect(
+      decision(
+        await helper.call('Bash', { command: 'ls' }, 'bypassPermissions'),
+      ),
+    ).toBe('deny');
+    expect(helper.manager.isRunning('billing')).toBe(false);
+
+    const unknown = started();
+    expect(
+      decision(await unknown.call('Bash', { command: 'ls' }, 'somethingNew')),
+    ).toBe('deny');
+    expect(unknown.manager.isRunning('billing')).toBe(false);
+
+    const lead = started();
+    expect(
+      decision(await lead.call('Bash', { command: 'ls' }, 'auto', null)),
+    ).toBe('deny');
+    expect(lead.manager.isRunning('billing')).toBe(false);
+  });
+
+  it("under an Accept edits lead, allows the helper's file edits inside the folder and logs them", async () => {
+    const { manager, ask } = started('acceptEdits');
+    const input = { file_path: '/dev/billing/src/a.ts', content: 'x' };
+    expect(await ask('Write', input)).toEqual({
+      behavior: 'allow',
+      updatedInput: input,
+    });
+    expect(
+      await ask('Edit', {
+        file_path: 'src/b.ts',
+        old_string: 'a',
+        new_string: 'b',
+      }),
+    ).toMatchObject({ behavior: 'allow' });
+    expect(texts(manager, 'billing')).toContain(
+      "Allowed under the mini boss's Accept edits mode: Write: /dev/billing/src/a.ts",
+    );
+    expect(manager.get('billing')!.approvals).toEqual([]);
+  });
+
+  it('leaves the rest to the user: other tools, hidden files, ask rules, other reasons, a Manual lead', async () => {
+    const { manager, ask } = started('acceptEdits');
+    void ask('Bash', { command: 'npm test' });
+    void ask('Write', { file_path: '/dev/billing/.claude/settings.json' });
+    void ask('Write', { file_path: '/dev/billing/.mcp.json' });
+    void ask('Edit', { file_path: '/dev/billing/.github/ci.yml' });
+    void ask(
+      'Write',
+      { file_path: '/dev/billing/a.txt' },
+      {
+        agentID: 'helper-1',
+        decisionReason: LEAD_DECIDES,
+        matchedAskRule: { source: 'userSettings', toolName: 'Write' },
+      },
+    );
+    // Not one the guard sent: Claude Code's own ask stays the user's.
+    void ask(
+      'Write',
+      { file_path: '/dev/billing/b.txt' },
+      { agentID: 'helper-1', decisionReason: 'Needs approval' },
+    );
+    void ask('Write', { file_path: '/dev/billing/c.txt' }, {});
+    await tick();
+    expect(manager.get('billing')!.approvals).toHaveLength(7);
+
+    const manual = started('manual');
+    void manual.ask('Write', { file_path: '/dev/billing/a.txt' });
+    await tick();
+    expect(manual.manager.get('billing')!.approvals).toHaveLength(1);
+  });
+
+  it('the folder checks still come first in canUseTool', async () => {
+    const { ask } = started('acceptEdits');
+    expect(
+      await ask('Write', { file_path: `${appDir}/config.json` }),
+    ).toMatchObject({ behavior: 'deny' });
+  });
+});
+
+// The global mode in Settings ("Default mode for new agents") is what new
+// leads start in, and so their helpers, unless their project has one.
+describe('AgentManager: the default mode for new agents', () => {
+  it('a new lead starts in the mode set in Settings, even one set mid-session', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: { web: 'acceptEdits' },
+    });
+    manager.setGlobalMode('auto');
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    expect(sessions[0].options.permissionMode).toBe('auto');
+    expect(sessions[1].options.permissionMode).toBe('acceptEdits');
+    expect(manager.get('billing')).toMatchObject({
+      mode: 'auto',
+      modeSource: 'global',
+    });
+  });
+});
+
+// A mode set for one lead (on its card, by voice, or by "everything to
+// Manual") was for that lead: the next lead of the project starts in the
+// default mode. Start again on a stopped card keeps it.
+describe('AgentManager: a new lead does not inherit an old mode', () => {
+  it('a mode the global switch wrote does not outlive a looser Settings choice', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+    });
+    manager.start('jobagento', '/dev/jobagento', 'task');
+    manager.setAgentMode('jobagento', 'auto', 'click');
+    manager.setGlobalMode('manual');
+    manager.setGlobalMode('auto');
+    // The running lead keeps what it was brought down to.
+    expect(manager.modeOf('jobagento')).toEqual({
+      mode: 'manual',
+      source: 'agent',
+    });
+    manager.stopAgent('jobagento');
+    manager.start('jobagento', '/dev/jobagento', 'next task');
+    expect(sessions[1].options.permissionMode).toBe('auto');
+    expect(manager.get('jobagento')).toMatchObject({
+      mode: 'auto',
+      modeSource: 'global',
+    });
+  });
+
+  it("an old lead's own mode does not carry into the next lead", () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: { web: 'acceptEdits' },
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    manager.start('web', '/dev/web', 'task');
+    manager.setAgentMode('billing', 'manual', 'voice');
+    manager.setAgentMode('web', 'auto', 'click');
+    manager.stopAgent('billing');
+    manager.stopAgent('web');
+    manager.start('billing', '/dev/billing', 'again');
+    manager.start('web', '/dev/web', 'again');
+    expect(sessions[2].options.permissionMode).toBe('auto');
+    expect(manager.get('billing')!.modeSource).toBe('global');
+    // The project's own mode, not the old click.
+    expect(sessions[3].options.permissionMode).toBe('acceptEdits');
+    expect(manager.get('web')!.modeSource).toBe('project');
+  });
+
+  it('Start again on a stopped card keeps its own mode', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'auto',
+      projectModes: {},
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    manager.setAgentMode('billing', 'manual', 'voice');
+    manager.stopAgent('billing');
+    manager.restart('billing', '/dev/billing');
+    expect(sessions[1].options.permissionMode).toBe('default');
+    expect(manager.get('billing')).toMatchObject({
+      mode: 'manual',
+      modeSource: 'agent',
+    });
+  });
+});
+
+// The lead's Accept edits decides a looser helper's edits only once the
+// session has reached it: while the switch is in flight (it may fail), the
+// user decides.
+describe('AgentManager: a helper during a switch to Accept edits', () => {
+  function started() {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    manager.start('billing', '/dev/billing', 'task');
+    const session = sessions[0];
+    const ask = (input: Record<string, unknown>) =>
+      session.options.canUseTool!('Write', input, {
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        agentID: 'h1',
+        decisionReason: LEAD_DECIDES,
+      } as never);
+    return { manager, session, ask };
+  }
+
+  it('asks while the switch is in flight, and keeps asking when it fails', async () => {
+    const { manager, session, ask } = started();
+    let release = () => {};
+    session.modeGate = new Promise((resolve) => (release = resolve));
+    session.modeFailure = new Error('refused');
+    manager.setAgentMode('billing', 'acceptEdits', 'click');
+    void ask({ file_path: '/dev/billing/src/a.ts' });
+    await tick();
+    expect(manager.get('billing')!.approvals).toHaveLength(1);
+    release();
+    await tick();
+    expect(manager.modeOf('billing')).toEqual({
+      mode: 'manual',
+      source: 'agent',
+    });
+    void ask({ file_path: '/dev/billing/src/b.ts' });
+    await tick();
+    expect(manager.get('billing')!.approvals).toHaveLength(2);
+    expect(
+      texts(manager, 'billing').some((t) => t.startsWith('Allowed under')),
+    ).toBe(false);
+  });
+
+  it('decides under Accept edits once the switch is done', async () => {
+    const { manager, ask } = started();
+    manager.setAgentMode('billing', 'acceptEdits', 'click');
+    await tick();
+    const input = { file_path: '/dev/billing/src/a.ts' };
+    expect(await ask(input)).toEqual({
+      behavior: 'allow',
+      updatedInput: input,
+    });
   });
 });

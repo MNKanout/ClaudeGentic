@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_TEXT,
+  MAX_UNSAY,
   type SayOptions,
   VoiceBridge,
   parseIncoming,
@@ -93,6 +94,23 @@ describe('parseIncoming', () => {
     expect(
       parseIncoming('{"type":"user-speaking","epoch":3,"interrupted":true}'),
     ).toEqual({ type: 'user-speaking', epoch: 3, interrupted: true });
+    // The line talked over, when it had an id; anything else is left out.
+    expect(
+      parseIncoming(
+        '{"type":"user-speaking","epoch":3,"interrupted":true,"playing":"report-2-1"}',
+      ),
+    ).toEqual({
+      type: 'user-speaking',
+      epoch: 3,
+      interrupted: true,
+      playing: 'report-2-1',
+    });
+    for (const playing of ['""', '7', `"${'x'.repeat(65)}"`])
+      expect(
+        parseIncoming(
+          `{"type":"user-speaking","epoch":3,"interrupted":true,"playing":${playing}}`,
+        ),
+      ).toEqual({ type: 'user-speaking', epoch: 3, interrupted: true });
     expect(
       parseIncoming('{"type":"transcript","text":" hi ","epoch":3}'),
     ).toEqual({
@@ -561,9 +579,13 @@ describe('VoiceBridge, round 2: a lost channel and a bare yes', () => {
       },
       () => {},
     );
-    manager.on('approval', (project: string, approval) =>
-      commands.announce(project, approval),
-    );
+    // Each request read out as it comes, as if the user had asked about it
+    // ("allow billing" reads out one not heard yet): these tests are about
+    // what may answer a prompt that was read out.
+    manager.on('approval', (project: string, approval) => {
+      commands.announce(project, approval);
+      commands.readOut(project, approval);
+    });
     bridge.on('disconnected', () => commands.spokeOther());
     manager.start('billing', '/dev/billing', 'task');
     const ask = () =>
@@ -649,9 +671,13 @@ describe("VoiceBridge, round 3: main's wiring (voiceLost on a lost channel)", ()
       },
       () => {},
     );
-    manager.on('approval', (project: string, approval) =>
-      commands.announce(project, approval),
-    );
+    // Each request read out as it comes, as if the user had asked about it
+    // ("allow billing" reads out one not heard yet): these tests are about
+    // what may answer a prompt that was read out.
+    manager.on('approval', (project: string, approval) => {
+      commands.announce(project, approval);
+      commands.readOut(project, approval);
+    });
     bridge.on('disconnected', () => commands.voiceLost());
     manager.start('billing', '/dev/billing', 'task');
     const ask = (command: string) =>
@@ -841,5 +867,90 @@ describe('VoiceBridge, final review: a session taking over from another', () => 
     expect(events).toEqual(['up', 'lost', 'up']);
     FakeSocket.made[0].receive({ type: 'session', epoch: 1, up: false, id: 4 });
     expect(events).toEqual(['up', 'lost', 'up', 'lost']);
+  });
+});
+
+describe('VoiceBridge: taking back held lines (unsay)', () => {
+  const sent = (socket: FakeSocket) => socket.sent.map((s) => JSON.parse(s));
+
+  it('names the ids to drop, cut as say() cuts them, and only valid ones', () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    bridge.unsay(['req-1']);
+    bridge.unsay(['', 'y'.repeat(80), 5 as unknown as string]);
+    bridge.unsay([]);
+    bridge.unsay(['']);
+    expect(sent(socket)).toEqual([
+      { type: 'unsay', ids: ['req-1'] },
+      { type: 'unsay', ids: ['y'.repeat(64)] },
+    ]);
+  });
+
+  it(`names at most ${MAX_UNSAY} ids at once`, () => {
+    const bridge = makeBridge();
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    bridge.unsay(Array.from({ length: MAX_UNSAY + 5 }, (_, i) => `id-${i}`));
+    expect(sent(socket)[0].ids).toHaveLength(MAX_UNSAY);
+  });
+
+  it('sends nothing while not connected, and still sends while dictating', () => {
+    const bridge = makeBridge();
+    bridge.unsay(['a']);
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    bridge.unsay(['b']); // still connecting
+    socket.open();
+    bridge.setSpeaking(false); // lines held from before still wait
+    bridge.unsay(['c']);
+    expect(sent(socket)).toEqual([{ type: 'unsay', ids: ['c'] }]);
+  });
+
+  // As main.ts wires it: a request that stops waiting, however it stops,
+  // takes back its prompt if the voice process still holds it.
+  it('takes back the prompt of a request answered on the card', async () => {
+    const { AgentManager } = await import('./agentManager');
+    const { Commands } = await import('./commands');
+    const { fakeQuery } = await import('./testing');
+    const bridge = makeBridge();
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+    });
+    const commands = new Commands(
+      manager,
+      {
+        say: (text, options) => bridge.say(text, bridge.latestEpoch, options),
+        epoch: () => bridge.latestEpoch,
+      },
+      () => {},
+    );
+    manager.on('approval', (project: string, approval) =>
+      commands.announce(project, approval),
+    );
+    manager.on('settled', (_agent: string, id: string) => {
+      bridge.unsay([id]);
+      commands.forget(id);
+    });
+    bridge.connect('http://127.0.0.1:1', 's');
+    const [socket] = FakeSocket.made;
+    socket.open();
+    socket.receive({ type: 'hello', epoch: 5, session: true });
+    manager.start('billing', '/dev/billing', 'task');
+    void sessions[0].options.canUseTool!('Bash', { command: 'npm install' }, {
+      signal: new AbortController().signal,
+      toolUseID: 't',
+    } as never);
+    expect(sent(socket)).toEqual([]); // a new request is not read out
+    commands.handle('allow billing', { epoch: 6, overlap: false }); // held
+    const [prompt] = sent(socket);
+    expect(prompt).toMatchObject({ type: 'say', prompt: true });
+    manager.answer('billing', prompt.id, false); // a click
+    expect(sent(socket).at(-1)).toEqual({ type: 'unsay', ids: [prompt.id] });
   });
 });

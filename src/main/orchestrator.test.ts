@@ -20,6 +20,15 @@ function setup() {
   return { orchestrator, sessions, replies, errors };
 }
 
+// The session finishes answering its current message.
+const answered = (session: { emit(m: Record<string, unknown>): void }) =>
+  session.emit({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: '',
+  });
+
 describe('Orchestrator', () => {
   it('runs a tools-only session on the configured model', async () => {
     const { orchestrator, sessions } = setup();
@@ -37,7 +46,9 @@ describe('Orchestrator', () => {
     expect(options.allowedTools).toEqual([
       'mcp__orchestrator__list_projects',
       'mcp__orchestrator__start_agent',
+      'mcp__orchestrator__start_chat',
       'mcp__orchestrator__send_to_agent',
+      'mcp__orchestrator__stop_agent',
       'mcp__orchestrator__get_status',
     ]);
     expect(
@@ -69,10 +80,69 @@ describe('Orchestrator', () => {
     expect(orchestrator.isBusy()).toBe(false);
   });
 
+  it("takes a lead's report as its own turn, never as the user's words", async () => {
+    const { orchestrator, sessions } = setup();
+    const contents = () =>
+      sessions[0].prompt.map((m) => [m.message.content, m.origin]);
+    orchestrator.send('hi');
+    orchestrator.report(
+      '[Report from Juniper, the lead of the project billing]\nDone.',
+    );
+    await tick();
+    // The report waits until the user's turn is answered: they never share
+    // a turn, so the tools always know which one they answer.
+    expect(contents()).toEqual([['hi', { kind: 'human' }]]);
+    expect(orchestrator.currentTurn()).toBe('user');
+    answered(sessions[0]);
+    await tick();
+    expect(orchestrator.isBusy()).toBe(true);
+    expect(orchestrator.currentTurn()).toBe('report');
+    expect(contents().at(-1)).toEqual([
+      '[Report from Juniper, the lead of the project billing]\nDone.',
+      undefined,
+    ]);
+    // The user talks while the report is answered: their words wait too.
+    orchestrator.send('yes, go ahead');
+    orchestrator.report(
+      '[Report from Beacon, the lead of the chat jobs]\nMore.',
+    );
+    await tick();
+    expect(contents()).toHaveLength(2);
+    expect(orchestrator.currentTurn()).toBe('report');
+    answered(sessions[0]);
+    await tick();
+    expect(orchestrator.currentTurn()).toBe('user');
+    expect(contents().at(-1)).toEqual(['yes, go ahead', { kind: 'human' }]);
+    answered(sessions[0]);
+    await tick();
+    // The next report is answered as a report again, in a turn of its own:
+    // one the user cut off is told from the one after it.
+    const before = orchestrator.turnNumber();
+    expect(orchestrator.currentTurn()).toBe('report');
+    expect(contents()).toHaveLength(4);
+    answered(sessions[0]);
+    await tick();
+    expect(orchestrator.turnNumber()).toBe(before);
+    orchestrator.report(
+      '[Report from Beacon, the lead of the chat jobs]\nAgain.',
+    );
+    expect(orchestrator.turnNumber()).toBe(before + 1);
+    await tick();
+    expect(contents()).toHaveLength(5);
+    answered(sessions[0]);
+    await tick();
+    expect(orchestrator.isBusy()).toBe(false);
+    expect(orchestrator.currentTurn()).toBeUndefined();
+  });
+
   it('reuses one session for follow-up messages', async () => {
     const { orchestrator, sessions } = setup();
     orchestrator.send('one');
     orchestrator.send('two');
+    await tick();
+    // One message with Claude at a time: the second waits for the answer.
+    expect(sessions[0].prompt.map((m) => m.message.content)).toEqual(['one']);
+    answered(sessions[0]);
     await tick();
 
     expect(sessions).toHaveLength(1);
@@ -923,6 +993,9 @@ describe('Orchestrator model and effort controls', () => {
     orchestrator.send('second');
     await tick();
     await tick();
+    answered(sessions[0]);
+    await tick();
+    await tick();
 
     expect(sessions[0].prompt.map((m) => m.message.content)).toEqual([
       '[Context: Workspace ~/dev; projects: billing, web; turn: 1]\n\nfirst',
@@ -952,13 +1025,242 @@ describe('Orchestrator model and effort controls', () => {
     orchestrator.send('first');
     orchestrator.send('second');
     orchestrator.send('third');
-    await tick();
+    for (let i = 0; i < 3; i++) {
+      await tick();
+      await tick();
+      answered(sessions[0]);
+    }
     await tick();
 
     expect(sessions[0].prompt.map((m) => m.message.content)).toEqual([
       'first',
       'second',
       '[Context: ok]\n\nthird',
+    ]);
+    orchestrator.close();
+  });
+});
+
+describe('Orchestrator, slash commands at Home', () => {
+  // The orchestrator's own session lists Claude Code's built-ins (probed:
+  // the same rows as an agent's, without a project's or plugin's).
+  const LIST = [
+    {
+      name: 'compact',
+      description: 'Free up context',
+      argumentHint: '',
+      builtin: true,
+    },
+    {
+      name: 'clear',
+      description: 'Start over',
+      argumentHint: '',
+      builtin: true,
+    },
+    { name: 'context', description: 'Usage', argumentHint: '', builtin: true },
+    { name: 'init', description: 'CLAUDE.md', argumentHint: '', builtin: true },
+    { name: 'config', description: 'Set', argumentHint: '', builtin: true },
+    {
+      name: 'deep-research',
+      description: 'Skill',
+      argumentHint: '',
+      builtin: true,
+    },
+  ];
+
+  function withContext() {
+    const { queryFn, sessions } = fakeQuery();
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+      undefined,
+      undefined,
+      () => '[Context: projects: billing]',
+    );
+    const replies: string[] = [];
+    const notices: string[] = [];
+    const sentences: string[] = [];
+    orchestrator.on('reply', (text) => replies.push(text));
+    orchestrator.on('notice', (text) => notices.push(text));
+    orchestrator.on('sentence', (text) => sentences.push(text));
+    return { orchestrator, sessions, replies, notices, sentences };
+  }
+
+  it('offers only conversation commands, once its session listed them', async () => {
+    const { orchestrator, sessions } = withContext();
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    expect(orchestrator.commands()).toBeUndefined();
+    await tick();
+    expect(orchestrator.commands()!.map((c) => c.name)).toEqual([
+      'compact',
+      'clear',
+      'context',
+    ]);
+    orchestrator.close();
+  });
+
+  it('runs one as typed, without the context line, as the user', async () => {
+    const { orchestrator, sessions, notices, sentences } = withContext();
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    await tick();
+    orchestrator.command('compact', 'keep the projects');
+    await tick();
+    await tick();
+    expect(sessions[0].prompt.at(-1)).toEqual({
+      type: 'user',
+      message: { role: 'user', content: '/compact keep the projects' },
+      parent_tool_use_id: null,
+      origin: { kind: 'human' },
+    });
+    expect(orchestrator.currentTurn()).toBe('user');
+    // The compaction's text isn't read out; its boundary is a line at Home.
+    sessions[0].emit({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'message_start' },
+    });
+    sessions[0].emit({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: {
+        type: 'content_block_delta',
+        delta: { type: 'text_delta', text: 'A summary. Of it all. ' },
+      },
+    });
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'manual', pre_tokens: 9 },
+    });
+    answered(sessions[0]);
+    await tick();
+    expect(sentences).toEqual([]);
+    expect(notices).toEqual(['Compacted the conversation.']);
+    expect(orchestrator.isBusy()).toBe(false);
+    orchestrator.close();
+  });
+
+  it("shows /context's output and notes /clear", async () => {
+    const { orchestrator, sessions, replies, notices } = withContext();
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    await tick();
+    orchestrator.command('context', '');
+    await tick();
+    await tick();
+    sessions[0].emit({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: '## Context Usage' }] },
+    });
+    answered(sessions[0]);
+    orchestrator.command('clear', '');
+    await tick();
+    await tick();
+    sessions[0].emit({ type: 'conversation_reset', trigger: 'clear' });
+    answered(sessions[0]);
+    await tick();
+    expect(replies).toEqual(['## Context Usage']);
+    expect(notices).toEqual(['Cleared the conversation.']);
+    orchestrator.close();
+  });
+
+  it('refuses the rest, and sends nothing', async () => {
+    const { orchestrator, sessions } = withContext();
+    orchestrator.start();
+    expect(() => orchestrator.command('compact', '')).toThrow(
+      /aren't ready yet/,
+    );
+    sessions[0].commands = LIST;
+    await tick();
+    for (const name of ['init', 'config', 'deep-research', 'add-dir', 'proj'])
+      expect(() => orchestrator.command(name, '')).toThrow();
+    await tick();
+    expect(sessions[0].prompt).toEqual([]);
+    expect(orchestrator.isBusy()).toBe(false);
+    orchestrator.close();
+  });
+
+  it('starts a session again for a command after the last one ended, and drops the old list', async () => {
+    const { orchestrator, sessions } = withContext();
+    let lists = 0;
+    orchestrator.on('commands', () => lists++);
+    // Before the first session, and after one ended (it failed): nothing
+    // else would start one, so the command does.
+    expect(() => orchestrator.command('compact', '')).toThrow(
+      /Starting the orchestrator/,
+    );
+    expect(sessions).toHaveLength(1);
+    sessions[0].commands = LIST;
+    await tick();
+    expect(orchestrator.commands()).toHaveLength(3);
+    sessions[0].close();
+    await tick();
+    expect(orchestrator.commands()).toBeUndefined();
+    expect(() => orchestrator.command('compact', '')).toThrow(
+      /Starting the orchestrator/,
+    );
+    expect(sessions).toHaveLength(2);
+    sessions[1].commands = LIST;
+    await tick();
+    orchestrator.command('compact', '');
+    await tick();
+    await tick();
+    expect(sessions[1].prompt.at(-1)!.message.content).toBe('/compact');
+    // Closing tells the window too.
+    lists = 0;
+    orchestrator.close();
+    expect(lists).toBe(1);
+    expect(orchestrator.commands()).toBeUndefined();
+  });
+
+  it('waits its turn behind a report, never sharing one', async () => {
+    const { orchestrator, sessions } = withContext();
+    orchestrator.start();
+    sessions[0].commands = LIST;
+    await tick();
+    orchestrator.report(
+      '[Report from Whirly, the lead of the project billing]\nDone.',
+    );
+    orchestrator.command('compact', '');
+    await tick();
+    await tick();
+    expect(sessions[0].prompt).toHaveLength(1);
+    expect(orchestrator.currentTurn()).toBe('report');
+    answered(sessions[0]);
+    await tick();
+    await tick();
+    expect(sessions[0].prompt.at(-1)!.message.content).toBe('/compact');
+    orchestrator.close();
+  });
+
+  it("never runs the user's words, or a report, as a command", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    // No context line: the text would come first.
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'haiku',
+      () => undefined,
+    );
+    orchestrator.send('/clear');
+    orchestrator.report('/config');
+    await tick();
+    answered(sessions[0]);
+    await tick();
+    await tick();
+    expect(
+      sessions[0].prompt.map((m) => [
+        m.message.content,
+        (m as { client_composed?: true }).client_composed,
+      ]),
+    ).toEqual([
+      ['/clear', true],
+      ['/config', true],
     ]);
     orchestrator.close();
   });

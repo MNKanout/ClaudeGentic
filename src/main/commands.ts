@@ -3,9 +3,17 @@
 // text an agent wrote, can approve a request or change a mode. Only what the
 // user said or typed can.
 //
+// A new request is not read out: a lead with helpers can ask many in a row,
+// and the user would hear a long backlog. It gets a line in the transcript
+// and a short chime from the window. A spoken "allow <project>" or "deny
+// <project>" for a request the user hasn't heard reads that one out; then a
+// "yes" or "no" (or the same words again) answers it. Typed, they answer at
+// once: the user is looking at the card.
+//
 // A bare "yes" or "no" answers only the approval whose prompt the app spoke
 // last, and only in the user's very next turn (within a minute, with nothing
-// else spoken since). "allow <project>" or "deny <project>" always works.
+// else spoken since). "allow <project>" or "deny <project>" works for any
+// request of that project the user heard.
 //
 // A prompt counts as spoken only once the voice process reports that it
 // handed it to speech: it holds prompts while the user is talking, so one
@@ -52,6 +60,9 @@ export type Speech = {
   say(text: string, options?: SayOptions): boolean;
   // The epoch (count of the user's spoken turns) right now.
   epoch(): number;
+  // The window's short notification sound: a request is waiting. It plays
+  // whether or not voice is on.
+  chime?(): void;
 };
 
 // epoch: the spoken turn's epoch; undefined for typed text.
@@ -70,6 +81,8 @@ export const ECHO_MS = 10_000;
 // A prompt can't have played in full if the user's next turn began this
 // soon after it was sent (it takes seconds to say).
 export const PLAY_MS = 1_500;
+// At most one chime this often, however many requests come in.
+export const CHIME_MS = 4_000;
 
 type Prompt = { project: string; id: string; epoch: number; time: number };
 // A prompt sent to the voice process and not yet reported spoken. others:
@@ -95,6 +108,8 @@ export class Commands {
   // Announcements waiting to be reported spoken: their words, by id.
   private notes = new Map<string, string>();
   private noteCount = 0;
+  // When the window last chimed for a request.
+  private chimedAt = -Infinity;
 
   constructor(
     private manager: ManagerLike,
@@ -105,9 +120,21 @@ export class Commands {
     private fastPath?: FastPath,
   ) {}
 
-  // Speak an approval request. Once the voice process reports it spoken,
-  // a bare yes or no in the next turn answers it.
+  // A new approval request: a line in the transcript and a chime, never
+  // words (see the top of this file).
   announce(project: string, approval: ApprovalView): void {
+    this.note(LINES.request(project, approval.action));
+    // A new request makes a bare yes unclear (the user may mean the one on
+    // the card): it answers nothing until a prompt is read out again.
+    this.lastPrompt = undefined;
+    this.chime();
+  }
+
+  // Read one waiting request out loud, as a prompt: the user asked about it
+  // by name, or must hear it again (their answer overlapped the app). Once
+  // the voice process reports it spoken, a bare yes or no in the next turn
+  // answers it.
+  readOut(project: string, approval: ApprovalView): void {
     const text = approvalPrompt(project, approval.action);
     this.note(text);
     this.lastPrompt = undefined;
@@ -174,15 +201,42 @@ export class Commands {
       if (this.notes.size > 20) this.notes.delete(old);
   }
 
-  // A voice session is attached again (after a restart or a reconnect):
-  // ask again about requests whose prompt was never heard, since voiceLost
-  // forgot them and nothing else will repeat them.
+  // A voice session is attached again (after a restart, a reconnect, or
+  // back from dictation). Requests whose prompt was never heard are not
+  // read out one by one (a long backlog): one chime says some are waiting.
   voiceBack(): void {
     const heard = new Set(this.heard.values());
-    for (const agent of this.manager.list())
-      for (const approval of agent.approvals)
-        if (!heard.has(approval.id) && !this.sent.has(approval.id))
-          this.announce(agent.id, approval);
+    const unheard = this.manager
+      .list()
+      .some((agent) =>
+        agent.approvals.some((a) => !heard.has(a.id) && !this.sent.has(a.id)),
+      );
+    if (!unheard) return;
+    this.lastPrompt = undefined;
+    this.chime();
+  }
+
+  // Request `id` no longer waits (answered, refused, its agent stopped, or a
+  // mode change): forget it. A prompt for it still on its way may be said
+  // anyway (the voice process may have handed it to speech already), so it
+  // counts as something else said: a bare yes answers no earlier prompt.
+  forget(id: string): void {
+    if (this.sent.delete(id)) {
+      this.lastPrompt = undefined;
+      this.others++;
+    }
+    this.spokenAt.delete(id);
+    for (const [project, heard] of this.heard)
+      if (heard === id) this.heard.delete(project);
+    if (this.lastPrompt?.id === id) this.lastPrompt = undefined;
+  }
+
+  // The window's chime, at most once every CHIME_MS.
+  private chime(): void {
+    const time = this.now();
+    if (time - this.chimedAt < CHIME_MS) return;
+    this.chimedAt = time;
+    this.speech.chime?.();
   }
 
   // The user started a new turn (`epoch`). Prompts sent in the turn before
@@ -199,6 +253,14 @@ export class Commands {
         if (heard === id) this.heard.delete(project);
       if (this.lastPrompt?.id === id) this.lastPrompt = undefined;
     }
+  }
+
+  // A turn of the user's that is no answer and goes nowhere near the
+  // orchestrator (a slash command typed in the chat box): like any turn, it
+  // uses up the next one, so a bare yes after it no longer answers the last
+  // prompt.
+  userTurn(): void {
+    this.lastPrompt = undefined;
   }
 
   // The app said something else: a bare yes or no no longer answers the
@@ -227,12 +289,21 @@ export class Commands {
       given.epoch !== undefined && this.isEcho(text)
         ? { ...given, overlap: true }
         : given;
-    const agents = this.manager.list().map((agent) => agent.id);
+    const list = this.manager.list();
+    const agents = list.map((agent) => agent.id);
     const answer = parseAnswer(text, agents);
     if (answer) return this.onAnswer(answer, turn);
-    const command = parseModeCommand(text, agents);
+    // A mode command may name an agent by its made-up name ("Atlas").
+    const names = Object.fromEntries(
+      list.filter((agent) => agent.name).map((agent) => [agent.name, agent.id]),
+    );
+    const command = parseModeCommand(text, agents, names);
     if (command) {
-      this.onMode(command, turn);
+      // The orchestrator may give the words to say in the middle of a
+      // sentence: heard back from anywhere in a recent line, they count
+      // like talking over the app (they can tighten, never loosen).
+      const echoed = given.epoch !== undefined && this.saidInside(text);
+      this.onMode(command, echoed ? { ...turn, overlap: true } : turn);
       return true;
     }
     if (
@@ -273,12 +344,14 @@ export class Commands {
         this.reply(LINES.nothingWaiting(project));
         return true;
       }
-      // A spoken allow takes only a request whose prompt played before this
-      // turn began (the one heard last, else the oldest). Saying no is
-      // always safe, and typing is done looking at the card: those take the
-      // one heard last, else the oldest.
+      // A spoken allow or deny takes only a request whose prompt played
+      // before this turn began (the one heard last, else the oldest): no
+      // request is read out when it comes in, so the user may not know
+      // which one is oldest, and a no to one they never heard would be
+      // blind. Typing is done looking at the card: it takes the one heard
+      // last, else the oldest.
       const candidates =
-        turn.epoch === undefined || !answer.allow
+        turn.epoch === undefined
           ? waiting
           : waiting.filter(
               (a) => (this.spokenAt.get(a.id)?.epoch ?? Infinity) < turn.epoch!,
@@ -287,9 +360,9 @@ export class Commands {
         candidates.find((a) => a.id === this.heard.get(project)) ??
         candidates[0];
       if (!approval) {
-        // Nothing the user heard: ask about the oldest one in full first,
+        // Nothing the user heard: read the oldest one out in full first,
         // unless its prompt is about to play (held while the user spoke).
-        if (!this.sent.has(waiting[0].id)) this.announce(project, waiting[0]);
+        if (!this.sent.has(waiting[0].id)) this.readOut(project, waiting[0]);
         return true;
       }
     } else {
@@ -307,7 +380,7 @@ export class Commands {
       // Ask again in full, so the next answer is to a prompt the user heard
       // (a bare yes in the next turn answers it).
       this.reply(LINES.overlap);
-      this.announce(project, approval);
+      this.readOut(project, approval);
       return true;
     }
     this.manager.answer(project, approval.id, answer.allow);
@@ -334,19 +407,22 @@ export class Commands {
       return;
     }
 
-    // "billing 2" is one agent; "billing" is every running agent of the
-    // project. A stopped agent's mode is not changed.
+    // "billing 2" and "Atlas" (an agent's name) are one agent; "billing" is
+    // every running agent of the project. A stopped agent's mode is not
+    // changed. Its helpers follow it (Claude Code switches them too).
     const list = this.manager.list();
     const running = (a: AgentView) =>
       a.status !== 'stopped' && a.status !== 'error';
     const matched = list.find((a) => a.id === target);
     const targets =
-      matched && matched.id !== matched.project
+      matched && (command.byName || matched.id !== matched.project)
         ? [matched].filter(running).map((a) => a.id)
         : list
             .filter((a) => a.project === target && running(a))
             .map((a) => a.id);
-    if (!targets.length) return this.reply(LINES.stoppedAgent(target));
+    // Said back the way the user named it.
+    const said = command.byName && matched ? matched.name : target;
+    if (!targets.length) return this.reply(LINES.stoppedAgent(said));
 
     if (
       turn.overlap &&
@@ -357,7 +433,7 @@ export class Commands {
     for (const id of targets) {
       this.manager.setAgentMode(id, mode, 'voice');
     }
-    this.reply(LINES.modeSet(target, mode));
+    this.reply(LINES.modeSet(said, mode));
   }
 
   private waiting(id: string): ApprovalView[] {
@@ -514,6 +590,77 @@ export class Commands {
       if (time - r.time >= ECHO_MS) return false;
       const words = r.words.split(' ');
       return words.some((_, i) => words.slice(i).join('') === said);
+    });
+  }
+
+  // For a turn that began while the app was speaking: true if it may be
+  // the app's own voice coming back, so it isn't passed on as the user's
+  // words. The voice process never drops a bare yes or no as echo, and an
+  // agent or the orchestrator would take one as the user's answer to its
+  // question. So: a bare yes or go-ahead always; a bare no when the app
+  // said it lately (an agent's answer read out may start "No, …"); two
+  // or more words that are a run of something said lately; and three or
+  // more words that are mostly the app's own, in order (mostlySaid). A
+  // "stop" or "wait", or a "no" the app didn't just say, still goes:
+  // that's how the user cuts in.
+  mayBeEcho(text: string): boolean {
+    const answer = parseAnswer(text, []);
+    if (answer?.allow) return true;
+    if (answer) return this.saidInside(text) || this.mostlySaid(text);
+    return (
+      (normalise(text).split(' ').length >= 2 && this.saidInside(text)) ||
+      this.mostlySaid(text)
+    );
+  }
+
+  // An overlapped turn of three or more words, most of which (70%) one
+  // recent line said in the same order, is likely that line coming back
+  // garbled: a wireless mic with the Mac's speakers defeats the echo
+  // canceller, so a word or two comes back wrong and the exact run above
+  // misses it. One line at a time: echo is of a single utterance, and
+  // words scattered across lines are the user's own. Held turns are
+  // answered with "say it again", so a real turn lost this way costs the
+  // user one repeat.
+  private mostlySaid(text: string): boolean {
+    const heard = normalise(text).split(' ').filter(Boolean);
+    if (heard.length < 3) return false;
+    const time = this.now();
+    return this.recent.some((r) => {
+      if (time - r.time >= ECHO_MS) return false;
+      const words = r.words.split(' ');
+      let at = 0;
+      let matched = 0;
+      for (const word of heard) {
+        const found = words.indexOf(word, at);
+        if (found === -1) continue;
+        matched++;
+        at = found + 1;
+      }
+      return matched >= heard.length * 0.7;
+    });
+  }
+
+  // True if the turn is a run of whole words anywhere in something the app
+  // said lately ("Just say switch Atlas to auto and…"), spaces not
+  // counting. Not for answers (mayBeEcho checks a bare yes itself): every
+  // approval prompt has "yes" in
+  // the middle, so an answer is checked against how lines end (isEcho).
+  private saidInside(text: string): boolean {
+    const said = normalise(text).replace(/ /g, '');
+    const time = this.now();
+    if (!said) return false;
+    return this.recent.some((r) => {
+      if (time - r.time >= ECHO_MS) return false;
+      const words = r.words.split(' ');
+      return words.some((_, i) => {
+        let run = '';
+        for (const word of words.slice(i)) {
+          run += word;
+          if (run === said) return true;
+          if (run.length >= said.length) return false;
+        }
+        return false;
+      });
     });
   }
 }

@@ -70,6 +70,7 @@ def test_a_turn_reports_speaking_then_the_transcript():
         VADUserStartedSpeakingFrame(),
         transcript(" start an agent "),
         transcript("in vo sandbox"),
+        SleepFrame(sleep=0.7),  # said at a human pace
         VADUserStoppedSpeakingFrame(),
         SleepFrame(sleep=0.4),
     ]
@@ -210,10 +211,12 @@ def test_a_resumed_turn_is_one_turn_with_all_its_words():
     frames = [
         VADUserStartedSpeakingFrame(),
         transcript("start an agent"),
+        SleepFrame(sleep=0.35),  # said at a human pace
         VADUserStoppedSpeakingFrame(),
         SleepFrame(sleep=0.03),
         VADUserStartedSpeakingFrame(),
         transcript("in vo sandbox"),
+        SleepFrame(sleep=0.35),  # said at a human pace
         VADUserStoppedSpeakingFrame(),
         SleepFrame(sleep=0.4),
     ]
@@ -495,6 +498,7 @@ def test_end_to_end_a_spoken_turn_and_its_reply():
             frames = [
                 VADUserStartedSpeakingFrame(),
                 transcript("start an agent in vo sandbox"),
+                SleepFrame(sleep=0.7),  # said at a human pace
                 VADUserStoppedSpeakingFrame(),
                 SleepFrame(sleep=0.5),
             ]
@@ -1147,7 +1151,7 @@ def test_a_prompt_sent_during_a_turn_waits_until_the_turn_ends():
         [
             VADUserStartedSpeakingFrame(),
             transcript("what is billing doing"),
-            SleepFrame(sleep=0.2),
+            SleepFrame(sleep=0.5),  # said at a human pace
             VADUserStoppedSpeakingFrame(),
             SleepFrame(sleep=0.4),
         ],
@@ -1278,7 +1282,7 @@ def test_an_announcement_waits_for_the_user_too():
         [(0.05, {"text": "vo-sandbox is done.", "epoch": 0, "announce": True})],
         [
             VADUserStartedSpeakingFrame(),
-            SleepFrame(sleep=0.15),
+            SleepFrame(sleep=0.4),  # said at a human pace
             transcript("start an agent"),
             VADUserStoppedSpeakingFrame(),
             SleepFrame(sleep=0.4),
@@ -1563,7 +1567,7 @@ def test_a_held_prompt_is_acknowledged_with_the_epoch_of_the_turn_it_waited_out(
         [
             VADUserStartedSpeakingFrame(),
             transcript("what is billing doing"),
-            SleepFrame(sleep=0.15),
+            SleepFrame(sleep=0.5),  # said at a human pace
             VADUserStoppedSpeakingFrame(),
             SleepFrame(sleep=0.4),
             VADUserStartedSpeakingFrame(),
@@ -1878,6 +1882,12 @@ def says_at_once(lines):
     return [(0.02 if index == 0 else 0.0, line, 0) for index, line in enumerate(lines)]
 
 
+def pace(words):
+    """Seconds a person would plausibly take to say `words` (the rate gate
+    drops turns whose voice was shorter than the words allow)."""
+    return 0.12 * len(words_of(words))
+
+
 def each_played(lines):
     """What the output transport reports as each of `lines` plays to the end."""
     frames = []
@@ -1902,6 +1912,7 @@ def heard_over(line, words, *, played=(), queued=()):
             BotStartedSpeakingFrame(),
             VADUserStartedSpeakingFrame(),
             transcript(words),
+            SleepFrame(sleep=pace(words)),
             VADUserStoppedSpeakingFrame(),
             BotStoppedSpeakingFrame(),  # the interruption stopped it
             SleepFrame(sleep=0.3),
@@ -1926,6 +1937,7 @@ def heard_after(line, words, gap, *, played=()):
             SleepFrame(sleep=gap),
             VADUserStartedSpeakingFrame(),
             transcript(words),
+            SleepFrame(sleep=pace(words)),
             VADUserStoppedSpeakingFrame(),
             SleepFrame(sleep=0.3),
         ],
@@ -2056,7 +2068,7 @@ def heard_over_a_line_begun_mid_turn(words):
         [(0.1, "Starting an agent in billing.", 1)],
         [
             VADUserStartedSpeakingFrame(),
-            SleepFrame(sleep=0.2),
+            SleepFrame(sleep=max(0.2, pace(words))),
             BotStartedSpeakingFrame(),
             transcript(words),
             VADUserStoppedSpeakingFrame(),
@@ -2145,6 +2157,7 @@ def test_the_apps_words_said_before_its_line_is_audible_are_the_users():
             SleepFrame(sleep=0.1),
             VADUserStartedSpeakingFrame(),
             transcript("how are you"),
+            SleepFrame(sleep=0.4),  # said at a human pace
             VADUserStoppedSpeakingFrame(),
             SleepFrame(sleep=0.3),
         ],
@@ -2191,6 +2204,7 @@ def test_a_line_from_before_the_app_last_went_quiet_does_not_count(monkeypatch):
             BotStartedSpeakingFrame(),  # the second line
             VADUserStartedSpeakingFrame(),
             transcript("billing is done"),
+            SleepFrame(sleep=0.4),  # said at a human pace
             VADUserStoppedSpeakingFrame(),
             BotStoppedSpeakingFrame(),
             SleepFrame(sleep=0.3),
@@ -2310,15 +2324,40 @@ def test_short_answers_and_commands_are_never_filler():
         assert turn_texts(filler_turn(words, (0.0, 0.0, 0.0))) == [(words, 1, False)]
 
 
+def test_a_sentence_whisper_made_up_from_a_short_noise_is_dropped(logs):
+    # A cough or key burst: 0.2 s of voice can't hold an eight-word sentence.
+    control = filler_turn("I'm going to go to the bathroom now.", (0.0, 0.2, 0.0))
+    assert turn_texts(control) == []
+    assert any(line.startswith("Dropped made-up turn:") for line in logs)
+
+
+def test_a_real_sentence_said_at_speed_is_kept():
+    # Five words in 0.8 s of voice: fast, but human.
+    assert turn_texts(filler_turn("what is billing doing now", (0.0, 0.8, 0.0))) == [
+        ("what is billing doing now", 1, False)
+    ]
+
+
+def test_short_turns_and_answers_are_never_dropped_by_the_rate_gate():
+    # Two words, however little voice: left alone.
+    assert turn_texts(filler_turn("go ahead", (0.0, 0.05, 0.0))) == [("go ahead", 1, False)]
+    # An answer, even at three words with almost no voice.
+    assert turn_texts(filler_turn("yes allow it", (0.0, 0.05, 0.0))) == [
+        ("yes allow it", 1, False)
+    ]
+
+
 def test_filler_with_real_words_in_the_same_turn_is_kept():
     control = RecordingControl()
     frames = [
         VADUserStartedSpeakingFrame(),
         transcript("So."),
+        SleepFrame(sleep=0.1),
         VADUserStoppedSpeakingFrame(),
         SleepFrame(sleep=0.03),
         VADUserStartedSpeakingFrame(),
         transcript("what is billing doing"),
+        SleepFrame(sleep=0.5),  # said at a human pace
         VADUserStoppedSpeakingFrame(),
         SleepFrame(sleep=0.3),
     ]

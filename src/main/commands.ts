@@ -598,15 +598,46 @@ export class Commands {
   // words. The voice process never drops a bare yes or no as echo, and an
   // agent or the orchestrator would take one as the user's answer to its
   // question. So: a bare yes or go-ahead always; a bare no when the app
-  // said it lately (an agent's answer read out may start "No, …"); and two
-  // or more words that are a run of something said lately. A "stop" or
-  // "wait", or a "no" the app didn't just say, still goes: that's how the
-  // user cuts in.
+  // said it lately (an agent's answer read out may start "No, …"); two
+  // or more words that are a run of something said lately; and three or
+  // more words that are mostly the app's own, in order (mostlySaid). A
+  // "stop" or "wait", or a "no" the app didn't just say, still goes:
+  // that's how the user cuts in.
   mayBeEcho(text: string): boolean {
     const answer = parseAnswer(text, []);
     if (answer?.allow) return true;
-    if (answer) return this.saidInside(text);
-    return normalise(text).split(' ').length >= 2 && this.saidInside(text);
+    if (answer) return this.saidInside(text) || this.mostlySaid(text);
+    return (
+      (normalise(text).split(' ').length >= 2 && this.saidInside(text)) ||
+      this.mostlySaid(text)
+    );
+  }
+
+  // An overlapped turn of three or more words, most of which (70%) one
+  // recent line said in the same order, is likely that line coming back
+  // garbled: a wireless mic with the Mac's speakers defeats the echo
+  // canceller, so a word or two comes back wrong and the exact run above
+  // misses it. One line at a time: echo is of a single utterance, and
+  // words scattered across lines are the user's own. Held turns are
+  // answered with "say it again", so a real turn lost this way costs the
+  // user one repeat.
+  private mostlySaid(text: string): boolean {
+    const heard = normalise(text).split(' ').filter(Boolean);
+    if (heard.length < 3) return false;
+    const time = this.now();
+    return this.recent.some((r) => {
+      if (time - r.time >= ECHO_MS) return false;
+      const words = r.words.split(' ');
+      let at = 0;
+      let matched = 0;
+      for (const word of heard) {
+        const found = words.indexOf(word, at);
+        if (found === -1) continue;
+        matched++;
+        at = found + 1;
+      }
+      return matched >= heard.length * 0.7;
+    });
   }
 
   // True if the turn is a run of whole words anywhere in something the app

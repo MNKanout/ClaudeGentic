@@ -131,6 +131,16 @@ FILLER = re.compile(
 # turns of only these phrases are logged with their voice time, to set
 # this from real use.
 MIN_VOICE_SECS = 0.2
+# Whisper also writes whole made-up sentences for a short burst of sound the
+# VAD let through: a cough, keys, a chair. Those pass the filler check (any
+# words) and the no-speech check (there was sound). What gives them away is
+# the rate: real speech never beats about 11 words a second, even in a
+# burst, so a turn whose words outrun the voice the VAD heard was made up,
+# not misheard. Turns under 3 words are left alone (the VAD undercounts
+# right at the edges of short turns), and answers are never dropped, as
+# everywhere else.
+MIN_SECS_PER_WORD = 0.09
+MIN_RATE_WORDS = 3
 # The answers main takes as approvals (ALLOW and DENY in
 # src/main/permissions.ts, "please" and "thanks" left out as there). They
 # are never dropped as echo: main already stops one that overlapped the app
@@ -518,6 +528,15 @@ class ElectronBridge(UserTurnProcessor):
         voice = self._turn_voice
         if self._segment_at is not None:  # still open: it counts up to now
             voice += time.monotonic() - self._segment_at + self._segment_start_secs
+        if (
+            len(heard) >= MIN_RATE_WORDS
+            and not is_answer(heard)
+            and voice < len(heard) * MIN_SECS_PER_WORD
+        ):
+            return (
+                f"Dropped made-up turn: {shown!r} "
+                f"({len(heard)} words in {voice:.2f} s of voice)"
+            )
         if FILLER.fullmatch(" ".join(heard)):
             if voice < MIN_VOICE_SECS:
                 return f"Dropped filler turn: {shown!r} ({voice:.2f} s of voice)"

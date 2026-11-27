@@ -1090,6 +1090,42 @@ describe('Commands: a turn said over the app that may be its own words', () => {
     later(ECHO_MS); // long after: no longer anything just said
     expect(commands.mayBeEcho('push the fix')).toBe(false);
   });
+
+  it("a sentence that is mostly the app's words in order, garbled, may be its own voice", () => {
+    const { commands, later } = setup();
+    commands.spokeOther('Billing finished the refactor and all tests pass.');
+    // Past a wireless mic the echo comes back with a word or two wrong
+    // ("factor"), so it is no exact run of the line.
+    const garbled = 'billing finished the factor and all tests pass';
+    expect(commands.mayBeEcho(garbled)).toBe(true);
+    later(ECHO_MS); // long after: no longer anything just said
+    expect(commands.mayBeEcho(garbled)).toBe(false);
+  });
+
+  it('a real request that shares a few words with a recent line goes', () => {
+    const { commands } = setup();
+    commands.spokeOther('Billing finished the refactor and all tests pass.');
+    expect(commands.mayBeEcho('now ask billing to commit the tests')).toBe(
+      false,
+    );
+  });
+
+  it("most of the app's words in the wrong order is the user, not echo", () => {
+    const { commands } = setup();
+    commands.spokeOther('Billing finished the refactor and all tests pass.');
+    expect(commands.mayBeEcho('pass all tests and finished billing')).toBe(
+      false,
+    );
+  });
+
+  it('words scattered across two different lines are the user, not echo', () => {
+    // Echo is of a single utterance: a command whose words the app said
+    // across separate lines is the user's own.
+    const { commands } = setup();
+    commands.spokeOther("I'll run the linter next.");
+    commands.spokeOther("Billing's tests all pass now.");
+    expect(commands.mayBeEcho('run billing tests now')).toBe(false);
+  });
 });
 
 describe("Commands, round 3: the app's own words coming back", () => {

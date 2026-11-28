@@ -2324,6 +2324,18 @@ def test_short_answers_and_commands_are_never_filler():
         assert turn_texts(filler_turn(words, (0.0, 0.0, 0.0))) == [(words, 1, False)]
 
 
+def test_a_turn_with_no_english_word_is_dropped_however_much_voice(logs):
+    # Parakeet wrote this (Cyrillic) for garbled sound. The stock-phrase check
+    # reads it as zero stock phrases, so with this much voice it was sent.
+    assert turn_texts(filler_turn("Ниркс на разлешки.", (0.0, 0.5, 0.0))) == []
+    assert any(line.startswith("Dropped turn with no words:") for line in logs)
+
+
+def test_okay_and_yeah_with_real_voice_are_still_sent():
+    for words in ("Okay.", "Yeah."):
+        assert turn_texts(filler_turn(words, (0.0, 0.5, 0.0))) == [(words, 1, False)]
+
+
 def test_a_sentence_whisper_made_up_from_a_short_noise_is_dropped(logs):
     # A cough or key burst: 0.2 s of voice can't hold an eight-word sentence.
     control = filler_turn("I'm going to go to the bathroom now.", (0.0, 0.2, 0.0))

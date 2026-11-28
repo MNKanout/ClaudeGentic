@@ -1227,9 +1227,28 @@ export function normalise(text: string): string {
 }
 
 // Project names compare without case, hyphens and spaces ("vo sandbox",
-// "VO-Sandbox" and "vosandbox" are the same).
+// "VO-Sandbox" and "vosandbox" are the same), and with number words as
+// digits: Parakeet writes "billing two" where Whisper wrote "billing 2".
+const NUMBER_WORDS: Record<string, string> = {
+  one: '1',
+  two: '2',
+  three: '3',
+  four: '4',
+  five: '5',
+  six: '6',
+  seven: '7',
+  eight: '8',
+  nine: '9',
+};
+
 export function projectKey(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return name
+    .toLowerCase()
+    .replace(
+      /\b(one|two|three|four|five|six|seven|eight|nine)\b/g,
+      (word) => NUMBER_WORDS[word],
+    )
+    .replace(/[^a-z0-9]+/g, '');
 }
 
 // The ways a spoken name may be meant: "the billing agent back" may be

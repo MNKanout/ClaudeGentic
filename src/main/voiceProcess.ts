@@ -23,6 +23,8 @@ export type VoiceProcessOptions = {
   // The renderer's origin, the only one allowed to call the voice process.
   allowedOrigin: string;
   kokoroVoice?: string;
+  // Read at every start, so a change in Settings applies to the next one.
+  speechToText?: () => string;
   spawnFn?: SpawnFn;
   locateUv?: () => string | undefined;
   // Waits before each restart after a crash; its length is how many.
@@ -139,13 +141,17 @@ export class VoiceProcess extends EventEmitter {
     }
     this.setState({ status: 'starting', text: 'Starting the voice process…' });
     const spawnFn = this.opts.spawnFn ?? spawn;
+    const stt = this.opts.speechToText?.();
     const child = spawnFn(uv, ['run', '--frozen', 'python', 'bot.py'], {
       cwd: this.opts.voiceDir,
-      env: voiceEnv(
-        this.secret,
-        this.opts.allowedOrigin,
-        this.opts.kokoroVoice,
-      ),
+      env: {
+        ...voiceEnv(
+          this.secret,
+          this.opts.allowedOrigin,
+          this.opts.kokoroVoice,
+        ),
+        ...(stt ? { VO_STT: stt } : {}),
+      },
       stdio: ['pipe', 'pipe', 'pipe'],
       // Its own process group, so a forced stop reaches Python under uv.
       detached: true,

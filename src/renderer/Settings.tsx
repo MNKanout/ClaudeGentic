@@ -12,6 +12,7 @@ import {
   type Mode,
   type ModelOption,
   type Settings as SettingsState,
+  type SpeechToText,
   type Theme,
   UI_SCALES,
 } from '../shared/types';
@@ -28,6 +29,10 @@ const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
+];
+const STT_OPTIONS: { value: SpeechToText; label: string }[] = [
+  { value: 'parakeet', label: 'Parakeet' },
+  { value: 'whisper', label: 'Whisper' },
 ];
 const effortOptions = (levels: EffortLevel[]) => [
   { value: '', label: 'Default thinking' },
@@ -219,6 +224,29 @@ export function Settings({
             <p className="setting-help">
               Everything in the window, code view included. Cmd + and Cmd − zoom
               too, until the app restarts.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-group">
+        <h3 className="settings-group-title">Voice</h3>
+        <div className="setting-row">
+          <span className="setting-name">Speech recognition</span>
+          <div className="setting-control-stack">
+            <Segmented
+              label="Speech recognition"
+              options={STT_OPTIONS}
+              value={settings.speechToText}
+              onChange={(speechToText) =>
+                window.api.saveSettings({ speechToText })
+              }
+              testId="speech-to-text"
+            />
+            <p className="setting-help">
+              Parakeet is much faster. Whisper is the earlier model. Switching
+              restarts voice (about 10 seconds); a model downloads the first
+              time it is used (Parakeet about 2.5 GB, Whisper about 1.6 GB).
             </p>
           </div>
         </div>

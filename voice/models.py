@@ -1,8 +1,10 @@
-"""The two local speech models, pinned to exact Hugging Face revisions.
+"""The three local speech models, pinned to exact Hugging Face revisions.
 
-Both are downloaded once into the standard Hugging Face cache
-(~/.cache/huggingface/hub) and then load from disk.
+The chosen speech-to-text model and Kokoro are downloaded once into the
+standard Hugging Face cache (~/.cache/huggingface/hub) and then load from
+disk.
 
+- Parakeet TDT 0.6b v3 converted for MLX (speech to text, the default).
 - Whisper large-v3-turbo converted for MLX (speech to text).
 - Kokoro-82M v1.0 as ONNX (text to speech). Pipecat's Kokoro service runs it
   through kokoro-onnx. These are the same Kokoro-82M weights as
@@ -12,6 +14,7 @@ Both are downloaded once into the standard Hugging Face cache
 
 import hashlib
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,8 +23,18 @@ os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 
 from huggingface_hub import hf_hub_download, snapshot_download
 
+PARAKEET_REPO = "mlx-community/parakeet-tdt-0.6b-v3"
+PARAKEET_REVISION = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+
 WHISPER_REPO = "mlx-community/whisper-large-v3-turbo"
 WHISPER_REVISION = "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb"
+
+DEFAULT_STT = "parakeet"
+# engine -> (repo, pinned revision, weights file that must exist)
+STT_MODELS = {
+    "parakeet": (PARAKEET_REPO, PARAKEET_REVISION, "model.safetensors"),
+    "whisper": (WHISPER_REPO, WHISPER_REVISION, "weights.safetensors"),
+}
 
 KOKORO_REPO = "fastrtc/kokoro-onnx"
 KOKORO_REVISION = "8d07950c9b6c87ce6809e9bba7bd494336217c2a"
@@ -39,9 +52,12 @@ class ModelError(RuntimeError):
 
 @dataclass(frozen=True)
 class ModelPaths:
-    whisper_dir: Path
+    # Exactly one of the two speech model folders is set: the chosen one.
+    # Parakeet's comes last, so ModelPaths(a, b, c) still means Whisper.
+    whisper_dir: Path | None
     kokoro_model: Path
     kokoro_voices: Path
+    parakeet_dir: Path | None = None
 
 
 def sha256_of(path: Path) -> str:
@@ -52,20 +68,18 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def ensure_models(download: bool = True) -> ModelPaths:
-    """Return local paths to both models, downloading them first if allowed.
+def ensure_models(download: bool = True, stt: str = DEFAULT_STT) -> ModelPaths:
+    """Return local paths to the chosen speech-to-text model and Kokoro,
+    downloading them first if allowed.
 
     With download=False only the local cache is used, and a missing model
     raises ModelError instead of touching the network.
     """
+    if stt not in STT_MODELS:
+        raise ModelError(f"Unknown speech-to-text engine: {stt!r}")
+    repo, revision, weights = STT_MODELS[stt]
     try:
-        whisper_dir = Path(
-            snapshot_download(
-                WHISPER_REPO,
-                revision=WHISPER_REVISION,
-                local_files_only=not download,
-            )
-        )
+        stt_dir = Path(snapshot_download(repo, revision=revision, local_files_only=not download))
         kokoro = {
             name: Path(
                 hf_hub_download(
@@ -82,13 +96,14 @@ def ensure_models(download: bool = True) -> ModelPaths:
 
     for name, path in kokoro.items():
         check_file(path, KOKORO_FILES[name])
-    if not (whisper_dir / "weights.safetensors").is_file():
-        raise ModelError(f"Whisper weights missing in {whisper_dir}")
+    if not (stt_dir / weights).is_file():
+        raise ModelError(f"{stt.capitalize()} weights missing in {stt_dir}")
 
     return ModelPaths(
-        whisper_dir=whisper_dir,
+        whisper_dir=stt_dir if stt == "whisper" else None,
         kokoro_model=kokoro["kokoro-v1.0.onnx"],
         kokoro_voices=kokoro["voices-v1.0.bin"],
+        parakeet_dir=stt_dir if stt == "parakeet" else None,
     )
 
 
@@ -105,7 +120,10 @@ def check_file(path: Path, expected_sha256: str) -> None:
 
 
 if __name__ == "__main__":
-    # `uv run python models.py` downloads both models ahead of the first run.
-    paths = ensure_models(download=True)
-    print(f"Whisper: {paths.whisper_dir}")
+    # Downloads the models ahead of the first run: `uv run python models.py`
+    # downloads Parakeet + Kokoro; `uv run python models.py whisper`
+    # downloads Whisper + Kokoro.
+    stt = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_STT
+    paths = ensure_models(download=True, stt=stt)
+    print(f"{stt.capitalize()}: {paths.parakeet_dir or paths.whisper_dir}")
     print(f"Kokoro:  {paths.kokoro_model.parent}")

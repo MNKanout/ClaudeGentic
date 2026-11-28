@@ -24,13 +24,15 @@ import {
   type EffortLevel,
   MAX_AGENTS_LIMIT,
   MODES,
+  SPEECH_TO_TEXT,
   THEMES,
   UI_SCALES,
   type UiScale,
 } from '../shared/types';
 
-// The voice process pins this exact model (voice/models.py), so it is the
-// only one the config accepts.
+// The Whisper model used when speechToText is whisper. The voice process
+// pins this exact model (voice/models.py), so it is the only one the config
+// accepts.
 export const WHISPER_MODEL = 'mlx-community/whisper-large-v3-turbo';
 
 // The English voices in Kokoro-82M v1.0 (American and British).
@@ -187,6 +189,9 @@ export const ConfigSchema = z.preprocess(
           error: 'must be an English Kokoro voice such as "af_heart"',
         })
         .default('af_heart'),
+      speechToText: z
+        .enum(SPEECH_TO_TEXT, { error: 'must be "parakeet" or "whisper"' })
+        .default('parakeet'),
       whisperModel: z
         .literal(WHISPER_MODEL, { error: `must be "${WHISPER_MODEL}"` })
         .default(WHISPER_MODEL),
@@ -205,6 +210,7 @@ export const SettingsUpdateSchema = z
     maxAgents: MaxAgents.optional(),
     theme: ThemeSetting.optional(),
     uiScale: UiScaleSetting.optional(),
+    speechToText: z.enum(SPEECH_TO_TEXT).optional(),
     orchestratorModel: NullableModel,
     orchestratorEffort: NullableEffort,
     agentModel: NullableModel,
@@ -239,6 +245,8 @@ export function applyModelUpdate(update: SettingsUpdate): Partial<Config> {
   if (update.maxAgents !== undefined) patch.maxAgents = update.maxAgents;
   if (update.theme !== undefined) patch.theme = update.theme;
   if (update.uiScale !== undefined) patch.uiScale = update.uiScale;
+  if (update.speechToText !== undefined)
+    patch.speechToText = update.speechToText;
   if (update.orchestratorModel !== undefined) {
     patch.orchestratorModel =
       update.orchestratorModel || DEFAULT_CLAUDE_ORCHESTRATOR_MODEL;

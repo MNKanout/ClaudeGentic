@@ -59,6 +59,7 @@ a turn with no words (they are logged in the voice log instead):
     quiet and its words are how the last line ended.
   - filler: Whisper writes "Thank you." (or "you", "so") for audio with no
     words in it, and the VAD heard almost no voice in the turn.
+  - no words: not one English word or digit (Parakeet may write Cyrillic).
 The turn was still counted (its epoch and its user-speaking message went out
 when it began), so the user's next turn is never the "very next" one after a
 prompt played before it: a bare yes then can't answer that prompt.
@@ -518,6 +519,11 @@ class ElectronBridge(UserTurnProcessor):
         the line for the log."""
         heard = words_of(text)
         shown = text[:LOG_CHARS]
+        if not heard:
+            # No English word or digit at all: Parakeet can write another script
+            # (Cyrillic) for garbled sound. The stock-phrase check below reads
+            # that as zero stock phrases, so with enough voice it was sent.
+            return f"Dropped turn with no words: {shown!r}"
         heard_lines = self._said[: self._said_started]
         if (
             (self._turn_over_app or self._turn_after_app)

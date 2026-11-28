@@ -348,6 +348,7 @@ function state(): AppState {
       maxAgents: config.maxAgents,
       theme: config.theme,
       uiScale: config.uiScale as UiScale,
+      speechToText: config.speechToText,
       orchestratorModel: modelCfg.orchestratorModel,
       ...(modelCfg.orchestratorEffort
         ? { orchestratorEffort: modelCfg.orchestratorEffort }
@@ -845,8 +846,16 @@ ipcMain.on('save-settings', (event, change: unknown) => {
   if (!fromApp(event)) return;
   const parsed = SettingsUpdateSchema.safeParse(change);
   if (!parsed.success) return;
+  const sttBefore = config.speechToText;
   const patch = applyModelUpdate(parsed.data);
   if (!updateConfig(patch)) return;
+  // A speech model is loaded once per voice process: restart it to switch.
+  if (config.speechToText !== sttBefore && voice && (voiceOn || dictating)) {
+    const running = voice;
+    void running.stop().then(() => {
+      if (!quitting && (voiceOn || dictating)) running.start();
+    });
+  }
   if (parsed.data.theme !== undefined || parsed.data.uiScale !== undefined)
     applyLook();
   if (
@@ -1279,6 +1288,7 @@ function voiceProcess(): VoiceProcess {
     voiceDir: path.join(app.getAppPath(), 'voice'),
     allowedOrigin: appOrigin(appPage),
     kokoroVoice: config.kokoroVoice,
+    speechToText: () => config.speechToText,
   });
   made.on('state', () => {
     // Follow the voice process: connect the control channel once it is

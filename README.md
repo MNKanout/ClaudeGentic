@@ -17,12 +17,14 @@ A personal Mac app for talking to an orchestrator that starts and checks Claude 
 
 ## First run
 
-Install the app's packages, then set up the voice process and download its two speech models (Whisper large-v3-turbo for MLX, about 1.6 GB, and Kokoro-82M, about 0.36 GB) from Hugging Face. This takes a few minutes, once:
+Install the app's packages, then set up the voice process and download its speech models (Parakeet TDT 0.6b v3 for MLX, about 2.5 GB, and Kokoro-82M, about 0.36 GB) from Hugging Face. `uv run python models.py whisper` downloads the earlier Whisper large-v3-turbo model (about 1.6 GB) instead. This takes a few minutes, once:
 
 ```bash
 npm install
 cd voice && uv sync && uv run python models.py && cd ..
 ```
+
+After updating the app, the next voice start installs the new Python packages (it needs the network once).
 
 Then start the app:
 
@@ -51,12 +53,13 @@ The app opens with voice off: the microphone isn't touched and the voice process
 - **Folding panels.** The buttons at both ends of the top bar fold the sidebar and the chat away, so the middle gets the whole window (Cmd+B and Cmd+Alt+B, as in VS Code). The Plugins list and the code view's file tree fold to a thin strip with the button at their top. The app remembers what you folded.
 - **Plugins.** The Plugins entry in the sidebar shows what's installed in your Claude Code, like VS Code's Extensions: your plugins (whether they're on in Claude Code, and what each adds: skills, commands, agents, hooks and tool servers, marked when one can drive a browser), the tool servers you added outside plugins, and Claude Code's built-in tools with what they can reach here. No key or token is ever shown, only whether a server uses one. Each plugin's page has a switch, **Agents in this app**: turning it on asks again in the Mac's own dialog, which says what the plugin runs outside the folder lock (its programs and hook scripts, that its hooks can approve some of its tool calls, and that a setup step may download things the first time). Agents you start afterwards load its skills, commands, agents, hooks and tool servers, and may read (never write) its own folder and its data folder; everything else outside their project stays locked. An update to the plugin turns it off until you allow it again. An allowed plugin's online servers (JobAgento's own, say) have a **Sign in** button: it opens the server's sign-in page in your browser and comes back to the app, which keeps the login encrypted with your Mac's keychain in `~/.claudegentic`, where agents can't read it. Agents reach those servers through the app, which adds the login (and refreshes it when it runs out), so the token never reaches an agent, a command line or the window. The page shows whether each one answers (connected, with how many tools, or not signed in). Agents never start a sign-in themselves: without one, they see a tool that tells them to ask you to sign in from Plugins.
 - **Appearance.** In Settings, pick the theme (System follows your Mac's light or dark mode; Light; Dark: neon violet and teal) and the UI size (90%, 100%, 110% or 125%, code view included). Both are saved in the config file (`theme`, `uiScale`). Cmd + and Cmd − still zoom until the app restarts.
+- **Speech recognition.** In Settings, pick Parakeet (default, much faster) or Whisper (the earlier model). Switching restarts voice; a model downloads the first time it is used. Saved as `speechToText`.
 - **Account.** At the top of Settings, you can see your Claude plan, or sign out.
 - **The transcript** on the right shows what you said (marked "spoken") or typed, the orchestrator's replies, and the app's own lines (approvals, confirmations, announcements). Errors are red.
 
 ## The config file
 
-`~/.claudegentic/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, `theme`, `uiScale`, `projects`, the models, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
+`~/.claudegentic/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, `theme`, `uiScale`, `speechToText`, `projects`, the models, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.
 
 The app used to be called Voice Orchestrator. On its first start under the new name it moves `~/.voice-orchestrator` to `~/.claudegentic`, `~/.claude/voice-orchestrator` to `~/.claude/claudegentic` and its window data (`~/Library/Application Support/Voice Orchestrator`) to `ClaudeGentic`, and points the chats at their new folders. A folder moves only when the new one doesn't exist yet; nothing is merged or deleted. Plugin sign-ins (and possibly the Claude login) have to be done again, since the Mac's keychain keeps them under the app's name.
 
@@ -72,6 +75,7 @@ The app used to be called Voice Orchestrator. On its first start under the new n
     { "path": "/Users/me/work/website" }
   ],
   "kokoroVoice": "af_heart",
+  "speechToText": "parakeet",
   "whisperModel": "mlx-community/whisper-large-v3-turbo"
 }
 ```
@@ -86,7 +90,8 @@ The app used to be called Voice Orchestrator. On its first start under the new n
 - `uiScale`: how big the UI is drawn: `0.9`, `1`, `1.1` or `1.25`.
 - `projects`: the project folders you added (with + in the sidebar), each with an optional mode that wins over the global mode. This is the only place besides a card click where `bypass` is allowed. Files from before keep the projects they gave a mode to, and their `workspace` is dropped.
 - `kokoroVoice`: an English Kokoro voice, such as `af_heart`, `am_michael` or `bf_emma`.
-- `whisperModel`: the speech-to-text model. Only the pinned one is supported.
+- `speechToText`: the speech-to-text model, `parakeet` or `whisper`.
+- `whisperModel`: the Whisper model used when `speechToText` is `whisper`. Only the pinned one is supported.
 
 An agent's mode comes from its own setting (card or voice) first, then its project's entry here, then the global mode.
 

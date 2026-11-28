@@ -7,6 +7,7 @@ variables:
 - VO_ALLOWED_ORIGIN: the renderer's origin, for CORS (required).
 - VO_PORT: port to listen on; 0 or unset picks a free one.
 - VO_KOKORO_VOICE: Kokoro voice name (default af_heart).
+- VO_STT: speech-to-text engine, parakeet (default) or whisper.
 
 It prints one JSON event per line on stdout, prefixed with "VO ":
   {"event": "status", "text": ...}   while preparing (model download, warm-up)
@@ -15,7 +16,7 @@ It prints one JSON event per line on stdout, prefixed with "VO ":
 It exits when stdin closes, so it never outlives the app that started it.
 
 Pipeline:
-  WebRTC in -> Silero VAD -> Whisper (MLX) -> ElectronBridge -> Kokoro -> WebRTC out
+  WebRTC in -> Silero VAD -> Parakeet or Whisper (MLX) -> ElectronBridge -> Kokoro -> WebRTC out
 ElectronBridge (electron_bridge.py) decides when the user's turn ends, sends
 the transcript to Electron main over the control WebSocket, and speaks the
 reply sentences Electron sends back. When you start speaking it broadcasts an
@@ -48,10 +49,13 @@ from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
+from pipecat.frames.frames import TranscriptionFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.services.kokoro.tts import KokoroTTSService
+from pipecat.services.settings import STTSettings
+from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.services.whisper.stt import WhisperSTTServiceMLX
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import TransportParams
@@ -60,10 +64,11 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_start import VADUserTurnStartStrategy
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.utils.time import time_now_iso8601
 from pipecat.workers.runner import WorkerRunner
 
 from electron_bridge import Control, ElectronBridge
-from models import ModelError, ModelPaths, ensure_models
+from models import DEFAULT_STT, PARAKEET_REPO, STT_MODELS, ModelError, ModelPaths, ensure_models
 from server import create_app
 
 # Speech must last this long before it counts as the user talking (and
@@ -80,11 +85,12 @@ VAD_STOP_SECS = 0.2
 # a trailing-off one waits for more, up to this long. A fixed silence timer
 # (0.65 s before) cut users off whenever they paused to think.
 MAX_PAUSE_SECS = 3.0
-# How long a turn may wait for Whisper to transcribe its last piece of speech.
-# A turn ends as soon as that piece's text is in, so this costs nothing when
-# Whisper is quick. Pipecat's default (1 s) was too short when the Mac is
-# busy: the turn ended with an earlier piece's text, and the last words
-# ("... Tell me what it found.") arrived after it and were lost.
+# How long a turn may wait for the speech model to transcribe its last piece
+# of speech. A turn ends as soon as that piece's text is in, so this costs
+# nothing when the speech model is quick. Pipecat's default (1 s) was too
+# short when the Mac is busy: the turn ended with an earlier piece's text,
+# and the last words ("... Tell me what it found.") arrived after it and
+# were lost.
 STT_WAIT_SECS = 3.0
 
 
@@ -105,12 +111,15 @@ def build_worker(
             params=VADParams(start_secs=VAD_START_SECS, stop_secs=VAD_STOP_SECS)
         )
     )
-    stt = WhisperSTTServiceMLX(
-        settings=WhisperSTTServiceMLX.Settings(
-            model=str(paths.whisper_dir), language=Language.EN, temperature=0.0
-        ),
-        ttfs_p99_latency=STT_WAIT_SECS,
-    )
+    if paths.parakeet_dir:
+        stt = ParakeetSTTService(model_dir=str(paths.parakeet_dir), ttfs_p99_latency=STT_WAIT_SECS)
+    else:
+        stt = WhisperSTTServiceMLX(
+            settings=WhisperSTTServiceMLX.Settings(
+                model=str(paths.whisper_dir), language=Language.EN, temperature=0.0
+            ),
+            ttfs_p99_latency=STT_WAIT_SECS,
+        )
     bridge = ElectronBridge(
         control,
         user_turn_strategies=UserTurnStrategies(
@@ -169,13 +178,81 @@ def shared_kokoro(model_path: str, voices_path: str) -> Kokoro:
 pipecat_kokoro.Kokoro = shared_kokoro
 
 
-def warm_up(paths: ModelPaths) -> None:
-    """Load Whisper and Kokoro once, so the first turn doesn't wait for them."""
-    import mlx_whisper
+_parakeet = None
+_parakeet_lock = threading.Lock()
 
-    mlx_whisper.transcribe(
-        np.zeros(16000, dtype=np.float32), path_or_hf_repo=str(paths.whisper_dir), language="en"
-    )
+
+def load_parakeet(model_dir: str):
+    """Load Parakeet from its local snapshot folder (never asks the Hub)."""
+    import mlx.core as mx
+    from parakeet_mlx import from_pretrained
+
+    model = from_pretrained(model_dir)  # bf16, the library's default
+    # from_pretrained leaves the weights unevaluated, tied to this thread.
+    # Used like that from another thread, MLX raises "There is no Stream(cpu,
+    # N) in current thread". Evaluating them here makes the model usable
+    # from any thread (warm_up and each turn run in different ones).
+    mx.eval(model.parameters())
+    return model
+
+
+def run_parakeet(model, audio: np.ndarray) -> str:
+    import mlx.core as mx
+    from parakeet_mlx.audio import get_logmel
+
+    text = model.generate(get_logmel(mx.array(audio), model.preprocessor_config))[0].text
+    # MLX keeps freed buffers: about 1 GB after a dozen turns, never released.
+    mx.clear_cache()
+    return text
+
+
+def parakeet_text(model_dir: str, audio: np.ndarray) -> str:
+    """Transcribe 16 kHz float32 audio with the one Parakeet model of this
+    process, loading it on first use. One call at a time."""
+    global _parakeet
+    with _parakeet_lock:
+        if _parakeet is None:
+            _parakeet = load_parakeet(model_dir)
+        return run_parakeet(_parakeet, audio)
+
+
+class ParakeetSTTService(SegmentedSTTService):
+    """Parakeet (MLX) on each VAD segment, as Pipecat's WhisperSTTServiceMLX
+    does for Whisper. Pipecat has no local Parakeet service."""
+
+    def __init__(self, *, model_dir: str, **kwargs):
+        super().__init__(settings=STTSettings(model=PARAKEET_REPO, language=None), **kwargs)
+        self._model_dir = model_dir
+
+    @property
+    def wants_wav_segments(self) -> bool:
+        return False  # raw 16-bit PCM
+
+    @property
+    def segment_sample_rate(self) -> int:
+        return 16000
+
+    async def run_stt(self, audio: bytes):
+        samples = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
+        text = (await asyncio.to_thread(parakeet_text, self._model_dir, samples)).strip()
+        if text:
+            logger.debug(f"Transcription: [{text}]")
+            yield TranscriptionFrame(text, self._user_id, time_now_iso8601(), None)
+
+
+def warm_up(paths: ModelPaths) -> None:
+    """Load the speech model and Kokoro once, so the first turn doesn't wait
+    for them."""
+    if paths.parakeet_dir:
+        parakeet_text(str(paths.parakeet_dir), np.zeros(16000, dtype=np.float32))
+    else:
+        import mlx_whisper
+
+        mlx_whisper.transcribe(
+            np.zeros(16000, dtype=np.float32),
+            path_or_hf_repo=str(paths.whisper_dir),
+            language="en",
+        )
     kokoro = shared_kokoro(str(paths.kokoro_model), str(paths.kokoro_voices))
     voice = "af_heart" if "af_heart" in kokoro.voices else kokoro.voices.files[0]
     kokoro.create("Ready.", voice=voice, lang="en-us")
@@ -238,21 +315,33 @@ async def main() -> int:
         return 2
     port = int(os.environ.get("VO_PORT") or 0)
     voice = os.environ.get("VO_KOKORO_VOICE") or "af_heart"
+    stt = os.environ.get("VO_STT") or DEFAULT_STT
+    if stt not in STT_MODELS:
+        emit("error", text=f"VO_STT must be parakeet or whisper, not {stt!r}.")
+        return 2
 
     logger.remove()
     logger.add(sys.stderr, level=os.environ.get("VO_LOG_LEVEL", "INFO"))
     exit_requested = watch_for_exit()
 
-    emit("status", text="Preparing speech models (the first run downloads about 2 GB)…")
+    size = "3 GB" if stt == "parakeet" else "2 GB"
+    emit("status", text=f"Preparing speech models (the first run downloads about {size})…")
     try:
-        paths = await asyncio.to_thread(ensure_models, True)
+        paths = await asyncio.to_thread(ensure_models, True, stt)
     except ModelError as e:
         logger.error(str(e))
-        emit(
-            "error",
-            text="The speech models are missing or damaged. To download them: "
-            "cd voice && uv run python models.py",
-        )
+        if stt == "parakeet":
+            text = (
+                "The speech models are missing or damaged. To download them: "
+                "cd voice && uv run python models.py. "
+                "Or switch Speech recognition to Whisper in Settings."
+            )
+        else:
+            text = (
+                "The speech models are missing or damaged. To download them: "
+                "cd voice && uv run python models.py whisper"
+            )
+        emit("error", text=text)
         return 1
     emit("status", text="Loading speech models…")
     await asyncio.to_thread(warm_up, paths)

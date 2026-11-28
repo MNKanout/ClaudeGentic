@@ -40,7 +40,12 @@ const EMPTY: AppState = {
   dictating: false,
   globalMode: 'manual',
   availableModels: [],
-  settings: { maxAgents: 4, theme: 'system', uiScale: 1 },
+  settings: {
+    maxAgents: 4,
+    theme: 'system',
+    uiScale: 1,
+    speechToText: 'parakeet',
+  },
 };
 
 const MIC_LABEL: Record<MicStatus, string> = {

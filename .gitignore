@@ -147,5 +147,9 @@ out/
 
 # Python voice process
 voice/.venv/
+# Speech-to-text trial: its own venv, and your own recordings (never pushed)
+voice/bench/.venv/
+voice/bench/clips/real/
+voice/bench/clips/real_16k/
 __pycache__/
 .pytest_cache/

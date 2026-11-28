@@ -1,2 +1,5 @@
 # Kept exactly as given in the project brief.
 scripts/cdp.mjs
+# Written by the speech-to-text trial scripts (voice/bench).
+voice/bench/clips/manifest.json
+voice/bench/results/

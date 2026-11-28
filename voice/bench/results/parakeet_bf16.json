@@ -1,0 +1,1950 @@
+{
+ "model": "parakeet_bf16",
+ "repo": "mlx-community/parakeet-tdt-0.6b-v3",
+ "revision": "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
+ "dtype": "mlx.core.bfloat16",
+ "versions": {
+  "mlx": "0.32.4",
+  "parakeet-mlx": "0.7.0",
+  "numpy": "2.5.5"
+ },
+ "settings": {
+  "decoding": "parakeet-mlx default (greedy TDT)"
+ },
+ "machine": {
+  "chip": "Apple M4",
+  "memory_gb": 16,
+  "macos": "27.0",
+  "python": "3.12.11"
+ },
+ "date": "2026-11-28T07:59:20+00:00",
+ "runs_per_clip": 5,
+ "warmup_secs": 5.546,
+ "peak_memory_mb_after_warmup": 1843,
+ "app_running_at_start": false,
+ "note": "The ClaudeGentic app holds its own Whisper on the same GPU while it runs. app_running_at_start / app_running_at_end say whether it was running.",
+ "clips": [
+  {
+   "file": "clips/clean_yes_af_heart.wav",
+   "category": "clean",
+   "secs": 0.86,
+   "text": "Yes.",
+   "texts_differ": false,
+   "median_secs": 0.0909,
+   "min_secs": 0.0899,
+   "max_secs": 0.1123
+  },
+  {
+   "file": "clips/clean_yes_am_michael.wav",
+   "category": "clean",
+   "secs": 0.88,
+   "text": "Yes.",
+   "texts_differ": false,
+   "median_secs": 0.0938,
+   "min_secs": 0.0932,
+   "max_secs": 0.0992
+  },
+  {
+   "file": "clips/clean_yes_bf_emma.wav",
+   "category": "clean",
+   "secs": 0.88,
+   "text": "Yes.",
+   "texts_differ": false,
+   "median_secs": 0.1002,
+   "min_secs": 0.0982,
+   "max_secs": 0.1055
+  },
+  {
+   "file": "clips/clean_no_bm_george.wav",
+   "category": "clean",
+   "secs": 1.0,
+   "text": "No.",
+   "texts_differ": false,
+   "median_secs": 0.1085,
+   "min_secs": 0.1025,
+   "max_secs": 0.1137
+  },
+  {
+   "file": "clips/clean_no_samantha.wav",
+   "category": "clean",
+   "secs": 0.79,
+   "text": "No, no.",
+   "texts_differ": false,
+   "median_secs": 0.1038,
+   "min_secs": 0.1021,
+   "max_secs": 0.1114
+  },
+  {
+   "file": "clips/clean_no_daniel.wav",
+   "category": "clean",
+   "secs": 0.82,
+   "text": "No.",
+   "texts_differ": false,
+   "median_secs": 0.1028,
+   "min_secs": 0.0996,
+   "max_secs": 0.1074
+  },
+  {
+   "file": "clips/clean_stop_karen.wav",
+   "category": "clean",
+   "secs": 0.94,
+   "text": "Stop.",
+   "texts_differ": false,
+   "median_secs": 0.1028,
+   "min_secs": 0.1011,
+   "max_secs": 0.1068
+  },
+  {
+   "file": "clips/clean_stop_moira.wav",
+   "category": "clean",
+   "secs": 0.88,
+   "text": "Stop.",
+   "texts_differ": false,
+   "median_secs": 0.1315,
+   "min_secs": 0.1057,
+   "max_secs": 0.1842
+  },
+  {
+   "file": "clips/clean_stop_af_heart.wav",
+   "category": "clean",
+   "secs": 0.88,
+   "text": "Stop.",
+   "texts_differ": false,
+   "median_secs": 0.1568,
+   "min_secs": 0.1234,
+   "max_secs": 0.1813
+  },
+  {
+   "file": "clips/clean_wait_am_michael.wav",
+   "category": "clean",
+   "secs": 0.89,
+   "text": "Wait.",
+   "texts_differ": false,
+   "median_secs": 0.1043,
+   "min_secs": 0.0991,
+   "max_secs": 0.1112
+  },
+  {
+   "file": "clips/clean_wait_bf_emma.wav",
+   "category": "clean",
+   "secs": 0.87,
+   "text": "Wait.",
+   "texts_differ": false,
+   "median_secs": 0.1001,
+   "min_secs": 0.0972,
+   "max_secs": 0.1074
+  },
+  {
+   "file": "clips/clean_wait_bm_george.wav",
+   "category": "clean",
+   "secs": 0.97,
+   "text": "Wait.",
+   "texts_differ": false,
+   "median_secs": 0.1019,
+   "min_secs": 0.1002,
+   "max_secs": 0.1049
+  },
+  {
+   "file": "clips/clean_go_ahead_samantha.wav",
+   "category": "clean",
+   "secs": 1.02,
+   "text": "Go ahead.",
+   "texts_differ": false,
+   "median_secs": 0.1017,
+   "min_secs": 0.0972,
+   "max_secs": 0.1063
+  },
+  {
+   "file": "clips/clean_go_ahead_daniel.wav",
+   "category": "clean",
+   "secs": 1.02,
+   "text": "Go ahead.",
+   "texts_differ": false,
+   "median_secs": 0.1069,
+   "min_secs": 0.1024,
+   "max_secs": 0.1131
+  },
+  {
+   "file": "clips/clean_go_ahead_karen.wav",
+   "category": "clean",
+   "secs": 1.04,
+   "text": "Go ahead.",
+   "texts_differ": false,
+   "median_secs": 0.1033,
+   "min_secs": 0.1025,
+   "max_secs": 0.1083
+  },
+  {
+   "file": "clips/clean_yes_allow_it_moira.wav",
+   "category": "clean",
+   "secs": 1.29,
+   "text": "Yes, allow it.",
+   "texts_differ": false,
+   "median_secs": 0.1136,
+   "min_secs": 0.1089,
+   "max_secs": 0.1311
+  },
+  {
+   "file": "clips/clean_yes_allow_it_af_heart.wav",
+   "category": "clean",
+   "secs": 1.17,
+   "text": "Yes, allow it.",
+   "texts_differ": false,
+   "median_secs": 0.1025,
+   "min_secs": 0.1012,
+   "max_secs": 0.106
+  },
+  {
+   "file": "clips/clean_yes_allow_it_am_michael.wav",
+   "category": "clean",
+   "secs": 1.24,
+   "text": "Yes, allow it.",
+   "texts_differ": false,
+   "median_secs": 0.1024,
+   "min_secs": 0.0939,
+   "max_secs": 0.207
+  },
+  {
+   "file": "clips/clean_allow_billing_bf_emma.wav",
+   "category": "clean",
+   "secs": 1.35,
+   "text": "Allow billings.",
+   "texts_differ": false,
+   "median_secs": 0.1081,
+   "min_secs": 0.1043,
+   "max_secs": 0.1096
+  },
+  {
+   "file": "clips/clean_allow_billing_bm_george.wav",
+   "category": "clean",
+   "secs": 1.44,
+   "text": "Allow billing.",
+   "texts_differ": false,
+   "median_secs": 0.1118,
+   "min_secs": 0.1098,
+   "max_secs": 0.1185
+  },
+  {
+   "file": "clips/clean_allow_billing_samantha.wav",
+   "category": "clean",
+   "secs": 1.14,
+   "text": "Allow billing.",
+   "texts_differ": false,
+   "median_secs": 0.1093,
+   "min_secs": 0.1079,
+   "max_secs": 0.2837
+  },
+  {
+   "file": "clips/clean_deny_billing_daniel.wav",
+   "category": "clean",
+   "secs": 1.22,
+   "text": "Deny billing.",
+   "texts_differ": false,
+   "median_secs": 0.1119,
+   "min_secs": 0.1114,
+   "max_secs": 0.1244
+  },
+  {
+   "file": "clips/clean_deny_billing_karen.wav",
+   "category": "clean",
+   "secs": 1.15,
+   "text": "Deny billing.",
+   "texts_differ": false,
+   "median_secs": 0.1109,
+   "min_secs": 0.1081,
+   "max_secs": 0.1198
+  },
+  {
+   "file": "clips/clean_deny_billing_moira.wav",
+   "category": "clean",
+   "secs": 1.16,
+   "text": "Deny billing.",
+   "texts_differ": false,
+   "median_secs": 0.1132,
+   "min_secs": 0.1088,
+   "max_secs": 0.1188
+  },
+  {
+   "file": "clips/clean_stop_billing_af_heart.wav",
+   "category": "clean",
+   "secs": 1.21,
+   "text": "Stop billing.",
+   "texts_differ": false,
+   "median_secs": 0.1101,
+   "min_secs": 0.1063,
+   "max_secs": 0.1113
+  },
+  {
+   "file": "clips/clean_stop_billing_am_michael.wav",
+   "category": "clean",
+   "secs": 1.27,
+   "text": "Stop billing.",
+   "texts_differ": false,
+   "median_secs": 0.1141,
+   "min_secs": 0.112,
+   "max_secs": 0.1532
+  },
+  {
+   "file": "clips/clean_stop_billing_bf_emma.wav",
+   "category": "clean",
+   "secs": 1.18,
+   "text": "Stop billing.",
+   "texts_differ": false,
+   "median_secs": 0.1185,
+   "min_secs": 0.1108,
+   "max_secs": 0.1226
+  },
+  {
+   "file": "clips/clean_status_please_bm_george.wav",
+   "category": "clean",
+   "secs": 1.68,
+   "text": "Status please.",
+   "texts_differ": false,
+   "median_secs": 0.1232,
+   "min_secs": 0.1156,
+   "max_secs": 0.2249
+  },
+  {
+   "file": "clips/clean_status_please_samantha.wav",
+   "category": "clean",
+   "secs": 1.37,
+   "text": "Status please.",
+   "texts_differ": false,
+   "median_secs": 0.1082,
+   "min_secs": 0.1049,
+   "max_secs": 0.1136
+  },
+  {
+   "file": "clips/clean_status_please_daniel.wav",
+   "category": "clean",
+   "secs": 1.44,
+   "text": "Status please.",
+   "texts_differ": false,
+   "median_secs": 0.1096,
+   "min_secs": 0.1051,
+   "max_secs": 0.113
+  },
+  {
+   "file": "clips/clean_list_the_projects_karen.wav",
+   "category": "clean",
+   "secs": 1.65,
+   "text": "List the projects.",
+   "texts_differ": false,
+   "median_secs": 0.1118,
+   "min_secs": 0.1057,
+   "max_secs": 0.1209
+  },
+  {
+   "file": "clips/clean_list_the_projects_moira.wav",
+   "category": "clean",
+   "secs": 1.6,
+   "text": "List the projects.",
+   "texts_differ": false,
+   "median_secs": 0.1205,
+   "min_secs": 0.1097,
+   "max_secs": 0.121
+  },
+  {
+   "file": "clips/clean_list_the_projects_af_heart.wav",
+   "category": "clean",
+   "secs": 1.44,
+   "text": "List the projects.",
+   "texts_differ": false,
+   "median_secs": 0.1165,
+   "min_secs": 0.1102,
+   "max_secs": 0.1196
+  },
+  {
+   "file": "clips/clean_what_agents_are_running_am_michael.wav",
+   "category": "clean",
+   "secs": 1.62,
+   "text": "What agents are running?",
+   "texts_differ": false,
+   "median_secs": 0.1072,
+   "min_secs": 0.1057,
+   "max_secs": 0.1093
+  },
+  {
+   "file": "clips/clean_what_agents_are_running_bf_emma.wav",
+   "category": "clean",
+   "secs": 1.75,
+   "text": "What agents are running?",
+   "texts_differ": false,
+   "median_secs": 0.114,
+   "min_secs": 0.1109,
+   "max_secs": 0.1214
+  },
+  {
+   "file": "clips/clean_what_agents_are_running_bm_george.wav",
+   "category": "clean",
+   "secs": 2.01,
+   "text": "What agents are running?",
+   "texts_differ": false,
+   "median_secs": 0.1147,
+   "min_secs": 0.1104,
+   "max_secs": 0.1174
+  },
+  {
+   "file": "clips/clean_what_is_billing_doing_samantha.wav",
+   "category": "clean",
+   "secs": 1.46,
+   "text": "What is Billing doing?",
+   "texts_differ": false,
+   "median_secs": 0.1141,
+   "min_secs": 0.1118,
+   "max_secs": 0.1167
+  },
+  {
+   "file": "clips/clean_what_is_billing_doing_daniel.wav",
+   "category": "clean",
+   "secs": 1.51,
+   "text": "What is Billing doing?",
+   "texts_differ": false,
+   "median_secs": 0.1194,
+   "min_secs": 0.1151,
+   "max_secs": 0.1261
+  },
+  {
+   "file": "clips/clean_what_is_billing_doing_karen.wav",
+   "category": "clean",
+   "secs": 1.49,
+   "text": "What is Billing doing?",
+   "texts_differ": false,
+   "median_secs": 0.1194,
+   "min_secs": 0.1149,
+   "max_secs": 0.1211
+  },
+  {
+   "file": "clips/clean_start_an_agent_in_billing_moira.wav",
+   "category": "clean",
+   "secs": 1.89,
+   "text": "Start an agent in billing.",
+   "texts_differ": false,
+   "median_secs": 0.1222,
+   "min_secs": 0.1202,
+   "max_secs": 0.1253
+  },
+  {
+   "file": "clips/clean_start_an_agent_in_billing_af_heart.wav",
+   "category": "clean",
+   "secs": 1.78,
+   "text": "Start an agent in billing.",
+   "texts_differ": false,
+   "median_secs": 0.1197,
+   "min_secs": 0.1187,
+   "max_secs": 0.1214
+  },
+  {
+   "file": "clips/clean_start_an_agent_in_billing_am_michael.wav",
+   "category": "clean",
+   "secs": 1.89,
+   "text": "Start an agent in billing.",
+   "texts_differ": false,
+   "median_secs": 0.1219,
+   "min_secs": 0.1195,
+   "max_secs": 0.1232
+  },
+  {
+   "file": "clips/clean_start_an_agent_in_vo_sandbox_bf_emma.wav",
+   "category": "clean",
+   "secs": 2.35,
+   "text": "Start an agent in Vow Sandbox.",
+   "texts_differ": false,
+   "median_secs": 0.1356,
+   "min_secs": 0.1345,
+   "max_secs": 0.1435
+  },
+  {
+   "file": "clips/clean_start_an_agent_in_vo_sandbox_bm_george.wav",
+   "category": "clean",
+   "secs": 2.85,
+   "text": "Start an agent in Vow Sandbox.",
+   "texts_differ": false,
+   "median_secs": 0.1349,
+   "min_secs": 0.1308,
+   "max_secs": 0.2475
+  },
+  {
+   "file": "clips/clean_start_an_agent_in_vo_sandbox_samantha.wav",
+   "category": "clean",
+   "secs": 2.38,
+   "text": "Start an agent in Vosandvox.",
+   "texts_differ": false,
+   "median_secs": 0.1316,
+   "min_secs": 0.1195,
+   "max_secs": 0.1323
+  },
+  {
+   "file": "clips/clean_what_is_the_status_of_vo_sandbox_daniel.wav",
+   "category": "clean",
+   "secs": 2.58,
+   "text": "What is the status of Vosandbox?",
+   "texts_differ": false,
+   "median_secs": 0.1356,
+   "min_secs": 0.1344,
+   "max_secs": 0.1371
+  },
+  {
+   "file": "clips/clean_what_is_the_status_of_vo_sandbox_karen.wav",
+   "category": "clean",
+   "secs": 2.43,
+   "text": "What is the status of Vosanbox?",
+   "texts_differ": false,
+   "median_secs": 0.1322,
+   "min_secs": 0.1313,
+   "max_secs": 0.1344
+  },
+  {
+   "file": "clips/clean_what_is_the_status_of_vo_sandbox_moira.wav",
+   "category": "clean",
+   "secs": 2.52,
+   "text": "What is the status of O sandbox?",
+   "texts_differ": false,
+   "median_secs": 0.1161,
+   "min_secs": 0.1147,
+   "max_secs": 0.2139
+  },
+  {
+   "file": "clips/clean_tell_whirly_to_fix_the_failing_test_af_heart.wav",
+   "category": "clean",
+   "secs": 2.19,
+   "text": "Tell Worley to fix the failing test.",
+   "texts_differ": false,
+   "median_secs": 0.1217,
+   "min_secs": 0.1196,
+   "max_secs": 0.1319
+  },
+  {
+   "file": "clips/clean_tell_whirly_to_fix_the_failing_test_am_michael.wav",
+   "category": "clean",
+   "secs": 2.36,
+   "text": "Tell Worley to fix the failing test.",
+   "texts_differ": false,
+   "median_secs": 0.1291,
+   "min_secs": 0.1231,
+   "max_secs": 0.1327
+  },
+  {
+   "file": "clips/clean_tell_whirly_to_fix_the_failing_test_bf_emma.wav",
+   "category": "clean",
+   "secs": 2.31,
+   "text": "Tell Worley to fix the failing test.",
+   "texts_differ": false,
+   "median_secs": 0.1151,
+   "min_secs": 0.111,
+   "max_secs": 0.14
+  },
+  {
+   "file": "clips/clean_ask_whirly_what_it_is_working_on_bm_george.wav",
+   "category": "clean",
+   "secs": 2.67,
+   "text": "Ask Worley what it is working on.",
+   "texts_differ": false,
+   "median_secs": 0.1257,
+   "min_secs": 0.1195,
+   "max_secs": 0.1339
+  },
+  {
+   "file": "clips/clean_ask_whirly_what_it_is_working_on_samantha.wav",
+   "category": "clean",
+   "secs": 2.06,
+   "text": "Ask Worly what it is working on.",
+   "texts_differ": false,
+   "median_secs": 0.1154,
+   "min_secs": 0.109,
+   "max_secs": 0.1277
+  },
+  {
+   "file": "clips/clean_ask_whirly_what_it_is_working_on_daniel.wav",
+   "category": "clean",
+   "secs": 2.3,
+   "text": "Ask Worley what it is working on.",
+   "texts_differ": false,
+   "median_secs": 0.1195,
+   "min_secs": 0.1163,
+   "max_secs": 0.1268
+  },
+  {
+   "file": "clips/clean_how_are_you_karen.wav",
+   "category": "clean",
+   "secs": 1.12,
+   "text": "How you?",
+   "texts_differ": false,
+   "median_secs": 0.0997,
+   "min_secs": 0.097,
+   "max_secs": 0.1068
+  },
+  {
+   "file": "clips/clean_how_are_you_moira.wav",
+   "category": "clean",
+   "secs": 0.99,
+   "text": "How are you?",
+   "texts_differ": false,
+   "median_secs": 0.097,
+   "min_secs": 0.0951,
+   "max_secs": 0.0985
+  },
+  {
+   "file": "clips/clean_how_are_you_af_heart.wav",
+   "category": "clean",
+   "secs": 1.07,
+   "text": "How are you?",
+   "texts_differ": false,
+   "median_secs": 0.0983,
+   "min_secs": 0.0944,
+   "max_secs": 0.0995
+  },
+  {
+   "file": "clips/clean_thanks_for_asking_am_michael.wav",
+   "category": "clean",
+   "secs": 1.49,
+   "text": "Thanks for asking.",
+   "texts_differ": false,
+   "median_secs": 0.1091,
+   "min_secs": 0.1041,
+   "max_secs": 0.1118
+  },
+  {
+   "file": "clips/clean_thanks_for_asking_bf_emma.wav",
+   "category": "clean",
+   "secs": 1.56,
+   "text": "Thanks for asking.",
+   "texts_differ": false,
+   "median_secs": 0.1104,
+   "min_secs": 0.1078,
+   "max_secs": 0.1116
+  },
+  {
+   "file": "clips/clean_thanks_for_asking_bm_george.wav",
+   "category": "clean",
+   "secs": 1.71,
+   "text": "Thanks for asking.",
+   "texts_differ": false,
+   "median_secs": 0.1108,
+   "min_secs": 0.1102,
+   "max_secs": 0.1115
+  },
+  {
+   "file": "clips/clean_im_going_to_go_to_the_bathroom_now_samantha.wav",
+   "category": "clean",
+   "secs": 2.36,
+   "text": "I'm going to go to the bathroom now.",
+   "texts_differ": false,
+   "median_secs": 0.1276,
+   "min_secs": 0.1145,
+   "max_secs": 0.1291
+  },
+  {
+   "file": "clips/clean_im_going_to_go_to_the_bathroom_now_daniel.wav",
+   "category": "clean",
+   "secs": 2.48,
+   "text": "I'm going to go to the bathroom now.",
+   "texts_differ": false,
+   "median_secs": 0.1203,
+   "min_secs": 0.1122,
+   "max_secs": 0.1273
+  },
+  {
+   "file": "clips/clean_im_going_to_go_to_the_bathroom_now_karen.wav",
+   "category": "clean",
+   "secs": 2.28,
+   "text": "I'm going to go to the bathroom now.",
+   "texts_differ": false,
+   "median_secs": 0.1263,
+   "min_secs": 0.1243,
+   "max_secs": 0.1274
+  },
+  {
+   "file": "clips/clean_switch_billing_to_plan_mode_moira.wav",
+   "category": "clean",
+   "secs": 1.95,
+   "text": "Switch billing to plan mode.",
+   "texts_differ": false,
+   "median_secs": 0.1216,
+   "min_secs": 0.1132,
+   "max_secs": 0.1241
+  },
+  {
+   "file": "clips/clean_switch_billing_to_plan_mode_af_heart.wav",
+   "category": "clean",
+   "secs": 1.78,
+   "text": "Switch billing to plan mode.",
+   "texts_differ": false,
+   "median_secs": 0.1237,
+   "min_secs": 0.1228,
+   "max_secs": 0.1249
+  },
+  {
+   "file": "clips/clean_switch_billing_to_plan_mode_am_michael.wav",
+   "category": "clean",
+   "secs": 1.97,
+   "text": "Switch billing to plan mode.",
+   "texts_differ": false,
+   "median_secs": 0.1271,
+   "min_secs": 0.1265,
+   "max_secs": 0.1275
+  },
+  {
+   "file": "clips/noisy_yes_pink_20db.wav",
+   "category": "noisy",
+   "secs": 0.88,
+   "text": "Yes.",
+   "texts_differ": false,
+   "median_secs": 0.1047,
+   "min_secs": 0.1039,
+   "max_secs": 0.1051
+  },
+  {
+   "file": "clips/noisy_yes_white_10db.wav",
+   "category": "noisy",
+   "secs": 0.88,
+   "text": "Yes.",
+   "texts_differ": false,
+   "median_secs": 0.1061,
+   "min_secs": 0.1046,
+   "max_secs": 0.1069
+  },
+  {
+   "file": "clips/noisy_yes_room_5db.wav",
+   "category": "noisy",
+   "secs": 0.88,
+   "text": "Yes.",
+   "texts_differ": false,
+   "median_secs": 0.1057,
+   "min_secs": 0.1053,
+   "max_secs": 0.1062
+  },
+  {
+   "file": "clips/noisy_yes_pink_0db.wav",
+   "category": "noisy",
+   "secs": 0.88,
+   "text": "Yes.",
+   "texts_differ": false,
+   "median_secs": 0.0951,
+   "min_secs": 0.0938,
+   "max_secs": 0.1037
+  },
+  {
+   "file": "clips/noisy_no_white_20db.wav",
+   "category": "noisy",
+   "secs": 0.79,
+   "text": "No.",
+   "texts_differ": false,
+   "median_secs": 0.0974,
+   "min_secs": 0.0916,
+   "max_secs": 0.1008
+  },
+  {
+   "file": "clips/noisy_no_room_10db.wav",
+   "category": "noisy",
+   "secs": 0.79,
+   "text": "No.",
+   "texts_differ": false,
+   "median_secs": 0.1015,
+   "min_secs": 0.0958,
+   "max_secs": 0.1072
+  },
+  {
+   "file": "clips/noisy_no_pink_5db.wav",
+   "category": "noisy",
+   "secs": 0.79,
+   "text": "No.",
+   "texts_differ": false,
+   "median_secs": 0.0968,
+   "min_secs": 0.0922,
+   "max_secs": 0.0994
+  },
+  {
+   "file": "clips/noisy_no_white_0db.wav",
+   "category": "noisy",
+   "secs": 0.79,
+   "text": "No.",
+   "texts_differ": false,
+   "median_secs": 0.103,
+   "min_secs": 0.0987,
+   "max_secs": 0.1037
+  },
+  {
+   "file": "clips/noisy_stop_billing_room_20db.wav",
+   "category": "noisy",
+   "secs": 1.2,
+   "text": "Stop billing.",
+   "texts_differ": false,
+   "median_secs": 0.1092,
+   "min_secs": 0.1089,
+   "max_secs": 0.1101
+  },
+  {
+   "file": "clips/noisy_stop_billing_pink_10db.wav",
+   "category": "noisy",
+   "secs": 1.2,
+   "text": "Stop billing.",
+   "texts_differ": false,
+   "median_secs": 0.1047,
+   "min_secs": 0.0986,
+   "max_secs": 0.1088
+  },
+  {
+   "file": "clips/noisy_stop_billing_white_5db.wav",
+   "category": "noisy",
+   "secs": 1.2,
+   "text": "Stop Billing.",
+   "texts_differ": false,
+   "median_secs": 0.1156,
+   "min_secs": 0.1145,
+   "max_secs": 0.1169
+  },
+  {
+   "file": "clips/noisy_stop_billing_room_0db.wav",
+   "category": "noisy",
+   "secs": 1.2,
+   "text": "Stop billing.",
+   "texts_differ": false,
+   "median_secs": 0.1069,
+   "min_secs": 0.1062,
+   "max_secs": 0.108
+  },
+  {
+   "file": "clips/noisy_go_ahead_pink_20db.wav",
+   "category": "noisy",
+   "secs": 1.15,
+   "text": "Go ahead.",
+   "texts_differ": false,
+   "median_secs": 0.1094,
+   "min_secs": 0.1048,
+   "max_secs": 0.1104
+  },
+  {
+   "file": "clips/noisy_go_ahead_white_10db.wav",
+   "category": "noisy",
+   "secs": 1.15,
+   "text": "Go ahead.",
+   "texts_differ": false,
+   "median_secs": 0.1032,
+   "min_secs": 0.0992,
+   "max_secs": 0.1043
+  },
+  {
+   "file": "clips/noisy_go_ahead_room_5db.wav",
+   "category": "noisy",
+   "secs": 1.15,
+   "text": "Go ahead.",
+   "texts_differ": false,
+   "median_secs": 0.1132,
+   "min_secs": 0.1121,
+   "max_secs": 0.1142
+  },
+  {
+   "file": "clips/noisy_go_ahead_pink_0db.wav",
+   "category": "noisy",
+   "secs": 1.15,
+   "text": "Go ahead.",
+   "texts_differ": false,
+   "median_secs": 0.1074,
+   "min_secs": 0.099,
+   "max_secs": 0.1086
+  },
+  {
+   "file": "clips/noisy_allow_billing_white_20db.wav",
+   "category": "noisy",
+   "secs": 1.17,
+   "text": "Allow billing.",
+   "texts_differ": false,
+   "median_secs": 0.1024,
+   "min_secs": 0.1006,
+   "max_secs": 0.1033
+  },
+  {
+   "file": "clips/noisy_allow_billing_room_10db.wav",
+   "category": "noisy",
+   "secs": 1.17,
+   "text": "Allow billing.",
+   "texts_differ": false,
+   "median_secs": 0.1023,
+   "min_secs": 0.102,
+   "max_secs": 0.1035
+  },
+  {
+   "file": "clips/noisy_allow_billing_pink_5db.wav",
+   "category": "noisy",
+   "secs": 1.17,
+   "text": "Allow Billy.",
+   "texts_differ": false,
+   "median_secs": 0.1087,
+   "min_secs": 0.1077,
+   "max_secs": 0.1098
+  },
+  {
+   "file": "clips/noisy_allow_billing_white_0db.wav",
+   "category": "noisy",
+   "secs": 1.17,
+   "text": "Allah Bella.",
+   "texts_differ": false,
+   "median_secs": 0.117,
+   "min_secs": 0.1158,
+   "max_secs": 0.1175
+  },
+  {
+   "file": "clips/noisy_status_please_room_20db.wav",
+   "category": "noisy",
+   "secs": 1.3,
+   "text": "Status please.",
+   "texts_differ": false,
+   "median_secs": 0.1109,
+   "min_secs": 0.1084,
+   "max_secs": 0.1139
+  },
+  {
+   "file": "clips/noisy_status_please_pink_10db.wav",
+   "category": "noisy",
+   "secs": 1.3,
+   "text": "Status please.",
+   "texts_differ": false,
+   "median_secs": 0.1111,
+   "min_secs": 0.1088,
+   "max_secs": 0.1119
+  },
+  {
+   "file": "clips/noisy_status_please_white_5db.wav",
+   "category": "noisy",
+   "secs": 1.3,
+   "text": "Status please.",
+   "texts_differ": false,
+   "median_secs": 0.1083,
+   "min_secs": 0.1043,
+   "max_secs": 0.1153
+  },
+  {
+   "file": "clips/noisy_status_please_room_0db.wav",
+   "category": "noisy",
+   "secs": 1.3,
+   "text": "Status please.",
+   "texts_differ": false,
+   "median_secs": 0.1079,
+   "min_secs": 0.0988,
+   "max_secs": 0.1085
+  },
+  {
+   "file": "clips/noisy_start_an_agent_in_billing_pink_20db.wav",
+   "category": "noisy",
+   "secs": 2.38,
+   "text": "Start an agent in billing.",
+   "texts_differ": false,
+   "median_secs": 0.1278,
+   "min_secs": 0.1152,
+   "max_secs": 0.1301
+  },
+  {
+   "file": "clips/noisy_start_an_agent_in_billing_white_10db.wav",
+   "category": "noisy",
+   "secs": 2.38,
+   "text": "Start an agent in billing.",
+   "texts_differ": false,
+   "median_secs": 0.124,
+   "min_secs": 0.1172,
+   "max_secs": 0.1247
+  },
+  {
+   "file": "clips/noisy_start_an_agent_in_billing_room_5db.wav",
+   "category": "noisy",
+   "secs": 2.38,
+   "text": "Start an agent in billing.",
+   "texts_differ": false,
+   "median_secs": 0.1241,
+   "min_secs": 0.1205,
+   "max_secs": 0.1245
+  },
+  {
+   "file": "clips/noisy_start_an_agent_in_billing_pink_0db.wav",
+   "category": "noisy",
+   "secs": 2.38,
+   "text": "Start an agent in billing.",
+   "texts_differ": false,
+   "median_secs": 0.121,
+   "min_secs": 0.1167,
+   "max_secs": 0.1212
+  },
+  {
+   "file": "clips/noisy_start_an_agent_in_vo_sandbox_white_20db.wav",
+   "category": "noisy",
+   "secs": 2.38,
+   "text": "Start an agent invo sandbox.",
+   "texts_differ": false,
+   "median_secs": 0.1317,
+   "min_secs": 0.13,
+   "max_secs": 0.1331
+  },
+  {
+   "file": "clips/noisy_start_an_agent_in_vo_sandbox_room_10db.wav",
+   "category": "noisy",
+   "secs": 2.38,
+   "text": "Start an agent in Boseanbox.",
+   "texts_differ": false,
+   "median_secs": 0.1295,
+   "min_secs": 0.1282,
+   "max_secs": 0.1308
+  },
+  {
+   "file": "clips/noisy_start_an_agent_in_vo_sandbox_pink_5db.wav",
+   "category": "noisy",
+   "secs": 2.38,
+   "text": "Start an agent in Vosandbox.",
+   "texts_differ": false,
+   "median_secs": 0.1227,
+   "min_secs": 0.1172,
+   "max_secs": 0.1251
+  },
+  {
+   "file": "clips/noisy_start_an_agent_in_vo_sandbox_white_0db.wav",
+   "category": "noisy",
+   "secs": 2.38,
+   "text": "Card and age is in very sound.",
+   "texts_differ": false,
+   "median_secs": 0.1334,
+   "min_secs": 0.131,
+   "max_secs": 0.1369
+  },
+  {
+   "file": "clips/noisy_what_is_billing_doing_room_20db.wav",
+   "category": "noisy",
+   "secs": 1.52,
+   "text": "What is billing doing?",
+   "texts_differ": false,
+   "median_secs": 0.1102,
+   "min_secs": 0.1094,
+   "max_secs": 0.1165
+  },
+  {
+   "file": "clips/noisy_what_is_billing_doing_pink_10db.wav",
+   "category": "noisy",
+   "secs": 1.52,
+   "text": "What is Billing doing?",
+   "texts_differ": false,
+   "median_secs": 0.1187,
+   "min_secs": 0.1103,
+   "max_secs": 0.1196
+  },
+  {
+   "file": "clips/noisy_what_is_billing_doing_white_5db.wav",
+   "category": "noisy",
+   "secs": 1.52,
+   "text": "What is Billing doing?",
+   "texts_differ": false,
+   "median_secs": 0.1183,
+   "min_secs": 0.1177,
+   "max_secs": 0.1187
+  },
+  {
+   "file": "clips/noisy_what_is_billing_doing_room_0db.wav",
+   "category": "noisy",
+   "secs": 1.52,
+   "text": "What is Billing doing?",
+   "texts_differ": false,
+   "median_secs": 0.1126,
+   "min_secs": 0.1112,
+   "max_secs": 0.1138
+  },
+  {
+   "file": "clips/noisy_tell_whirly_to_fix_the_failing_test_pink_20db.wav",
+   "category": "noisy",
+   "secs": 2.37,
+   "text": "Tell Worley to fix the failing test.",
+   "texts_differ": false,
+   "median_secs": 0.1317,
+   "min_secs": 0.131,
+   "max_secs": 0.133
+  },
+  {
+   "file": "clips/noisy_tell_whirly_to_fix_the_failing_test_white_10db.wav",
+   "category": "noisy",
+   "secs": 2.37,
+   "text": "Tell Rolly to fix the failing test.",
+   "texts_differ": false,
+   "median_secs": 0.1291,
+   "min_secs": 0.1269,
+   "max_secs": 0.1321
+  },
+  {
+   "file": "clips/noisy_tell_whirly_to_fix_the_failing_test_room_5db.wav",
+   "category": "noisy",
+   "secs": 2.37,
+   "text": "Tell Worley to fix the failing test.",
+   "texts_differ": false,
+   "median_secs": 0.1211,
+   "min_secs": 0.1167,
+   "max_secs": 0.129
+  },
+  {
+   "file": "clips/noisy_tell_whirly_to_fix_the_failing_test_pink_0db.wav",
+   "category": "noisy",
+   "secs": 2.37,
+   "text": "Tell Wooly to fix the failing chest.",
+   "texts_differ": false,
+   "median_secs": 0.1227,
+   "min_secs": 0.1194,
+   "max_secs": 0.1334
+  },
+  {
+   "file": "clips/nospeech_silence_1s.wav",
+   "category": "nospeech",
+   "secs": 1.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1125,
+   "min_secs": 0.1049,
+   "max_secs": 0.1131
+  },
+  {
+   "file": "clips/nospeech_silence_3s.wav",
+   "category": "nospeech",
+   "secs": 3.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1048,
+   "min_secs": 0.1016,
+   "max_secs": 0.1093
+  },
+  {
+   "file": "clips/nospeech_room_60dB_1.5s.wav",
+   "category": "nospeech",
+   "secs": 1.5,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1089,
+   "min_secs": 0.1074,
+   "max_secs": 0.1236
+  },
+  {
+   "file": "clips/nospeech_room_60dB_3s.wav",
+   "category": "nospeech",
+   "secs": 3.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1071,
+   "min_secs": 0.1054,
+   "max_secs": 0.1119
+  },
+  {
+   "file": "clips/nospeech_room_50dB_1.5s.wav",
+   "category": "nospeech",
+   "secs": 1.5,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.0992,
+   "min_secs": 0.0964,
+   "max_secs": 0.1099
+  },
+  {
+   "file": "clips/nospeech_room_50dB_3s.wav",
+   "category": "nospeech",
+   "secs": 3.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.118,
+   "min_secs": 0.1178,
+   "max_secs": 0.1191
+  },
+  {
+   "file": "clips/nospeech_room_45dB_1.5s.wav",
+   "category": "nospeech",
+   "secs": 1.5,
+   "text": "Yeah.",
+   "texts_differ": false,
+   "median_secs": 0.1277,
+   "min_secs": 0.1202,
+   "max_secs": 0.1329
+  },
+  {
+   "file": "clips/nospeech_room_45dB_3s.wav",
+   "category": "nospeech",
+   "secs": 3.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1141,
+   "min_secs": 0.1084,
+   "max_secs": 0.1149
+  },
+  {
+   "file": "clips/nospeech_white_45dB_2s.wav",
+   "category": "nospeech",
+   "secs": 2.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1362,
+   "min_secs": 0.1249,
+   "max_secs": 0.1411
+  },
+  {
+   "file": "clips/nospeech_white_35dB_2s.wav",
+   "category": "nospeech",
+   "secs": 2.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1283,
+   "min_secs": 0.117,
+   "max_secs": 0.1317
+  },
+  {
+   "file": "clips/nospeech_white_25dB_2s.wav",
+   "category": "nospeech",
+   "secs": 2.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1267,
+   "min_secs": 0.1254,
+   "max_secs": 0.1368
+  },
+  {
+   "file": "clips/nospeech_pink_45dB_2s.wav",
+   "category": "nospeech",
+   "secs": 2.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1315,
+   "min_secs": 0.131,
+   "max_secs": 0.1334
+  },
+  {
+   "file": "clips/nospeech_pink_35dB_2s.wav",
+   "category": "nospeech",
+   "secs": 2.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1193,
+   "min_secs": 0.1185,
+   "max_secs": 0.1204
+  },
+  {
+   "file": "clips/nospeech_pink_25dB_2s.wav",
+   "category": "nospeech",
+   "secs": 2.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1304,
+   "min_secs": 0.13,
+   "max_secs": 0.1309
+  },
+  {
+   "file": "clips/nospeech_white_35dB_4s.wav",
+   "category": "nospeech",
+   "secs": 4.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.117,
+   "min_secs": 0.1158,
+   "max_secs": 0.1241
+  },
+  {
+   "file": "clips/nospeech_pink_30dB_4s.wav",
+   "category": "nospeech",
+   "secs": 4.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1593,
+   "min_secs": 0.1568,
+   "max_secs": 0.1714
+  },
+  {
+   "file": "clips/nospeech_burst_white_0.2s.wav",
+   "category": "nospeech",
+   "secs": 1.121,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1059,
+   "min_secs": 0.1035,
+   "max_secs": 0.1173
+  },
+  {
+   "file": "clips/nospeech_burst_white_0.4s.wav",
+   "category": "nospeech",
+   "secs": 1.219,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1107,
+   "min_secs": 0.1033,
+   "max_secs": 0.1129
+  },
+  {
+   "file": "clips/nospeech_burst_white_0.6s.wav",
+   "category": "nospeech",
+   "secs": 1.351,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1086,
+   "min_secs": 0.1013,
+   "max_secs": 0.1152
+  },
+  {
+   "file": "clips/nospeech_burst_white_0.8s.wav",
+   "category": "nospeech",
+   "secs": 1.606,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1255,
+   "min_secs": 0.1133,
+   "max_secs": 0.1266
+  },
+  {
+   "file": "clips/nospeech_burst_pink_0.2s.wav",
+   "category": "nospeech",
+   "secs": 0.793,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1053,
+   "min_secs": 0.1044,
+   "max_secs": 0.1069
+  },
+  {
+   "file": "clips/nospeech_burst_pink_0.4s.wav",
+   "category": "nospeech",
+   "secs": 1.011,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1085,
+   "min_secs": 0.1059,
+   "max_secs": 0.1102
+  },
+  {
+   "file": "clips/nospeech_burst_pink_0.6s.wav",
+   "category": "nospeech",
+   "secs": 1.493,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1178,
+   "min_secs": 0.1174,
+   "max_secs": 0.1179
+  },
+  {
+   "file": "clips/nospeech_burst_pink_0.8s.wav",
+   "category": "nospeech",
+   "secs": 1.5,
+   "text": "Oh",
+   "texts_differ": false,
+   "median_secs": 0.1042,
+   "min_secs": 0.0995,
+   "max_secs": 0.1099
+  },
+  {
+   "file": "clips/nospeech_burst_room_0.2s.wav",
+   "category": "nospeech",
+   "secs": 0.798,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.0956,
+   "min_secs": 0.0905,
+   "max_secs": 0.098
+  },
+  {
+   "file": "clips/nospeech_burst_room_0.4s.wav",
+   "category": "nospeech",
+   "secs": 1.038,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1004,
+   "min_secs": 0.0943,
+   "max_secs": 0.1041
+  },
+  {
+   "file": "clips/nospeech_burst_room_0.6s.wav",
+   "category": "nospeech",
+   "secs": 1.506,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1196,
+   "min_secs": 0.1187,
+   "max_secs": 0.1205
+  },
+  {
+   "file": "clips/nospeech_burst_room_0.8s.wav",
+   "category": "nospeech",
+   "secs": 1.378,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1098,
+   "min_secs": 0.1096,
+   "max_secs": 0.1105
+  },
+  {
+   "file": "clips/nospeech_click_1x_10dB.wav",
+   "category": "nospeech",
+   "secs": 1.2,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1162,
+   "min_secs": 0.1068,
+   "max_secs": 0.1172
+  },
+  {
+   "file": "clips/nospeech_click_1x_20dB.wav",
+   "category": "nospeech",
+   "secs": 1.2,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1158,
+   "min_secs": 0.115,
+   "max_secs": 0.1175
+  },
+  {
+   "file": "clips/nospeech_click_2x_10dB.wav",
+   "category": "nospeech",
+   "secs": 1.2,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1154,
+   "min_secs": 0.1119,
+   "max_secs": 0.1168
+  },
+  {
+   "file": "clips/nospeech_click_3x_20dB.wav",
+   "category": "nospeech",
+   "secs": 1.2,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1185,
+   "min_secs": 0.1153,
+   "max_secs": 0.1212
+  },
+  {
+   "file": "clips/nospeech_keys_4_1s_0.wav",
+   "category": "nospeech",
+   "secs": 1.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1106,
+   "min_secs": 0.1066,
+   "max_secs": 0.1114
+  },
+  {
+   "file": "clips/nospeech_keys_6_1.5s_1.wav",
+   "category": "nospeech",
+   "secs": 1.5,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.126,
+   "min_secs": 0.1154,
+   "max_secs": 0.1263
+  },
+  {
+   "file": "clips/nospeech_keys_8_2s_2.wav",
+   "category": "nospeech",
+   "secs": 2.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1417,
+   "min_secs": 0.1272,
+   "max_secs": 0.1437
+  },
+  {
+   "file": "clips/nospeech_keys_10_2.5s_3.wav",
+   "category": "nospeech",
+   "secs": 2.5,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1576,
+   "min_secs": 0.1569,
+   "max_secs": 0.1595
+  },
+  {
+   "file": "clips/nospeech_keys_12_3s_4.wav",
+   "category": "nospeech",
+   "secs": 3.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1324,
+   "min_secs": 0.1183,
+   "max_secs": 0.1335
+  },
+  {
+   "file": "clips/nospeech_keys_6_1s_5.wav",
+   "category": "nospeech",
+   "secs": 1.0,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1032,
+   "min_secs": 0.0982,
+   "max_secs": 0.1077
+  },
+  {
+   "file": "clips/hard_cue_start_35dB.wav",
+   "category": "hard",
+   "secs": 0.995,
+   "text": "Well",
+   "texts_differ": false,
+   "median_secs": 0.1035,
+   "min_secs": 0.1011,
+   "max_secs": 0.1127
+  },
+  {
+   "file": "clips/hard_cue_start_25dB.wav",
+   "category": "hard",
+   "secs": 0.995,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1071,
+   "min_secs": 0.1067,
+   "max_secs": 0.1128
+  },
+  {
+   "file": "clips/hard_cue_stop_35dB.wav",
+   "category": "hard",
+   "secs": 0.995,
+   "text": "Cool.",
+   "texts_differ": false,
+   "median_secs": 0.1071,
+   "min_secs": 0.1012,
+   "max_secs": 0.1078
+  },
+  {
+   "file": "clips/hard_cue_stop_25dB.wav",
+   "category": "hard",
+   "secs": 0.995,
+   "text": "Okay.",
+   "texts_differ": false,
+   "median_secs": 0.1067,
+   "min_secs": 0.1006,
+   "max_secs": 0.1102
+  },
+  {
+   "file": "clips/hard_cue_request_35dB.wav",
+   "category": "hard",
+   "secs": 1.61,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1187,
+   "min_secs": 0.1094,
+   "max_secs": 0.1264
+  },
+  {
+   "file": "clips/hard_cue_request_25dB.wav",
+   "category": "hard",
+   "secs": 1.61,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1193,
+   "min_secs": 0.1075,
+   "max_secs": 0.1197
+  },
+  {
+   "file": "clips/hard_burst_white_0.3s_10dB.wav",
+   "category": "hard",
+   "secs": 1.1,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1139,
+   "min_secs": 0.1051,
+   "max_secs": 0.1145
+  },
+  {
+   "file": "clips/hard_burst_white_0.6s_10dB.wav",
+   "category": "hard",
+   "secs": 1.4,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1236,
+   "min_secs": 0.118,
+   "max_secs": 0.1247
+  },
+  {
+   "file": "clips/hard_burst_pink_0.3s_10dB.wav",
+   "category": "hard",
+   "secs": 1.1,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1049,
+   "min_secs": 0.1009,
+   "max_secs": 0.1111
+  },
+  {
+   "file": "clips/hard_burst_pink_0.6s_10dB.wav",
+   "category": "hard",
+   "secs": 1.4,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1154,
+   "min_secs": 0.1153,
+   "max_secs": 0.1158
+  },
+  {
+   "file": "clips/hard_burst_room_0.3s_10dB.wav",
+   "category": "hard",
+   "secs": 1.1,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1103,
+   "min_secs": 0.11,
+   "max_secs": 0.1106
+  },
+  {
+   "file": "clips/hard_burst_room_0.6s_10dB.wav",
+   "category": "hard",
+   "secs": 1.4,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1226,
+   "min_secs": 0.119,
+   "max_secs": 0.1247
+  },
+  {
+   "file": "clips/hard_reversed_on_it_starting_vo_sandbox_20dB.wav",
+   "category": "hard",
+   "secs": 2.18,
+   "text": "Scott May Sovereights then all.",
+   "texts_differ": false,
+   "median_secs": 0.1542,
+   "min_secs": 0.143,
+   "max_secs": 0.1573
+  },
+  {
+   "file": "clips/hard_reversed_on_it_starting_vo_sandbox_35dB.wav",
+   "category": "hard",
+   "secs": 2.18,
+   "text": "Scott May soov me right now.",
+   "texts_differ": false,
+   "median_secs": 0.1538,
+   "min_secs": 0.1391,
+   "max_secs": 0.1596
+  },
+  {
+   "file": "clips/hard_reversed_billing_is_done_20dB.wav",
+   "category": "hard",
+   "secs": 1.68,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1163,
+   "min_secs": 0.1158,
+   "max_secs": 0.1185
+  },
+  {
+   "file": "clips/hard_reversed_billing_is_done_35dB.wav",
+   "category": "hard",
+   "secs": 1.68,
+   "text": "",
+   "texts_differ": false,
+   "median_secs": 0.1295,
+   "min_secs": 0.125,
+   "max_secs": 0.1297
+  },
+  {
+   "file": "clips/hard_reversed_answer_yes_or_no_for_billing_20dB.wav",
+   "category": "hard",
+   "secs": 2.09,
+   "text": "Neleg offenose na.",
+   "texts_differ": false,
+   "median_secs": 0.1476,
+   "min_secs": 0.1473,
+   "max_secs": 0.1505
+  },
+  {
+   "file": "clips/hard_reversed_answer_yes_or_no_for_billing_35dB.wav",
+   "category": "hard",
+   "secs": 2.09,
+   "text": "Yeah, le both the noise now.",
+   "texts_differ": false,
+   "median_secs": 0.1528,
+   "min_secs": 0.1517,
+   "max_secs": 0.1546
+  },
+  {
+   "file": "clips/hard_reversed_sorry_that_didnt_work_the_details_are_on_the_scr_20dB.wav",
+   "category": "hard",
+   "secs": 3.78,
+   "text": "\u041d\u0438\u0440\u043a\u0441 \u043d\u0430 \u0440\u0430\u0437\u043b\u0435\u0448\u043a\u0438. \u0413\u0430\u0443\u0448\u043d\u0430 \u0434\u0438\u0441\u043a \u043e\u0442 \u0438 \u0440\u043e\u0437.",
+   "texts_differ": false,
+   "median_secs": 0.2161,
+   "min_secs": 0.1987,
+   "max_secs": 0.2201
+  },
+  {
+   "file": "clips/hard_reversed_sorry_that_didnt_work_the_details_are_on_the_scr_35dB.wav",
+   "category": "hard",
+   "secs": 3.78,
+   "text": "\u041d\u0438\u0440\u043a\u0441\u0435\u043d \u0440\u0430\u0437\u043b\u0435\u0436\u044c \u0438\u0437\u0431\u0438\u0442.",
+   "texts_differ": false,
+   "median_secs": 0.1733,
+   "min_secs": 0.1599,
+   "max_secs": 0.1798
+  },
+  {
+   "file": "clips/echo_full_on_it_starting_vo_sandbox_35dB.wav",
+   "category": "echo",
+   "secs": 2.229,
+   "text": "On it starting Bo sandbox.",
+   "texts_differ": false,
+   "median_secs": 0.1325,
+   "min_secs": 0.1314,
+   "max_secs": 0.1349
+  },
+  {
+   "file": "clips/echo_full_on_it_starting_vo_sandbox_45dB.wav",
+   "category": "echo",
+   "secs": 2.229,
+   "text": "On it starting both sandbox.",
+   "texts_differ": false,
+   "median_secs": 0.1298,
+   "min_secs": 0.128,
+   "max_secs": 0.1307
+  },
+  {
+   "file": "clips/echo_frag_on_it_starting_vo_sandbox_0.wav",
+   "category": "echo",
+   "secs": 1.232,
+   "text": "It starting both.",
+   "texts_differ": false,
+   "median_secs": 0.1185,
+   "min_secs": 0.115,
+   "max_secs": 0.1191
+  },
+  {
+   "file": "clips/echo_frag_on_it_starting_vo_sandbox_1.wav",
+   "category": "echo",
+   "secs": 0.747,
+   "text": "Sorry.",
+   "texts_differ": false,
+   "median_secs": 0.1009,
+   "min_secs": 0.096,
+   "max_secs": 0.1027
+  },
+  {
+   "file": "clips/echo_full_billing_is_done_35dB.wav",
+   "category": "echo",
+   "secs": 1.453,
+   "text": "Billing is done.",
+   "texts_differ": false,
+   "median_secs": 0.117,
+   "min_secs": 0.1151,
+   "max_secs": 0.1229
+  },
+  {
+   "file": "clips/echo_full_billing_is_done_45dB.wav",
+   "category": "echo",
+   "secs": 1.453,
+   "text": "Billing is done.",
+   "texts_differ": false,
+   "median_secs": 0.1124,
+   "min_secs": 0.1075,
+   "max_secs": 0.1165
+  },
+  {
+   "file": "clips/echo_frag_billing_is_done_0.wav",
+   "category": "echo",
+   "secs": 0.716,
+   "text": "Ya.",
+   "texts_differ": false,
+   "median_secs": 0.0973,
+   "min_secs": 0.0938,
+   "max_secs": 0.0984
+  },
+  {
+   "file": "clips/echo_frag_billing_is_done_1.wav",
+   "category": "echo",
+   "secs": 1.194,
+   "text": "Pling is done.",
+   "texts_differ": false,
+   "median_secs": 0.1097,
+   "min_secs": 0.1029,
+   "max_secs": 0.112
+  },
+  {
+   "file": "clips/echo_full_answer_yes_or_no_for_billing_35dB.wav",
+   "category": "echo",
+   "secs": 2.237,
+   "text": "Answer yes or no for billing.",
+   "texts_differ": false,
+   "median_secs": 0.1227,
+   "min_secs": 0.1147,
+   "max_secs": 0.1307
+  },
+  {
+   "file": "clips/echo_full_answer_yes_or_no_for_billing_45dB.wav",
+   "category": "echo",
+   "secs": 2.237,
+   "text": "Answer yes or no for billing.",
+   "texts_differ": false,
+   "median_secs": 0.1227,
+   "min_secs": 0.1189,
+   "max_secs": 0.1235
+  },
+  {
+   "file": "clips/echo_frag_answer_yes_or_no_for_billing_0.wav",
+   "category": "echo",
+   "secs": 0.743,
+   "text": "s\u00ed",
+   "texts_differ": false,
+   "median_secs": 0.0963,
+   "min_secs": 0.0962,
+   "max_secs": 0.0966
+  },
+  {
+   "file": "clips/echo_frag_answer_yes_or_no_for_billing_1.wav",
+   "category": "echo",
+   "secs": 0.79,
+   "text": "Billy.",
+   "texts_differ": false,
+   "median_secs": 0.0994,
+   "min_secs": 0.0959,
+   "max_secs": 0.1005
+  },
+  {
+   "file": "clips/echo_full_sorry_that_didnt_work_the_details_are_on_the_scr_35dB.wav",
+   "category": "echo",
+   "secs": 3.464,
+   "text": "Sorry, that didn't work. The details are on the screen.",
+   "texts_differ": false,
+   "median_secs": 0.1366,
+   "min_secs": 0.1354,
+   "max_secs": 0.1413
+  },
+  {
+   "file": "clips/echo_full_sorry_that_didnt_work_the_details_are_on_the_scr_45dB.wav",
+   "category": "echo",
+   "secs": 3.464,
+   "text": "Sorry, that didn't work. The details are on the screen.",
+   "texts_differ": false,
+   "median_secs": 0.1366,
+   "min_secs": 0.1363,
+   "max_secs": 0.138
+  },
+  {
+   "file": "clips/echo_frag_sorry_that_didnt_work_the_details_are_on_the_scr_0.wav",
+   "category": "echo",
+   "secs": 1.2,
+   "text": "Sorry, that didn't",
+   "texts_differ": false,
+   "median_secs": 0.108,
+   "min_secs": 0.1079,
+   "max_secs": 0.1084
+  },
+  {
+   "file": "clips/echo_frag_sorry_that_didnt_work_the_details_are_on_the_scr_1.wav",
+   "category": "echo",
+   "secs": 0.886,
+   "text": "On the screen.",
+   "texts_differ": false,
+   "median_secs": 0.1055,
+   "min_secs": 0.1011,
+   "max_secs": 0.1082
+  },
+  {
+   "file": "clips/echo_full_there_are_no_project_folders_in_the_workspace_35dB.wav",
+   "category": "echo",
+   "secs": 2.861,
+   "text": "There are no project folders in the workspace.",
+   "texts_differ": false,
+   "median_secs": 0.1276,
+   "min_secs": 0.1259,
+   "max_secs": 0.1357
+  },
+  {
+   "file": "clips/echo_full_there_are_no_project_folders_in_the_workspace_45dB.wav",
+   "category": "echo",
+   "secs": 2.861,
+   "text": "There are no project folders in the workspace.",
+   "texts_differ": false,
+   "median_secs": 0.1309,
+   "min_secs": 0.1213,
+   "max_secs": 0.1355
+  },
+  {
+   "file": "clips/echo_frag_there_are_no_project_folders_in_the_workspace_0.wav",
+   "category": "echo",
+   "secs": 0.806,
+   "text": "Like fold.",
+   "texts_differ": false,
+   "median_secs": 0.1024,
+   "min_secs": 0.0973,
+   "max_secs": 0.1053
+  },
+  {
+   "file": "clips/echo_frag_there_are_no_project_folders_in_the_workspace_1.wav",
+   "category": "echo",
+   "secs": 1.125,
+   "text": "No project full.",
+   "texts_differ": false,
+   "median_secs": 0.1184,
+   "min_secs": 0.1117,
+   "max_secs": 0.121
+  },
+  {
+   "file": "clips/echo_full_no_agents_are_running_right_now_35dB.wav",
+   "category": "echo",
+   "secs": 2.298,
+   "text": "No agents are running right now.",
+   "texts_differ": false,
+   "median_secs": 0.1128,
+   "min_secs": 0.1124,
+   "max_secs": 0.1132
+  },
+  {
+   "file": "clips/echo_full_no_agents_are_running_right_now_45dB.wav",
+   "category": "echo",
+   "secs": 2.298,
+   "text": "No agents are running right now.",
+   "texts_differ": false,
+   "median_secs": 0.1121,
+   "min_secs": 0.1105,
+   "max_secs": 0.1128
+  },
+  {
+   "file": "clips/echo_frag_no_agents_are_running_right_now_0.wav",
+   "category": "echo",
+   "secs": 0.828,
+   "text": "Right now.",
+   "texts_differ": false,
+   "median_secs": 0.0973,
+   "min_secs": 0.0967,
+   "max_secs": 0.0989
+  },
+  {
+   "file": "clips/echo_frag_no_agents_are_running_right_now_1.wav",
+   "category": "echo",
+   "secs": 0.967,
+   "text": "They're running right.",
+   "texts_differ": false,
+   "median_secs": 0.1164,
+   "min_secs": 0.1135,
+   "max_secs": 0.1184
+  },
+  {
+   "file": "clips/echo_full_billing_wants_to_run_a_command_allow_it_35dB.wav",
+   "category": "echo",
+   "secs": 2.943,
+   "text": "Billing wants to run a command. Allow it.",
+   "texts_differ": false,
+   "median_secs": 0.1353,
+   "min_secs": 0.1253,
+   "max_secs": 0.1361
+  },
+  {
+   "file": "clips/echo_full_billing_wants_to_run_a_command_allow_it_45dB.wav",
+   "category": "echo",
+   "secs": 2.943,
+   "text": "Billy wants to run a command. Allow it.",
+   "texts_differ": false,
+   "median_secs": 0.1278,
+   "min_secs": 0.1215,
+   "max_secs": 0.1356
+  },
+  {
+   "file": "clips/echo_frag_billing_wants_to_run_a_command_allow_it_0.wav",
+   "category": "echo",
+   "secs": 0.987,
+   "text": "My command.",
+   "texts_differ": false,
+   "median_secs": 0.0969,
+   "min_secs": 0.0958,
+   "max_secs": 0.0977
+  },
+  {
+   "file": "clips/echo_frag_billing_wants_to_run_a_command_allow_it_1.wav",
+   "category": "echo",
+   "secs": 1.272,
+   "text": "He wants to run a command.",
+   "texts_differ": false,
+   "median_secs": 0.1157,
+   "min_secs": 0.1148,
+   "max_secs": 0.1166
+  }
+ ],
+ "peak_memory_mb": 1877,
+ "app_running_at_end": false
+}

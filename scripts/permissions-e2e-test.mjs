@@ -141,8 +141,13 @@ for (const file of FILES) rmSync(file, { force: true });
 // --- 2-4. The main run ---------------------------------------------------------
 const work = workDir('permissions-e2e');
 const config = path.join(work, 'config.json');
-// The one project the app knows: the sandbox folder.
-writeFileSync(config, JSON.stringify({ projects: [{ path: SANDBOX }] }));
+// The one project the app knows: the sandbox folder. Whisper, because the
+// `say` voice's "vo sandbox" comes out of Parakeet as "O Sandbox" or "Bo
+// Sandbox", which names no project: this test covers approvals, not the model.
+writeFileSync(
+  config,
+  JSON.stringify({ projects: [{ path: SANDBOX }], speechToText: 'whisper' }),
+);
 const wav = makeWav(work, [
   4,
   'Set everything to auto.',

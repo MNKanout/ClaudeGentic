@@ -413,6 +413,31 @@ describe('VoiceProcess', () => {
     expect(voice.state.status).toBe('stopped');
   });
 
+  it('sets no VO_STT without a speech-to-text choice', () => {
+    const { calls } = makeProcess();
+    expect(calls[0].options.env).not.toHaveProperty('VO_STT');
+  });
+
+  it('reads the speech-to-text choice at every start', async () => {
+    const fake = fakeSpawn();
+    let value = 'parakeet';
+    const voice = new VoiceProcess({
+      voiceDir: '/app/voice',
+      allowedOrigin: 'null',
+      spawnFn: fake.spawnFn,
+      locateUv: () => '/bin/uv',
+      speechToText: () => value,
+    });
+    voice.start();
+    expect(fake.calls[0].options.env.VO_STT).toBe('parakeet');
+    value = 'whisper';
+    const stopped = voice.stop();
+    fake.children[0].emit('exit', 0, null);
+    await stopped;
+    voice.start();
+    expect(fake.calls[1].options.env.VO_STT).toBe('whisper');
+  });
+
   it('starts cleanly again after a stop', async () => {
     const { voice, child, children } = makeProcess();
     const stopped = voice.stop();

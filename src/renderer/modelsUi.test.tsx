@@ -358,6 +358,7 @@ describe('renderer UI components', () => {
         settings={{
           theme: 'system',
           uiScale: 1,
+          speechToText: 'parakeet',
           maxAgents: 4,
           orchestratorModel: 'haiku',
           agentModel: 'claude-custom-1',
@@ -380,6 +381,7 @@ describe('renderer UI components', () => {
         settings={{
           theme: 'system',
           uiScale: 1,
+          speechToText: 'parakeet',
           maxAgents: 4,
           orchestratorModel: 'opus',
           orchestratorEffort: 'xhigh',
@@ -608,6 +610,7 @@ describe('appearance settings', () => {
           maxAgents: 4,
           theme: 'dark',
           uiScale: 1.1,
+          speechToText: 'parakeet',
           orchestratorModel: 'haiku',
         }}
         globalMode="manual"
@@ -625,6 +628,30 @@ describe('appearance settings', () => {
     for (const size of ['90%', '100%', '125%'])
       expect(html).toContain(`>${size}<`);
   });
+
+  it('offers Parakeet / Whisper for speech recognition, with the saved one picked', () => {
+    const html = renderToStaticMarkup(
+      <Settings
+        auth={{ status: 'signed-in' }}
+        settings={{
+          maxAgents: 4,
+          theme: 'system',
+          uiScale: 1,
+          speechToText: 'whisper',
+          orchestratorModel: 'haiku',
+        }}
+        globalMode="manual"
+        availableModels={CLAUDE_FALLBACK_MODELS}
+      />,
+    );
+    expect(html).toContain('role="radiogroup" aria-label="Speech recognition"');
+    expect(html).toMatch(
+      /aria-checked="true"[^>]*data-testid="speech-to-text-whisper">Whisper</,
+    );
+    expect(html).toMatch(
+      /aria-checked="false"[^>]*data-testid="speech-to-text-parakeet">Parakeet</,
+    );
+  });
 });
 
 describe('the default mode setting', () => {
@@ -636,6 +663,7 @@ describe('the default mode setting', () => {
           maxAgents: 4,
           theme: 'system',
           uiScale: 1,
+          speechToText: 'parakeet',
           orchestratorModel: 'haiku',
         }}
         globalMode="auto"

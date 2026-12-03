@@ -90,11 +90,13 @@ describe('preload RendererApi', () => {
       orchestratorModel: 'opus',
       orchestratorEffort: null,
       agentModel: null,
+      speechToText: 'whisper',
     });
     expect(electronMock.send).toHaveBeenLastCalledWith('save-settings', {
       orchestratorModel: 'opus',
       orchestratorEffort: null,
       agentModel: null,
+      speechToText: 'whisper',
     });
 
     api.setTarget({ project: 'billing' });

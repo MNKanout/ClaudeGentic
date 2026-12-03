@@ -273,6 +273,9 @@ export type Theme = (typeof THEMES)[number];
 // How big the whole window's UI is drawn (the zoom factor).
 export const UI_SCALES = [0.9, 1, 1.1, 1.25] as const;
 export type UiScale = (typeof UI_SCALES)[number];
+// The speech-to-text model the voice process loads: Parakeet or Whisper.
+export const SPEECH_TO_TEXT = ['parakeet', 'whisper'] as const;
+export type SpeechToText = (typeof SPEECH_TO_TEXT)[number];
 
 // The settings the Settings panel shows and changes (saved to the config
 // file).
@@ -281,6 +284,7 @@ export type Settings = {
   maxAgents: number;
   theme: Theme;
   uiScale: UiScale;
+  speechToText: SpeechToText;
   orchestratorModel?: string;
   orchestratorEffort?: EffortLevel;
   agentModel?: string;
@@ -291,6 +295,7 @@ export type SettingsChange = {
   maxAgents?: number;
   theme?: Theme;
   uiScale?: UiScale;
+  speechToText?: SpeechToText;
   orchestratorModel?: string | null;
   orchestratorEffort?: EffortLevel | null;
   agentModel?: string | null;

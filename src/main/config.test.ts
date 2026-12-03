@@ -58,7 +58,29 @@ describe('loadConfig', () => {
       projects: [],
       allowedPlugins: {},
       kokoroVoice: 'af_heart',
+      speechToText: 'parakeet',
       whisperModel: 'mlx-community/whisper-large-v3-turbo',
+    });
+  });
+
+  it('keeps the speech-to-text model, Parakeet when a file has none, and refuses others', () => {
+    const whisper = loadConfig(write({ speechToText: 'whisper' }));
+    expect(whisper.error).toBeUndefined();
+    expect(whisper.config.speechToText).toBe('whisper');
+    // A file from before the switch: it has whisperModel and no speechToText.
+    const old = loadConfig(
+      write({ whisperModel: 'mlx-community/whisper-large-v3-turbo' }),
+    );
+    expect(old.error).toBeUndefined();
+    expect(old.config.speechToText).toBe('parakeet');
+    expect(
+      SettingsUpdateSchema.safeParse({ speechToText: 'whisper' }).success,
+    ).toBe(true);
+    expect(
+      SettingsUpdateSchema.safeParse({ speechToText: 'vosk' }).success,
+    ).toBe(false);
+    expect(applyModelUpdate({ speechToText: 'whisper' })).toEqual({
+      speechToText: 'whisper',
     });
   });
 
@@ -131,6 +153,11 @@ describe('loadConfig', () => {
       'another Whisper model',
       { whisperModel: 'openai/whisper-tiny' },
       'whisperModel',
+    ],
+    [
+      'an unknown speech-to-text model',
+      { speechToText: 'vosk' },
+      'speechToText',
     ],
     ['an unknown field', { colour: 'blue' }, 'colour'],
     ['an empty model', { orchestratorModel: ' ' }, 'orchestratorModel'],

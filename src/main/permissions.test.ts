@@ -106,6 +106,18 @@ describe('parseAnswer', () => {
     expect(parseAnswer(text, AGENTS)).toEqual(expected);
   });
 
+  it('takes a number word for the digit in a name (Parakeet writes "two")', () => {
+    const agents = ['billing', 'billing-2'];
+    expect(parseAnswer('Allow billing two.', agents)).toEqual({
+      allow: true,
+      project: 'billing-2',
+    });
+    expect(parseAnswer('Allow billing 2.', agents)).toEqual({
+      allow: true,
+      project: 'billing-2',
+    });
+  });
+
   it.each([
     'okay',
     'yeah',

@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
+import numpy as np
 import pytest
 from aiohttp import web
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
@@ -59,7 +60,7 @@ def test_refuses_to_start_without_the_launch_settings(monkeypatch, capsys, env):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
 
-    def no_models(_download):
+    def no_models(_download, _stt=None):
         raise AssertionError("must not touch the models")
 
     monkeypatch.setattr(bot, "ensure_models", no_models)
@@ -70,10 +71,11 @@ def test_refuses_to_start_without_the_launch_settings(monkeypatch, capsys, env):
 def test_reports_missing_models_and_exits(monkeypatch, capsys, quiet_logger):
     monkeypatch.setenv("VO_SECRET", SECRET)
     monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
+    monkeypatch.delenv("VO_STT", raising=False)
     calls = []
 
-    def missing(download):
-        calls.append(download)
+    def missing(download, stt):
+        calls.append((download, stt))
         raise ModelError("Speech models are not available: offline")
 
     def no_warm_up(_paths):
@@ -86,7 +88,53 @@ def test_reports_missing_models_and_exits(monkeypatch, capsys, quiet_logger):
     assert [e["event"] for e in sent] == ["status", "error"]
     assert sent[-1]["text"].startswith("The speech models are missing or damaged")
     assert "uv run python models.py" in sent[-1]["text"]
-    assert calls == [True]
+    assert calls == [(True, "parakeet")]
+
+
+@pytest.mark.parametrize(
+    "stt, asked, size, advice",
+    [
+        (None, "parakeet", "about 3 GB", "Or switch Speech recognition to Whisper in Settings."),
+        ("whisper", "whisper", "about 2 GB", "cd voice && uv run python models.py whisper"),
+    ],
+    ids=["unset", "whisper"],
+)
+def test_prepares_the_speech_model_vo_stt_names(
+    monkeypatch, capsys, quiet_logger, stt, asked, size, advice
+):
+    monkeypatch.setenv("VO_SECRET", SECRET)
+    monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
+    if stt is None:
+        monkeypatch.delenv("VO_STT", raising=False)
+    else:
+        monkeypatch.setenv("VO_STT", stt)
+    calls = []
+
+    def missing(download, stt):
+        calls.append((download, stt))
+        raise ModelError("Speech models are not available: offline")
+
+    monkeypatch.setattr(bot, "ensure_models", missing)
+    assert asyncio.run(bot.main()) == 1
+    status, error = events(capsys.readouterr().out)
+    assert calls == [(True, asked)]
+    assert size in status["text"]
+    assert error["text"].endswith(advice)
+
+
+def test_refuses_an_unknown_speech_to_text_engine(monkeypatch, capsys, quiet_logger):
+    monkeypatch.setenv("VO_SECRET", SECRET)
+    monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
+    monkeypatch.setenv("VO_STT", "nonsense")
+
+    def no_models(_download, _stt=None):
+        raise AssertionError("must not touch the models")
+
+    monkeypatch.setattr(bot, "ensure_models", no_models)
+    assert asyncio.run(bot.main()) == 2
+    sent = events(capsys.readouterr().out)
+    assert [e["event"] for e in sent] == ["error"]
+    assert "'nonsense'" in sent[0]["text"]
 
 
 # --- The real process, as Electron starts it (models stubbed) ----------------
@@ -97,7 +145,7 @@ from pathlib import Path
 import bot
 from models import ModelPaths
 fake = ModelPaths(Path("/nonexistent"), Path("/nonexistent"), Path("/nonexistent"))
-bot.ensure_models = lambda download: fake
+bot.ensure_models = lambda download, stt: fake
 bot.warm_up = lambda paths: None
 sys.exit(asyncio.run(bot.main()))
 """
@@ -295,7 +343,7 @@ import runpy, sys, time
 from pathlib import Path
 import models
 
-def ensure_models(download):
+def ensure_models(download, stt):
     if {mode!r} == "download":
         time.sleep(60)  # a first-run download that the app quitting must stop
         print("download finished", flush=True)
@@ -409,7 +457,7 @@ def in_process(monkeypatch, quiet_logger):
     monkeypatch.setenv("VO_SECRET", SECRET)
     monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
     monkeypatch.setenv("VO_PORT", "0")
-    monkeypatch.setattr(bot, "ensure_models", lambda download: NO_MODELS)
+    monkeypatch.setattr(bot, "ensure_models", lambda download, stt: NO_MODELS)
     monkeypatch.setattr(bot, "warm_up", lambda paths: None)
     # main() sets this; keep the module's own one untouched for other tests.
     monkeypatch.setattr(bot, "_serving", threading.Event())
@@ -969,7 +1017,10 @@ def test_turns_end_with_smart_turn_and_wait_for_the_last_words(monkeypatch, ligh
     monkeypatch.setattr(bot, "WhisperSTTServiceMLX", RecordingStt)
     monkeypatch.setattr(bot, "ElectronBridge", RecordingBridge)
     paths = SimpleNamespace(
-        whisper_dir=Path("/w"), kokoro_model=Path("/k"), kokoro_voices=Path("/v")
+        whisper_dir=Path("/w"),
+        kokoro_model=Path("/k"),
+        kokoro_voices=Path("/v"),
+        parakeet_dir=None,
     )
     bot.build_worker(object(), paths, "af_heart", SimpleNamespace())
 
@@ -977,3 +1028,124 @@ def test_turns_end_with_smart_turn_and_wait_for_the_last_words(monkeypatch, ligh
     stop = made["bridge"]["user_turn_strategies"].stop
     assert len(stop) == 1 and isinstance(stop[0], TurnAnalyzerUserTurnStopStrategy)
     assert bot.MAX_PAUSE_SECS >= 2.0
+
+
+# --- Parakeet: the default speech-to-text model -------------------------------
+
+
+def test_build_worker_uses_parakeet_when_its_folder_is_set(monkeypatch, light_pipeline):
+    made = {}
+
+    class RecordingParakeet(Passthrough):
+        def __init__(self, **kwargs):
+            made["stt"] = kwargs
+            super().__init__()
+
+    class NoWhisper:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("Whisper must not be built")
+
+        class Settings:
+            def __init__(self, **kwargs):
+                raise AssertionError("Whisper must not be built")
+
+    monkeypatch.setattr(bot, "ParakeetSTTService", RecordingParakeet)
+    monkeypatch.setattr(bot, "WhisperSTTServiceMLX", NoWhisper)
+    monkeypatch.setattr(bot, "ElectronBridge", lambda control, **kwargs: Passthrough())
+    paths = SimpleNamespace(
+        whisper_dir=None,
+        parakeet_dir=Path("/p"),
+        kokoro_model=Path("/k"),
+        kokoro_voices=Path("/v"),
+    )
+    bot.build_worker(object(), paths, "af_heart", SimpleNamespace())
+
+    assert made["stt"] == {"model_dir": "/p", "ttfs_p99_latency": bot.STT_WAIT_SECS}
+
+
+def test_warm_up_loads_parakeet_when_its_folder_is_set(monkeypatch, fake_models):
+    heard = []
+    monkeypatch.setattr(
+        bot, "parakeet_text", lambda model_dir, audio: heard.append((model_dir, audio))
+    )
+    whisper = fake_models.paths("af_heart")
+    paths = ModelPaths(None, whisper.kokoro_model, whisper.kokoro_voices, Path("/p"))
+    bot.warm_up(paths)
+
+    [(model_dir, audio)] = heard
+    assert model_dir == "/p"
+    assert audio.dtype == np.float32 and audio.shape == (16000,) and not audio.any()
+    assert fake_models.transcribed == []  # mlx_whisper.transcribe was never called
+    assert NpzKokoro.made[0].created == [("Ready.", "af_heart", "en-us")]
+
+
+def test_parakeet_text_loads_the_model_once(monkeypatch):
+    loaded = []
+    monkeypatch.setattr(bot, "_parakeet", None)
+    monkeypatch.setattr(bot, "load_parakeet", lambda model_dir: loaded.append(model_dir) or "model")
+    monkeypatch.setattr(bot, "run_parakeet", lambda model, audio: f"text from {model}")
+    audio = np.zeros(4, dtype=np.float32)
+
+    assert bot.parakeet_text("/p", audio) == "text from model"
+    assert bot.parakeet_text("/p", audio) == "text from model"
+    assert loaded == ["/p"]
+
+
+def test_load_parakeet_evaluates_the_weights_where_it_loads_them(monkeypatch):
+    """MLX ties unevaluated weights to the thread that loaded them; a turn on
+    another thread then fails with "There is no Stream(cpu, N) in current
+    thread". Evaluating them right after loading avoids that."""
+    steps = []
+    model = SimpleNamespace(parameters=lambda: "weights")
+
+    def from_pretrained(model_dir):
+        steps.append("from_pretrained")
+        assert model_dir == "/p"
+        return model
+
+    def evaluate(params):
+        steps.append("eval")
+        assert params == "weights"
+
+    fake_core = SimpleNamespace(eval=evaluate)
+    fake_mlx = SimpleNamespace(core=fake_core)
+    monkeypatch.setitem(sys.modules, "mlx", fake_mlx)
+    monkeypatch.setitem(sys.modules, "mlx.core", fake_core)
+    monkeypatch.setitem(
+        sys.modules, "parakeet_mlx", SimpleNamespace(from_pretrained=from_pretrained)
+    )
+
+    assert bot.load_parakeet("/p") is model
+    assert steps == ["from_pretrained", "eval"]
+
+
+def test_parakeet_service_hands_parakeet_its_float_audio(monkeypatch):
+    from pipecat.frames.frames import TranscriptionFrame
+
+    heard = []
+    reply = {"text": "  Start an agent in billing. "}
+
+    def parakeet_text(model_dir, audio):
+        heard.append((model_dir, audio))
+        return reply["text"]
+
+    monkeypatch.setattr(bot, "parakeet_text", parakeet_text)
+    service = bot.ParakeetSTTService(model_dir="/p")
+    assert service.wants_wav_segments is False
+    assert service.segment_sample_rate == 16000
+
+    async def frames(pcm: bytes):
+        return [frame async for frame in service.run_stt(pcm)]
+
+    pcm = np.array([16384, -32768], dtype=np.int16).tobytes()
+    [frame] = asyncio.run(frames(pcm))
+    [(model_dir, audio)] = heard
+    assert model_dir == "/p"
+    assert audio.dtype == np.float32 and audio.tolist() == [0.5, -1.0]
+    assert isinstance(frame, TranscriptionFrame)
+    assert frame.text == "Start an agent in billing."
+    assert frame.language is None
+
+    for silent in ("", "  "):
+        reply["text"] = silent
+        assert asyncio.run(frames(pcm)) == []

@@ -1,4 +1,5 @@
 import hashlib
+import re
 from pathlib import Path
 
 import pytest
@@ -9,18 +10,18 @@ from models import ModelError, check_file, ensure_models
 
 def test_check_file_missing(tmp_path: Path):
     with pytest.raises(ModelError, match="missing"):
-        check_file(tmp_path / "nope.onnx", "0" * 64)
+        check_file(tmp_path / "nope.safetensors", "0" * 64)
 
 
 def test_check_file_damaged(tmp_path: Path):
-    path = tmp_path / "model.onnx"
+    path = tmp_path / "model.safetensors"
     path.write_bytes(b"not the model")
     with pytest.raises(ModelError, match="checksum"):
         check_file(path, "0" * 64)
 
 
 def test_check_file_ok(tmp_path: Path):
-    path = tmp_path / "model.onnx"
+    path = tmp_path / "model.safetensors"
     path.write_bytes(b"model")
     check_file(path, hashlib.sha256(b"model").hexdigest())
 
@@ -39,7 +40,8 @@ def fake_hub(monkeypatch, tmp_path: Path, contents: dict[str, bytes], weights=Tr
 
     def hf_hub_download(repo, name, revision, local_files_only):
         calls.append(("file", repo, name, revision, local_files_only))
-        path = tmp_path / name
+        path = tmp_path / "kokoro" / name  # like a snapshot: voices/ inside
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(contents[name])
         return str(path)
 
@@ -57,14 +59,15 @@ def test_ensure_models_uses_pinned_revisions_and_verifies(monkeypatch, tmp_path:
     )
     calls = fake_hub(monkeypatch, tmp_path, contents)
     paths = ensure_models(download=False, stt="whisper")
-    assert paths.kokoro_model.name == "kokoro-v1.0.onnx"
-    assert paths.kokoro_voices.name == "voices-v1.0.bin"
+    assert paths.kokoro_dir == tmp_path / "kokoro"
     assert paths.parakeet_dir is None
     assert paths.whisper_dir == tmp_path / "snapshot"
     assert ("snapshot", models.WHISPER_REPO, models.WHISPER_REVISION, True) in calls
     assert not any(models.PARAKEET_REPO in call for call in calls)
     assert all(call[-1] is True for call in calls)  # offline when download=False
-    assert all(call[3] == models.KOKORO_REVISION for call in calls if call[0] == "file")
+    files = [call for call in calls if call[0] == "file"]
+    assert sorted(call[2] for call in files) == sorted(models.KOKORO_FILES)
+    assert all(call[1:4:2] == (models.KOKORO_REPO, models.KOKORO_REVISION) for call in files)
 
 
 def test_ensure_models_gets_only_parakeet_by_default(monkeypatch, tmp_path: Path):
@@ -134,3 +137,25 @@ def test_ensure_models_refuses_an_unknown_engine(monkeypatch, tmp_path: Path):
     with pytest.raises(ModelError, match="Unknown"):
         ensure_models(download=False, stt="vosk")
     assert calls == []  # nothing looked up
+
+
+def test_kokoro_downloads_exactly_the_voices_the_app_offers():
+    """Settings offers these voices (src/main/config.ts). A voice missing from
+    the download would make mlx-audio fetch it from Hugging Face mid-call."""
+    config = (Path(__file__).resolve().parents[2] / "src/main/config.ts").read_text()
+    offered = re.search(r"KOKORO_VOICES = \[(.*?)\]", config, re.S).group(1)
+    assert models.KOKORO_VOICES == set(re.findall(r"'(\w+)'", offered))
+    assert len(models.KOKORO_VOICES) == 28
+
+
+def test_kokoro_files_are_pinned_by_full_checksums():
+    assert {"config.json", "kokoro-v1_0.safetensors"} < set(models.KOKORO_FILES)
+    assert all(re.fullmatch(r"[0-9a-f]{64}", sha) for sha in models.KOKORO_FILES.values())
+    assert re.fullmatch(r"[0-9a-f]{40}", models.KOKORO_REVISION)
+
+
+def test_model_paths_must_be_named():
+    # Positional ModelPaths(a, b, c) once meant (whisper, kokoro model, voices).
+    # Named fields keep an old call from silently meaning something else.
+    with pytest.raises(TypeError):
+        models.ModelPaths(Path("/k"), Path("/p"))

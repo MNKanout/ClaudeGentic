@@ -144,9 +144,9 @@ import asyncio, sys
 from pathlib import Path
 import bot
 from models import ModelPaths
-fake = ModelPaths(Path("/nonexistent"), Path("/nonexistent"), Path("/nonexistent"))
+fake = ModelPaths(kokoro_dir=Path("/nonexistent"), whisper_dir=Path("/nonexistent"))
 bot.ensure_models = lambda download, stt: fake
-bot.warm_up = lambda paths: None
+bot.warm_up = lambda paths, voice: None
 sys.exit(asyncio.run(bot.main()))
 """
 
@@ -316,7 +316,7 @@ def import_with_spy(module: str) -> dict:
 
 def test_bot_turns_telemetry_off_before_onnxruntime_and_hugging_face_load():
     report = import_with_spy("bot")
-    # bot really pulls both in at import (Silero VAD and Kokoro use onnxruntime).
+    # bot really pulls both in at import (Silero VAD uses onnxruntime).
     assert set(report["seen"]) == {"onnxruntime", "huggingface_hub"}
     for library, env in report["seen"].items():
         assert env == {key: "1" for key in TELEMETRY}, library
@@ -347,21 +347,20 @@ def ensure_models(download, stt):
     if {mode!r} == "download":
         time.sleep(60)  # a first-run download that the app quitting must stop
         print("download finished", flush=True)
-    return models.ModelPaths(Path("/nonexistent"), Path("/nonexistent"), Path("/nonexistent"))
+    return models.ModelPaths(kokoro_dir=Path("/nonexistent"), whisper_dir=Path("/nonexistent"))
 
 models.ensure_models = ensure_models  # bot imports it from here
 import mlx_whisper
 mlx_whisper.transcribe = lambda *args, **kwargs: None  # warm_up without a model
 
 class FakeKokoro:
-    voices = {{"af_heart": None}}
-    def __init__(self, model_path, voices_path):
-        pass
-    def create(self, *args, **kwargs):
-        return None
+    def parameters(self):
+        return []
+    def generate(self, *args, **kwargs):
+        return iter(())
 
-import kokoro_onnx
-kokoro_onnx.Kokoro = FakeKokoro  # bot imports it from here
+import mlx_audio.tts.utils
+mlx_audio.tts.utils.load_model = lambda *args, **kwargs: FakeKokoro()  # bot loads it from here
 sys.argv = ["bot.py"]
 runpy.run_path("bot.py", run_name="__main__")
 """
@@ -446,7 +445,7 @@ def test_shutdown_is_bounded_when_closing_the_connection_hangs(bot_factory):
 
 # --- Round 3: every session closes its connection, however it ends ----------
 
-NO_MODELS = ModelPaths(Path("/nonexistent"), Path("/nonexistent"), Path("/nonexistent"))
+NO_MODELS = ModelPaths(kokoro_dir=Path("/nonexistent"), whisper_dir=Path("/nonexistent"))
 
 
 @pytest.fixture
@@ -458,7 +457,7 @@ def in_process(monkeypatch, quiet_logger):
     monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
     monkeypatch.setenv("VO_PORT", "0")
     monkeypatch.setattr(bot, "ensure_models", lambda download, stt: NO_MODELS)
-    monkeypatch.setattr(bot, "warm_up", lambda paths: None)
+    monkeypatch.setattr(bot, "warm_up", lambda paths, voice: None)
     # main() sets this; keep the module's own one untouched for other tests.
     monkeypatch.setattr(bot, "_serving", threading.Event())
     handles = SimpleNamespace(on_connection=None, stop=None)
@@ -651,7 +650,7 @@ def light_pipeline(monkeypatch):
     monkeypatch.setattr(bot, "SileroVADAnalyzer", lambda **kwargs: None)
     monkeypatch.setattr(bot, "VADProcessor", Passthrough)
     monkeypatch.setattr(bot, "WhisperSTTServiceMLX", BrokenStt)
-    monkeypatch.setattr(bot, "KokoroTTSService", Service)
+    monkeypatch.setattr(bot, "MlxKokoroTTSService", Service)
 
 
 def test_a_part_that_breaks_cancels_the_session_and_closes_the_connection(
@@ -769,7 +768,7 @@ def test_as_main_sigterm_once_serving_shuts_down_cleanly(bot_factory):
 # --- Round 3: the app quits (or crashes) during a live call -------------------
 
 # bot.py as __main__ with the real server, WebRTC connection and transport, and
-# light stand-ins for the VAD, Whisper and Kokoro.
+# light stand-ins for the VAD, Whisper and Kokoro's model.
 LIVE_DRIVER = MAIN_DRIVER.format(mode="ready").replace(
     'sys.argv = ["bot.py"]',
     """from pipecat.processors.frame_processor import FrameProcessor
@@ -788,11 +787,10 @@ class Service(Passthrough):
             pass
 
 import pipecat.audio.vad.silero, pipecat.processors.audio.vad_processor
-import pipecat.services.kokoro.tts, pipecat.services.whisper.stt
+import pipecat.services.whisper.stt
 pipecat.audio.vad.silero.SileroVADAnalyzer = lambda **kwargs: None
 pipecat.processors.audio.vad_processor.VADProcessor = Passthrough
 pipecat.services.whisper.stt.WhisperSTTServiceMLX = Service
-pipecat.services.kokoro.tts.KokoroTTSService = Service
 sys.argv = ["bot.py"]""",
 )
 
@@ -842,51 +840,29 @@ def test_as_main_exits_promptly_during_a_live_call(bot_factory, how):
     assert any("Client disconnected; ending the session" in line for line in log), log[-20:]
 
 
-def test_every_session_shares_one_kokoro_model(monkeypatch):
-    made = []
-
-    class FakeKokoro:
-        def __init__(self, model_path, voices_path):
-            made.append((model_path, voices_path))
-
-    monkeypatch.setattr(bot, "Kokoro", FakeKokoro)
-    monkeypatch.setattr(bot, "_kokoro_models", {})
-    # Pipecat's Kokoro service builds its model through this name.
-    assert bot.pipecat_kokoro.Kokoro is bot.shared_kokoro
-    first = bot.pipecat_kokoro.Kokoro("m.onnx", "v.bin")
-    second = bot.pipecat_kokoro.Kokoro("m.onnx", "v.bin")
-    assert first is second
-    assert made == [("m.onnx", "v.bin")]
+# --- Kokoro on MLX: one model, the chosen voice, trimmed audio -----------------
 
 
-# --- Phase 3 round 2: the shared, warmed Kokoro model and the start epoch -----
+def padded_speech(seconds: float) -> np.ndarray:
+    """Speech-like audio wrapped in Kokoro's silences: 0.3 s before, 0.4 s after."""
+    audio = np.zeros(int(0.7 * 24000) + int(seconds * 24000), dtype=np.float32)
+    audio[7200 : 7200 + int(seconds * 24000)] = 0.3
+    return audio
 
 
-class NpzKokoro:
-    """Stands in for kokoro_onnx.Kokoro: its voices are a real NumPy NpzFile,
-    like the real class's np.load(voices_path); create() is recorded."""
+class FakeKokoro:
+    """Stands in for mlx-audio's Kokoro model: generate() is recorded and
+    yields `parts` pieces of padded speech, as the real one yields one per
+    chunk of a long sentence."""
 
-    made: list["NpzKokoro"] = []
+    def __init__(self, parts=1):
+        self.parts = parts
+        self.spoken = []
 
-    def __init__(self, model_path, voices_path):
-        import numpy as np
-
-        self.paths = (model_path, voices_path)
-        self.voices = np.load(voices_path)
-        self.created = []
-        NpzKokoro.made.append(self)
-
-    def create(self, text, voice, lang, **kwargs):
-        self.created.append((text, voice, lang))
-
-
-def voices_file(tmp_path, *names) -> Path:
-    import numpy as np
-
-    path = tmp_path / "voices-v1.0.bin"
-    with path.open("wb") as f:
-        np.savez(f, **{name: np.zeros((2, 1, 4), dtype=np.float32) for name in names})
-    return path
+    def generate(self, text, voice, lang_code):
+        self.spoken.append((text, voice, lang_code))
+        for _ in range(self.parts):
+            yield SimpleNamespace(audio=padded_speech(1.0))
 
 
 @pytest.fixture
@@ -897,76 +873,187 @@ def fake_models(monkeypatch, tmp_path):
     monkeypatch.setattr(
         mlx_whisper, "transcribe", lambda audio, **kwargs: transcribed.append(kwargs)
     )
-    NpzKokoro.made = []
-    monkeypatch.setattr(bot, "Kokoro", NpzKokoro)
-    monkeypatch.setattr(bot, "_kokoro_models", {})
-
-    def paths(*voices):
-        return ModelPaths(
-            tmp_path / "whisper", tmp_path / "kokoro-v1.0.onnx", voices_file(tmp_path, *voices)
-        )
-
-    return SimpleNamespace(paths=paths, transcribed=transcribed)
+    kokoro, loaded = FakeKokoro(), []
+    monkeypatch.setattr(bot, "_kokoro", None)
+    monkeypatch.setattr(bot, "load_kokoro", lambda model_dir: loaded.append(model_dir) or kokoro)
+    paths = ModelPaths(kokoro_dir=tmp_path / "kokoro", whisper_dir=tmp_path / "whisper")
+    return SimpleNamespace(paths=paths, transcribed=transcribed, kokoro=kokoro, loaded=loaded)
 
 
-def test_warm_up_speaks_with_af_heart_when_the_voices_file_has_it(fake_models):
-    paths = fake_models.paths("af_bella", "af_heart", "am_adam")
-    bot.warm_up(paths)
-    [kokoro] = NpzKokoro.made
-    assert kokoro.paths == (str(paths.kokoro_model), str(paths.kokoro_voices))
-    assert kokoro.created == [("Ready.", "af_heart", "en-us")]
+@pytest.mark.parametrize("voice, accent", [("af_heart", "a"), ("bf_emma", "b"), ("bm_lewis", "b")])
+def test_warm_up_speaks_in_the_chosen_voice(fake_models, voice, accent):
+    """In the chosen voice, so a British one's pronunciation rules load now,
+    not on the first reply."""
+    bot.warm_up(fake_models.paths, voice)
+    assert fake_models.loaded == [str(fake_models.paths.kokoro_dir)]
+    assert fake_models.kokoro.spoken == [("Ready.", voice, accent)]
     assert fake_models.transcribed == [
-        {"path_or_hf_repo": str(paths.whisper_dir), "language": "en"}
+        {"path_or_hf_repo": str(fake_models.paths.whisper_dir), "language": "en"}
     ]
 
 
-def test_warm_up_falls_back_to_the_first_voice_without_af_heart(fake_models):
-    bot.warm_up(fake_models.paths("bf_emma", "am_adam"))
-    [kokoro] = NpzKokoro.made
-    assert kokoro.created == [("Ready.", "bf_emma", "en-us")]
+def speak(service, text="Sure, I can do that."):
+    async def frames():
+        return [frame async for frame in service.run_tts(text, "ctx-1")]
+
+    return asyncio.run(frames())
 
 
-def test_sessions_get_the_model_warm_up_loaded(fake_models):
-    paths = fake_models.paths("af_heart")
-    bot.warm_up(paths)
-    # What Pipecat's Kokoro service calls for every session.
-    session_model = bot.pipecat_kokoro.Kokoro(str(paths.kokoro_model), str(paths.kokoro_voices))
-    assert session_model is NpzKokoro.made[0]
-    assert len(NpzKokoro.made) == 1
-
-
-def test_pipecat_kokoro_service_uses_the_shared_model(monkeypatch, fake_models):
-    """The real KokoroTTSService, built as build_worker builds it, takes the
-    model warm_up loaded instead of loading its own."""
-    from pipecat.services.kokoro.tts import KokoroTTSService
-    from pipecat.transcriptions.language import Language
-
-    # It would download the real model files if they were missing.
-    monkeypatch.setattr(bot.pipecat_kokoro, "_ensure_model_files", lambda *a: None)
-    paths = fake_models.paths("af_heart")
-    bot.warm_up(paths)
-    services = [
-        KokoroTTSService(
-            model_path=str(paths.kokoro_model),
-            voices_path=str(paths.kokoro_voices),
-            settings=KokoroTTSService.Settings(voice="af_heart", language=Language.EN),
+def test_every_session_speaks_with_the_model_warm_up_loaded(fake_models):
+    bot.warm_up(fake_models.paths, "af_heart")
+    for _ in range(2):  # the window connects, drops, connects again
+        service = bot.MlxKokoroTTSService(
+            model_dir=str(fake_models.paths.kokoro_dir), voice="af_heart"
         )
-        for _ in range(2)
-    ]
-    assert all(service._kokoro is NpzKokoro.made[0] for service in services)
-    assert len(NpzKokoro.made) == 1
+        speak(service)
+    assert fake_models.loaded == [str(fake_models.paths.kokoro_dir)]
+    assert len(fake_models.kokoro.spoken) == 3
 
 
-def test_different_model_files_get_their_own_model(fake_models, tmp_path):
-    paths = fake_models.paths("af_heart")
-    first = bot.shared_kokoro(str(paths.kokoro_model), str(paths.kokoro_voices))
-    other_voices = tmp_path / "other"
-    other_voices.mkdir()
-    second = bot.shared_kokoro(
-        str(paths.kokoro_model), str(voices_file(other_voices, "af_heart"))
+def test_kokoro_service_sends_trimmed_24_khz_16_bit_audio(fake_models):
+    from pipecat.frames.frames import TTSAudioRawFrame
+
+    service = bot.MlxKokoroTTSService(model_dir="/k", voice="bf_emma")
+    [frame] = speak(service, "Cheerio.")
+    assert fake_models.kokoro.spoken == [("Cheerio.", "bf_emma", "b")]
+    assert isinstance(frame, TTSAudioRawFrame)
+    assert (frame.sample_rate, frame.num_channels, frame.context_id) == (24000, 1, "ctx-1")
+    samples = np.frombuffer(frame.audio, dtype=np.int16)
+    assert np.count_nonzero(samples) == 24000  # all of the speech
+    assert samples.max() == round(0.3 * 32767)
+    # Kokoro's padding (7200 samples before, 9600 after) is gone. What is
+    # left is at most half a trim frame plus a step, as with kokoro-onnx.
+    margin = bot.TRIM_FRAME // 2 + bot.TRIM_HOP
+    assert np.argmax(samples != 0) <= margin
+    assert np.argmax(samples[::-1] != 0) <= margin
+
+
+def test_a_long_sentence_is_trimmed_as_a_whole(fake_models):
+    """Kokoro speaks a long sentence in parts. Only the ends are trimmed: the
+    silences between parts are pauses."""
+    fake_models.kokoro.parts = 2
+    audio = bot.kokoro_audio("/k", "A very long sentence.", "af_heart")
+    sound = np.flatnonzero(audio)
+    assert len(sound) == 2 * 24000
+    # The first part's 0.4 s after it and the second's 0.3 s before it.
+    assert np.diff(sound).max() - 1 == int(0.7 * 24000)
+    margin = bot.TRIM_FRAME // 2 + bot.TRIM_HOP
+    assert sound[0] <= margin and len(audio) - 1 - sound[-1] <= margin
+
+
+def test_kokoro_service_reports_a_failure_as_an_error_frame(monkeypatch):
+    from pipecat.frames.frames import ErrorFrame
+
+    def broken(model_dir, text, voice):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(bot, "kokoro_audio", broken)
+    [frame] = speak(bot.MlxKokoroTTSService(model_dir="/k", voice="af_heart"))
+    assert isinstance(frame, ErrorFrame)
+    assert "out of memory" in frame.error
+
+
+def test_trim_silence_cuts_where_kokoro_onnx_cut():
+    """The numbers are what kokoro-onnx's own trim (librosa's) returned for
+    this audio, recorded before kokoro-onnx was removed."""
+    audio = np.zeros(48000, np.float32)
+    audio[10000:30000] = 0.3 * np.sin(np.arange(20000) * 2 * np.pi * 220 / 24000)
+    audio[30000:40000] = 1e-4  # quieter than 60 dB below the tone: silence
+    audio[40000:40100] = 0.05  # a short, quiet sound: kept
+    trimmed = bot.trim_silence(audio)
+    assert np.array_equal(trimmed, audio[9216:41472])
+
+
+def test_hearing_and_speaking_take_turns_on_the_gpu(monkeypatch):
+    """Parakeet, Kokoro and Whisper all hold the same lock while they run."""
+    import mlx_whisper
+
+    ran = []
+
+    def runs_locked(name, result):
+        def run(*args, **kwargs):
+            assert bot._mlx_lock.locked(), f"{name} ran without the MLX lock"
+            ran.append(name)
+            return result
+
+        return run
+
+    monkeypatch.setattr(bot, "_parakeet", "parakeet model")
+    monkeypatch.setattr(bot, "_kokoro", "kokoro model")
+    monkeypatch.setattr(bot, "run_parakeet", runs_locked("parakeet", "text"))
+    monkeypatch.setattr(bot, "run_kokoro", runs_locked("kokoro", np.zeros(1, np.float32)))
+    monkeypatch.setattr(mlx_whisper, "transcribe", runs_locked("whisper", {}))
+    bot.hold_mlx_lock_in_whisper()
+    bot.hold_mlx_lock_in_whisper()  # a second call must not wrap it again
+
+    bot.parakeet_text("/p", np.zeros(4, np.float32))
+    bot.kokoro_audio("/k", "Hi.", "af_heart")
+    mlx_whisper.transcribe(np.zeros(4, np.float32))
+    assert ran == ["parakeet", "kokoro", "whisper"]
+    assert not bot._mlx_lock.locked()
+
+
+def test_refuses_a_voice_it_has_not_downloaded(monkeypatch, capsys, quiet_logger):
+    # mlx-audio would go looking for it on Hugging Face.
+    monkeypatch.setenv("VO_SECRET", SECRET)
+    monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
+    monkeypatch.setenv("VO_KOKORO_VOICE", "zf_xiaobei")  # Chinese, not downloaded
+
+    def no_models(_download, _stt=None):
+        raise AssertionError("must not touch the models")
+
+    monkeypatch.setattr(bot, "ensure_models", no_models)
+    assert asyncio.run(bot.main()) == 2
+    [sent] = events(capsys.readouterr().out)
+    assert sent["event"] == "error" and "'zf_xiaobei'" in sent["text"]
+
+
+def test_pytorch_is_not_installed():
+    # spaCy (under misaki) would load it at every start, and nothing needs it.
+    import importlib.util
+
+    assert importlib.util.find_spec("torch") is None
+    assert importlib.util.find_spec("spacy_curated_transformers") is None
+
+
+# The real Kokoro speaks, with every network connection refused.
+REAL_KOKORO = """
+import json, socket, sys
+def refuse(self, address, *args, **kwargs):
+    raise OSError(f"tried to connect to {address}")
+socket.socket.connect = refuse
+socket.socket.connect_ex = refuse
+
+import models
+from huggingface_hub import hf_hub_download
+try:
+    for name in models.KOKORO_FILES:
+        path = hf_hub_download(models.KOKORO_REPO, name, revision=models.KOKORO_REVISION, local_files_only=True)
+except Exception:
+    sys.exit(3)  # not downloaded on this machine
+import bot
+from pathlib import Path
+kokoro_dir = str(Path(path).parents[1])
+seconds = {voice: len(bot.kokoro_audio(kokoro_dir, text, voice)) / 24000
+           for voice, text in [("af_heart", "Sure, I can do that."), ("bf_emma", "Cheerio.")]}
+print(json.dumps({"seconds": seconds, "loaded": sorted(m for m in ("torch", "transformers") if m in sys.modules)}))
+"""
+
+
+def test_the_real_kokoro_speaks_offline_without_pytorch():
+    result = subprocess.run(
+        [sys.executable, "-c", REAL_KOKORO],
+        cwd=VOICE_DIR,
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
-    assert first is not second
-    assert len(NpzKokoro.made) == 2
+    if result.returncode == 3:
+        pytest.skip("Kokoro is not downloaded: cd voice && uv run python models.py")
+    assert result.returncode == 0, result.stderr[-3000:]
+    report = json.loads(result.stdout.strip().splitlines()[-1])
+    assert report["seconds"]["af_heart"] > 0.8 and report["seconds"]["bf_emma"] > 0.4
+    assert report["loaded"] == []
 
 
 def test_epochs_start_from_the_clock_and_survive_reconnects(monkeypatch, in_process):
@@ -1016,12 +1103,7 @@ def test_turns_end_with_smart_turn_and_wait_for_the_last_words(monkeypatch, ligh
 
     monkeypatch.setattr(bot, "WhisperSTTServiceMLX", RecordingStt)
     monkeypatch.setattr(bot, "ElectronBridge", RecordingBridge)
-    paths = SimpleNamespace(
-        whisper_dir=Path("/w"),
-        kokoro_model=Path("/k"),
-        kokoro_voices=Path("/v"),
-        parakeet_dir=None,
-    )
+    paths = SimpleNamespace(whisper_dir=Path("/w"), kokoro_dir=Path("/k"), parakeet_dir=None)
     bot.build_worker(object(), paths, "af_heart", SimpleNamespace())
 
     assert made["stt"]["ttfs_p99_latency"] == bot.STT_WAIT_SECS >= 3.0
@@ -1052,12 +1134,7 @@ def test_build_worker_uses_parakeet_when_its_folder_is_set(monkeypatch, light_pi
     monkeypatch.setattr(bot, "ParakeetSTTService", RecordingParakeet)
     monkeypatch.setattr(bot, "WhisperSTTServiceMLX", NoWhisper)
     monkeypatch.setattr(bot, "ElectronBridge", lambda control, **kwargs: Passthrough())
-    paths = SimpleNamespace(
-        whisper_dir=None,
-        parakeet_dir=Path("/p"),
-        kokoro_model=Path("/k"),
-        kokoro_voices=Path("/v"),
-    )
+    paths = SimpleNamespace(whisper_dir=None, parakeet_dir=Path("/p"), kokoro_dir=Path("/k"))
     bot.build_worker(object(), paths, "af_heart", SimpleNamespace())
 
     assert made["stt"] == {"model_dir": "/p", "ttfs_p99_latency": bot.STT_WAIT_SECS}
@@ -1068,15 +1145,14 @@ def test_warm_up_loads_parakeet_when_its_folder_is_set(monkeypatch, fake_models)
     monkeypatch.setattr(
         bot, "parakeet_text", lambda model_dir, audio: heard.append((model_dir, audio))
     )
-    whisper = fake_models.paths("af_heart")
-    paths = ModelPaths(None, whisper.kokoro_model, whisper.kokoro_voices, Path("/p"))
-    bot.warm_up(paths)
+    paths = ModelPaths(kokoro_dir=fake_models.paths.kokoro_dir, parakeet_dir=Path("/p"))
+    bot.warm_up(paths, "af_heart")
 
     [(model_dir, audio)] = heard
     assert model_dir == "/p"
     assert audio.dtype == np.float32 and audio.shape == (16000,) and not audio.any()
     assert fake_models.transcribed == []  # mlx_whisper.transcribe was never called
-    assert NpzKokoro.made[0].created == [("Ready.", "af_heart", "en-us")]
+    assert fake_models.kokoro.spoken == [("Ready.", "af_heart", "a")]
 
 
 def test_parakeet_text_loads_the_model_once(monkeypatch):

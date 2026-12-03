@@ -16,7 +16,9 @@ It prints one JSON event per line on stdout, prefixed with "VO ":
 It exits when stdin closes, so it never outlives the app that started it.
 
 Pipeline:
-  WebRTC in -> Silero VAD -> Parakeet or Whisper (MLX) -> ElectronBridge -> Kokoro -> WebRTC out
+  WebRTC in -> Silero VAD -> Parakeet or Whisper -> ElectronBridge -> Kokoro -> WebRTC out
+Parakeet, Whisper and Kokoro all run on the Mac's GPU through MLX, one job at
+a time.
 ElectronBridge (electron_bridge.py) decides when the user's turn ends, sends
 the transcript to Electron main over the control WebSocket, and speaks the
 reply sentences Electron sends back. When you start speaking it broadcasts an
@@ -26,9 +28,9 @@ still queued, and tells Electron to interrupt the orchestrator.
 
 import os
 
-# Nothing may leave this machine. onnxruntime (used by Silero VAD and Kokoro)
-# otherwise sends usage telemetry to Microsoft; Hugging Face sends some on
-# downloads. Set before those libraries are imported.
+# Nothing may leave this machine. onnxruntime (used by Silero VAD) otherwise
+# sends usage telemetry to Microsoft; Hugging Face sends some on downloads.
+# Set before those libraries are imported.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 os.environ["DO_NOT_TRACK"] = "1"
@@ -39,23 +41,22 @@ import signal
 import sys
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
-import pipecat.services.kokoro.tts as pipecat_kokoro
 from aiohttp import web
-from kokoro_onnx import Kokoro
 from loguru import logger
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import TranscriptionFrame
+from pipecat.frames.frames import ErrorFrame, TranscriptionFrame, TTSAudioRawFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.audio.vad_processor import VADProcessor
-from pipecat.services.kokoro.tts import KokoroTTSService
-from pipecat.services.settings import STTSettings
+from pipecat.services.settings import STTSettings, TTSSettings
 from pipecat.services.stt_service import SegmentedSTTService
+from pipecat.services.tts_service import TTSService
 from pipecat.services.whisper.stt import WhisperSTTServiceMLX
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import TransportParams
@@ -68,7 +69,16 @@ from pipecat.utils.time import time_now_iso8601
 from pipecat.workers.runner import WorkerRunner
 
 from electron_bridge import Control, ElectronBridge
-from models import DEFAULT_STT, PARAKEET_REPO, STT_MODELS, ModelError, ModelPaths, ensure_models
+from models import (
+    DEFAULT_STT,
+    KOKORO_REPO,
+    KOKORO_VOICES,
+    PARAKEET_REPO,
+    STT_MODELS,
+    ModelError,
+    ModelPaths,
+    ensure_models,
+)
 from server import create_app
 
 # Speech must last this long before it counts as the user talking (and
@@ -133,11 +143,7 @@ def build_worker(
             ],
         )
     )
-    tts = KokoroTTSService(
-        model_path=str(paths.kokoro_model),
-        voices_path=str(paths.kokoro_voices),
-        settings=KokoroTTSService.Settings(voice=voice, language=Language.EN),
-    )
+    tts = MlxKokoroTTSService(model_dir=str(paths.kokoro_dir), voice=voice)
     pipeline = Pipeline([transport.input(), vad, stt, bridge, tts, transport.output()])
     worker = PipelineWorker(
         pipeline,
@@ -158,28 +164,12 @@ def build_worker(
     return worker
 
 
-_kokoro_models: dict[tuple[str, str], Kokoro] = {}
-
-
-def shared_kokoro(model_path: str, voices_path: str) -> Kokoro:
-    """One Kokoro model for the whole process.
-
-    Pipecat's Kokoro service loads its own model for every WebRTC session, and
-    a fresh model speaks its first sentence about twice as slowly. Sharing one
-    that warm_up() has already used keeps the first reply quick and saves the
-    memory of a second copy during reconnects.
-    """
-    key = (model_path, voices_path)
-    if key not in _kokoro_models:
-        _kokoro_models[key] = Kokoro(model_path, voices_path)
-    return _kokoro_models[key]
-
-
-pipecat_kokoro.Kokoro = shared_kokoro
-
+# One MLX job at a time. Hearing (Parakeet or Whisper) and speaking (Kokoro)
+# share the GPU, and the user talking over a reply runs both at once. At
+# worst, hearing waits for the sentence being voiced (well under a second).
+_mlx_lock = threading.Lock()
 
 _parakeet = None
-_parakeet_lock = threading.Lock()
 
 
 def load_parakeet(model_dir: str):
@@ -210,7 +200,7 @@ def parakeet_text(model_dir: str, audio: np.ndarray) -> str:
     """Transcribe 16 kHz float32 audio with the one Parakeet model of this
     process, loading it on first use. One call at a time."""
     global _parakeet
-    with _parakeet_lock:
+    with _mlx_lock:
         if _parakeet is None:
             _parakeet = load_parakeet(model_dir)
         return run_parakeet(_parakeet, audio)
@@ -240,12 +230,144 @@ class ParakeetSTTService(SegmentedSTTService):
             yield TranscriptionFrame(text, self._user_id, time_now_iso8601(), None)
 
 
-def warm_up(paths: ModelPaths) -> None:
-    """Load the speech model and Kokoro once, so the first turn doesn't wait
-    for them."""
+def hold_mlx_lock_in_whisper() -> None:
+    """Make every Whisper transcription hold the MLX lock.
+
+    Pipecat's Whisper service calls mlx_whisper.transcribe from a thread of
+    its own, so the lock goes around that function. Done only when Whisper is
+    chosen: importing mlx_whisper takes over a second.
+    """
+    import mlx_whisper
+
+    transcribe = mlx_whisper.transcribe
+    if getattr(transcribe, "holds_mlx_lock", False):
+        return  # already wrapped; a second wrap would wait on itself
+
+    def locked(*args, **kwargs):
+        with _mlx_lock:
+            return transcribe(*args, **kwargs)
+
+    locked.holds_mlx_lock = True
+    mlx_whisper.transcribe = locked
+
+
+KOKORO_SAMPLE_RATE = 24000
+# Kokoro pads every sentence with about 0.3 s of silence before it and up to
+# 0.5 s after. Left in, each reply would start 0.3 s late and sentences would
+# drift apart. It is cut the way kokoro-onnx (used before) cut it, with
+# librosa's trim: 2048-sample frames every 512 samples, and a frame more than
+# 60 dB quieter than the loudest one counts as silence.
+TRIM_TOP_DB = 60
+TRIM_FRAME = 2048
+TRIM_HOP = 512
+
+
+def trim_silence(audio: np.ndarray) -> np.ndarray:
+    """Cut the silence before the first sound and after the last one."""
+    padded = np.pad(audio, TRIM_FRAME // 2)
+    frames = np.lib.stride_tricks.sliding_window_view(padded, TRIM_FRAME)[::TRIM_HOP]
+    level = np.maximum(np.sqrt(np.mean(np.square(frames, dtype=np.float32), axis=-1)), 1e-5)
+    loud = np.flatnonzero(level > level.max() * 10 ** (-TRIM_TOP_DB / 20))
+    if loud.size == 0:
+        return audio[:0]
+    return audio[loud[0] * TRIM_HOP : min(len(audio), (loud[-1] + 1) * TRIM_HOP)]
+
+
+_kokoro = None
+
+
+def load_kokoro(model_dir: str):
+    """Load Kokoro from its local snapshot folder (never asks the Hub). Its
+    voices load from the folder's voices/ subfolder."""
+    import mlx.core as mx
+    from mlx_audio.tts.utils import load_model
+
+    # A Path, so mlx-audio never treats it as a Hub repo name. The type is
+    # named because mlx-audio otherwise guesses it from the folder's name,
+    # which in the Hugging Face cache is a commit hash.
+    model = load_model(Path(model_dir), model_type="kokoro")
+    # As with Parakeet: evaluated here, the weights work from any thread.
+    mx.eval(model.parameters())
+    return model
+
+
+def run_kokoro(model, text: str, voice: str) -> np.ndarray:
+    import mlx.core as mx
+
+    # The voice's first letter is its accent: a(merican) or b(ritish).
+    lang_code = "b" if voice.startswith("b") else "a"
+    parts = [
+        np.array(result.audio, dtype=np.float32).reshape(-1)
+        for result in model.generate(text, voice=voice, lang_code=lang_code)
+    ]
+    mx.clear_cache()  # as with Parakeet: MLX would keep freed buffers
+    if not parts:
+        return np.zeros(0, dtype=np.float32)
+    # Trimmed as a whole: a long sentence comes in parts, and the short
+    # silences between them are pauses worth keeping.
+    return trim_silence(np.concatenate(parts))
+
+
+def kokoro_audio(model_dir: str, text: str, voice: str) -> np.ndarray:
+    """Speak text with the one Kokoro model of this process, loading it on
+    first use. Returns 24 kHz float32 audio. One MLX job at a time."""
+    global _kokoro
+    with _mlx_lock:
+        if _kokoro is None:
+            _kokoro = load_kokoro(model_dir)
+        return run_kokoro(_kokoro, text, voice)
+
+
+class MlxKokoroTTSService(TTSService):
+    """Kokoro on MLX through mlx-audio, built like Pipecat's KokoroTTSService
+    (which runs Kokoro through onnxruntime on the CPU, about 3x slower to
+    start speaking).
+
+    Each sentence is spoken in full in one worker thread, then sent on as one
+    audio frame. Stepping mlx-audio's generator from changing threads would
+    risk the cross-thread MLX failure load_parakeet() describes.
+    """
+
+    def __init__(self, *, model_dir: str, voice: str, **kwargs):
+        super().__init__(
+            push_start_frame=True,
+            push_stop_frames=True,
+            sample_rate=KOKORO_SAMPLE_RATE,
+            settings=TTSSettings(model=KOKORO_REPO, voice=voice, language=None),
+            **kwargs,
+        )
+        self._model_dir = model_dir
+        self._voice = voice
+
+    def can_generate_metrics(self) -> bool:
+        return True
+
+    async def run_tts(self, text: str, context_id: str):
+        try:
+            await self.start_tts_usage_metrics(text)
+            audio = await asyncio.to_thread(kokoro_audio, self._model_dir, text, self._voice)
+            await self.stop_ttfb_metrics()
+            if audio.size:
+                yield TTSAudioRawFrame(
+                    audio=(np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16).tobytes(),
+                    sample_rate=KOKORO_SAMPLE_RATE,
+                    num_channels=1,
+                    context_id=context_id,
+                )
+        except Exception as e:
+            yield ErrorFrame(error=f"Kokoro could not speak: {e}")
+        finally:
+            await self.stop_ttfb_metrics()
+
+
+def warm_up(paths: ModelPaths, voice: str) -> None:
+    """Load the speech-to-text model and Kokoro once, so the first turn
+    doesn't wait for them. Kokoro speaks in the chosen voice: a British one
+    loads its own pronunciation rules on first use."""
     if paths.parakeet_dir:
         parakeet_text(str(paths.parakeet_dir), np.zeros(16000, dtype=np.float32))
     else:
+        hold_mlx_lock_in_whisper()
         import mlx_whisper
 
         mlx_whisper.transcribe(
@@ -253,9 +375,7 @@ def warm_up(paths: ModelPaths) -> None:
             path_or_hf_repo=str(paths.whisper_dir),
             language="en",
         )
-    kokoro = shared_kokoro(str(paths.kokoro_model), str(paths.kokoro_voices))
-    voice = "af_heart" if "af_heart" in kokoro.voices else kokoro.voices.files[0]
-    kokoro.create("Ready.", voice=voice, lang="en-us")
+    kokoro_audio(str(paths.kokoro_dir), "Ready.", voice)
 
 
 def watch_for_exit() -> asyncio.Event:
@@ -319,6 +439,10 @@ async def main() -> int:
     if stt not in STT_MODELS:
         emit("error", text=f"VO_STT must be parakeet or whisper, not {stt!r}.")
         return 2
+    if voice not in KOKORO_VOICES:
+        # mlx-audio would try to fetch an unknown voice from Hugging Face.
+        emit("error", text=f"VO_KOKORO_VOICE must be an English Kokoro voice, not {voice!r}.")
+        return 2
 
     logger.remove()
     logger.add(sys.stderr, level=os.environ.get("VO_LOG_LEVEL", "INFO"))
@@ -344,7 +468,7 @@ async def main() -> int:
         emit("error", text=text)
         return 1
     emit("status", text="Loading speech models…")
-    await asyncio.to_thread(warm_up, paths)
+    await asyncio.to_thread(warm_up, paths, voice)
 
     sessions: set[asyncio.Task] = set()
     control = Control(start_epoch=int(time.time() * 1000))

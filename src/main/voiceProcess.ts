@@ -142,20 +142,27 @@ export class VoiceProcess extends EventEmitter {
     this.setState({ status: 'starting', text: 'Starting the voice process…' });
     const spawnFn = this.opts.spawnFn ?? spawn;
     const stt = this.opts.speechToText?.();
-    const child = spawnFn(uv, ['run', '--frozen', 'python', 'bot.py'], {
-      cwd: this.opts.voiceDir,
-      env: {
-        ...voiceEnv(
-          this.secret,
-          this.opts.allowedOrigin,
-          this.opts.kokoroVoice,
-        ),
-        ...(stt ? { VO_STT: stt } : {}),
+    // --exact also removes packages the lock no longer lists. Without it, an
+    // environment set up from an older lock keeps them: PyTorch, left over,
+    // would be loaded at every start (spaCy uses it whenever it is there).
+    const child = spawnFn(
+      uv,
+      ['run', '--frozen', '--exact', 'python', 'bot.py'],
+      {
+        cwd: this.opts.voiceDir,
+        env: {
+          ...voiceEnv(
+            this.secret,
+            this.opts.allowedOrigin,
+            this.opts.kokoroVoice,
+          ),
+          ...(stt ? { VO_STT: stt } : {}),
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // Its own process group, so a forced stop reaches Python under uv.
+        detached: true,
       },
-      stdio: ['pipe', 'pipe', 'pipe'],
-      // Its own process group, so a forced stop reaches Python under uv.
-      detached: true,
-    });
+    );
     this.child = child;
 
     createInterface({ input: child.stdout! }).on('line', (line) =>

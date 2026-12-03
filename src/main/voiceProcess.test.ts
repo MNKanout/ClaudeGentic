@@ -209,7 +209,7 @@ describe('VoiceProcess', () => {
     const { voice, calls } = makeProcess();
     const { command, args, options } = calls[0];
     expect(command).toBe('/bin/uv');
-    expect(args).toEqual(['run', '--frozen', 'python', 'bot.py']);
+    expect(args).toEqual(['run', '--frozen', '--exact', 'python', 'bot.py']);
     expect(args.join(' ')).not.toContain(voice.secret);
     expect(options.cwd).toBe('/app/voice');
     expect(options.env.VO_SECRET).toBe(voice.secret);

@@ -79,7 +79,7 @@ export function voiceEnv(
     VO_ALLOWED_ORIGIN: allowedOrigin,
     VO_PORT: '0',
     ...(kokoroVoice ? { VO_KOKORO_VOICE: kokoroVoice } : {}),
-    // Nothing may leave the Mac: onnxruntime (Silero VAD, Kokoro) would
+    // Nothing may leave the Mac: onnxruntime (Silero VAD) would
     // otherwise send usage telemetry to Microsoft. bot.py sets these too.
     ORT_DISABLE_TELEMETRY: '1',
     HF_HUB_DISABLE_TELEMETRY: '1',

@@ -17,7 +17,7 @@ A personal Mac app for talking to an orchestrator that starts and checks Claude 
 
 ## First run
 
-Install the app's packages, then set up the voice process and download its speech models (Parakeet TDT 0.6b v3 for MLX, about 2.5 GB, and Kokoro-82M, about 0.36 GB) from Hugging Face. `uv run python models.py whisper` downloads the earlier Whisper large-v3-turbo model (about 1.6 GB) instead. This takes a few minutes, once:
+Install the app's packages, then set up the voice process and download its speech models (Parakeet TDT 0.6b v3 for MLX, about 2.5 GB, and Kokoro-82M for MLX, about 0.34 GB) from Hugging Face. `uv run python models.py whisper` downloads the earlier Whisper large-v3-turbo model (about 1.6 GB) instead. This takes a few minutes, once:
 
 ```bash
 npm install

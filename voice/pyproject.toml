@@ -1,13 +1,25 @@
 [project]
 name = "voice-orchestrator-voice"
 version = "0.1.0"
-description = "Local voice process for ClaudeGentic: Pipecat pipeline with Parakeet or Whisper (MLX) and Kokoro"
+description = "Local voice process for ClaudeGentic: Pipecat pipeline with Parakeet or Whisper and Kokoro, all on MLX"
 requires-python = ">=3.12,<3.13"
 # Pipecat's Whisper module imports faster-whisper even for the MLX service,
 # so the `whisper` extra is needed too; its own models are never downloaded.
 dependencies = [
-  "pipecat-ai[webrtc,mlx-whisper,whisper,kokoro]==1.16.0",
+  "pipecat-ai[webrtc,mlx-whisper,whisper]==1.16.0",
   "parakeet-mlx==0.7.0",
+  # Kokoro text to speech on MLX, and misaki, which turns text into the
+  # sounds Kokoro speaks. misaki's English parts are listed one by one:
+  # misaki[en] adds a spaCy plugin that loads transformers at every start,
+  # for a spaCy model the app never uses.
+  "mlx-audio==0.6.9",
+  "misaki==0.9.4",
+  "espeakng-loader==0.2.4",
+  "num2words==0.5.14",
+  "phonemizer-fork==3.3.2",
+  "spacy==3.8.18",
+  # The spaCy model misaki uses. Without it, misaki downloads it at first use.
+  "en_core_web_sm",
 ]
 
 [dependency-groups]
@@ -15,6 +27,13 @@ dev = ["pytest>=8"]
 
 [tool.uv]
 package = false
+# mlx-whisper lists PyTorch (566 MB), which only its model converter uses; the
+# app never converts models. Installed, it would also be loaded at every start
+# by spaCy's maths library (thinc), which uses PyTorch whenever it is there.
+override-dependencies = ["torch; sys_platform == 'never'"]
+
+[tool.uv.sources]
+en_core_web_sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

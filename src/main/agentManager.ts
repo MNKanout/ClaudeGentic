@@ -219,7 +219,8 @@ export type ModeSettings = {
   rules?: (cwd: string) => Rules;
   // Why Claude's settings for an agent in `cwd` could bill something other
   // than the Max plan (undefined: they can't).
-  billing?: (cwd: string) => string | undefined;
+  // `local`: the agent runs on a local model (see paidSettings).
+  billing?: (cwd: string, local: boolean) => string | undefined;
   // How many agents may run at once. Read at every start, so a change in
   // Settings applies to the next agent.
   maxAgents?: () => number;
@@ -335,7 +336,7 @@ export class AgentManager extends EventEmitter {
   private claudeConfigDir?: string;
   private leavesExemptDir: string | null | undefined;
   private rules: (cwd: string) => Rules;
-  private billing: (cwd: string) => string | undefined;
+  private billing: (cwd: string, local: boolean) => string | undefined;
   private maxAgents: () => number;
   private agentModel: () => string | undefined;
   private agentEffort: () => EffortLevel | undefined;
@@ -373,8 +374,12 @@ export class AgentManager extends EventEmitter {
       ((cwd) => settingsRules(cwd, undefined, this.claudeConfigDir));
     this.billing =
       settings.billing ??
-      ((cwd) =>
-        paidSettings(settingsFiles(cwd, undefined, this.claudeConfigDir)));
+      ((cwd, local) =>
+        paidSettings(
+          settingsFiles(cwd, undefined, this.claudeConfigDir),
+          undefined,
+          { local },
+        ));
     this.maxAgents = settings.maxAgents ?? (() => DEFAULT_MAX_AGENTS);
     this.agentModel = settings.agentModel ?? (() => undefined);
     this.agentEffort = settings.agentEffort ?? (() => undefined);
@@ -851,7 +856,7 @@ export class AgentManager extends EventEmitter {
     // program, outside the sandbox, and a project's .mcp.json is a file an
     // agent can write for the next agent in that folder to start.
     // Never start a session whose settings could bill a paid backend.
-    const risk = this.billing(cwd);
+    const risk = this.billing(cwd, Boolean(agent.local));
     if (risk) throw new Error(risk);
     const { deny, ask } = this.rules(cwd);
     // The user's allowed plugins: their skills, agents, hooks and tool
@@ -1022,8 +1027,11 @@ export class AgentManager extends EventEmitter {
     const id = project;
     this.adoptName(id, kept.name);
     const activity = settleWaiting(kept.activity).slice(-MAX_ACTIVITY);
-    const { mode, source } = this.modeOf(id);
+    // A local lead never runs in Auto (start() does the same): there is no
+    // agent yet for modeOf to see that it's local.
     const local = this.localModel(project);
+    const own = this.modeOf(id);
+    const { mode, source } = local ? noAutoLocally(own) : own;
     const model = local
       ? local.model
       : (this.modelOverrides.get(id) ?? this.agentModel());

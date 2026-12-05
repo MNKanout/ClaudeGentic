@@ -327,16 +327,20 @@ function commandMenu(): SlashCommandView[] | undefined {
   return agent ? manager?.commandsFor(agent.id) : undefined;
 }
 
+// The models to pick from, in the menus and in the orchestrator's tools:
+// in Local mode the local model only.
+function modelChoices(): ModelOption[] {
+  const local = localBackend(config);
+  if (local)
+    return [{ id: local.model, name: `Local · ${local.model}`, efforts: [] }];
+  return availableModels.length > 0 ? availableModels : fallbackModels();
+}
+
 function state(): AppState {
   const modelCfg = modelConfig(config);
   const commandList = commandMenu();
-  // In Local mode every Model menu has the local model only.
   const local = localBackend(config);
-  const models = local
-    ? [{ id: local.model, name: `Local · ${local.model}`, efforts: [] }]
-    : availableModels.length > 0
-      ? availableModels
-      : fallbackModels();
+  const models = modelChoices();
   const settingsModels = local
     ? { orchestratorModel: local.model, agentModel: local.model }
     : {
@@ -559,7 +563,7 @@ async function startCore(): Promise<void> {
     manager,
     projects,
     TEST_MODE ? ['vo-sandbox'] : undefined,
-    () => (availableModels.length > 0 ? availableModels : fallbackModels()),
+    modelChoices,
     openChat,
     // While it answers a lead's report, it may tell the user, never act.
     () => orchestrator?.currentTurn() !== 'report',

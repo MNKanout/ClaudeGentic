@@ -156,6 +156,18 @@ const PAID_KEYS = [
 // standalone login directory.
 const PAID_ENV =
   /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CONFIG_DIR$|CLAUDE_CODE_OAUTH_TOKEN$|AWS_BEARER_TOKEN_BEDROCK$)/;
+// A proxy for a session's requests. On a local model they are plain http,
+// so a proxy would read every prompt, file and tool result.
+const PROXY_ENV = /^(https?|all|no)_proxy$/i;
+// What keeps a local session's own traffic (usage events, error reports,
+// feature flags) off Anthropic's and other hosts: Claude Code sends it
+// there whatever the base URL is.
+const LOCAL_QUIET_ENV: Record<string, string> = {
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  DISABLE_TELEMETRY: '1',
+  DISABLE_ERROR_REPORTING: '1',
+  DO_NOT_TRACK: '1',
+};
 
 // The settings files Claude Code reads for a session in `cwd` (or only the
 // managed one and optional standalone claudeDir, for a session that loads no
@@ -184,9 +196,14 @@ export function settingsFiles(
 
 // Why these settings could bill something other than the Max plan, or
 // undefined if they can't. Only key names are reported, never values.
+//
+// With `local` (a session on a local model) also a proxy, or turning back
+// on what localModelEnv turns off: either would take the session's traffic
+// off this Mac.
 export function paidSettings(
   files: string[],
   read: (file: string) => string = (file) => readFileSync(file, 'utf8'),
+  options?: { local?: boolean },
 ): string | undefined {
   for (const file of files) {
     let text: string;
@@ -213,6 +230,16 @@ export function paidSettings(
       const name = Object.keys(env).find((k) => PAID_ENV.test(k));
       if (name)
         return `${file} sets ${name} in "env", which could make Claude bill something other than your Max plan. Remove it to use this app.`;
+      const offMac =
+        options?.local &&
+        Object.entries(env).find(
+          ([k, v]) =>
+            PROXY_ENV.test(k) ||
+            (Object.hasOwn(LOCAL_QUIET_ENV, k) &&
+              String(v) !== LOCAL_QUIET_ENV[k]),
+        )?.[0];
+      if (offMac)
+        return `${file} sets ${offMac} in "env", which could send a local model's work off this Mac. Remove it to use Local mode.`;
     }
   }
   return undefined;
@@ -328,7 +355,9 @@ export function isLoopbackUrl(url: string): boolean {
 // background calls never ask the local server for a Claude model. Its context
 // too: Claude Code doesn't know the model, so it would assume a window of a
 // million tokens and never compact before LM Studio refused the request.
-// Throws for an endpoint off this Mac or an id that isn't one.
+// No proxy, and none of Claude Code's own traffic to other hosts: nothing
+// leaves this Mac. Throws for an endpoint off this Mac or an id that isn't
+// one.
 export function localModelEnv(
   base: Record<string, string>,
   local: LocalModel,
@@ -339,8 +368,15 @@ export function localModelEnv(
     );
   if (!LOCAL_MODEL_ID.test(local.model))
     throw new Error(`Stopped: "${local.model}" is not a local model id.`);
+  // Straight to the local server: no proxy in between (see PROXY_ENV).
+  const direct = Object.fromEntries(
+    Object.entries(base).filter(([key]) => !PROXY_ENV.test(key)),
+  );
   return {
-    ...base,
+    ...direct,
+    NO_PROXY: '*',
+    no_proxy: '*',
+    ...LOCAL_QUIET_ENV,
     ANTHROPIC_BASE_URL: local.url,
     ANTHROPIC_AUTH_TOKEN: LOCAL_TOKEN,
     ANTHROPIC_DEFAULT_OPUS_MODEL: local.model,

@@ -5276,6 +5276,41 @@ describe('AgentManager in Local mode', () => {
     expect(sessions[0].modes).toContain('acceptEdits');
   });
 
+  it('shows a restored local chat in Manual, not Auto', () => {
+    const store = {
+      key: 'tiny',
+      load: (): KeptThread => ({
+        activity: [{ kind: 'result', text: 'done', time: 1 }],
+      }),
+      save: () => {},
+      folder: () => '/dev/tiny',
+    };
+    const { queryFn } = fakeQuery();
+    const manager = new AgentManager(
+      queryFn,
+      settings({ globalMode: 'auto', history: () => store }),
+    );
+    expect(manager.restore('tiny')).toBe(true);
+    expect(manager.get('tiny')!.mode).toBe('manual');
+  });
+
+  it("checks a local agent's settings for traffic off this Mac", async () => {
+    const billing = vi.fn((_cwd: string, local: boolean): string | undefined =>
+      local ? 'sets HTTPS_PROXY' : undefined,
+    );
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings({ billing }));
+    // The local one is stopped before any session starts.
+    expect(() => manager.start('tiny', '/dev/tiny', 'task')).toThrow(
+      'HTTPS_PROXY',
+    );
+    manager.start('billing', '/dev/billing', 'task');
+    await tick();
+    expect(billing).toHaveBeenCalledWith('/dev/tiny', true);
+    expect(billing).toHaveBeenCalledWith('/dev/billing', false);
+    expect(sessions).toHaveLength(1);
+  });
+
   it('asks no plan limits of a local session', async () => {
     const { queryFn, sessions } = fakeQuery();
     const refresh = vi.fn(async () => {});

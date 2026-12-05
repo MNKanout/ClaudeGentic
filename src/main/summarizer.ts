@@ -34,7 +34,11 @@ export class Summarizer {
     private model = 'haiku',
     // Settings that would bill something other than the user's subscription.
     private billing: () => string | undefined = () =>
-      paidSettings(settingsFiles(undefined, undefined, claudeConfigDir)),
+      paidSettings(
+        settingsFiles(undefined, undefined, claudeConfigDir),
+        undefined,
+        { local: Boolean(this.local) },
+      ),
     // Local mode: the local model (LM Studio, this Mac only) instead.
     private local?: LocalModel,
   ) {}

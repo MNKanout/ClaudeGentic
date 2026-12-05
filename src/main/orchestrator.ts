@@ -133,6 +133,8 @@ export class Orchestrator extends EventEmitter {
       (() =>
         paidSettings(
           settingsFiles(undefined, undefined, this.claudeConfigDir),
+          undefined,
+          { local: Boolean(this.local) },
         ));
   }
 

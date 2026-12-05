@@ -66,6 +66,34 @@ describe('paidSettings', () => {
     expect(reason).not.toContain('x-value');
   });
 
+  it.each([
+    ['HTTPS_PROXY', 'http://proxy.example.com:8080'],
+    ['http_proxy', 'http://proxy.example.com:8080'],
+    ['ALL_PROXY', 'socks5://proxy.example.com'],
+    ['NO_PROXY', 'example.com'],
+    ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '0'],
+    ['DISABLE_TELEMETRY', ''],
+    ['DO_NOT_TRACK', 'false'],
+  ])(
+    'refuses %s in "env" for a local session, and only for one',
+    (name, value) => {
+      const read = reader({ s: JSON.stringify({ env: { [name]: value } }) });
+      const reason = paidSettings(['s'], read, { local: true })!;
+      expect(reason).toContain(name);
+      expect(reason).toContain('off this Mac');
+      expect(paidSettings(['s'], read)).toBeUndefined();
+    },
+  );
+
+  it('lets a local session keep its own traffic off, as it is', () => {
+    const read = reader({
+      s: JSON.stringify({
+        env: { DISABLE_TELEMETRY: '1', NODE_ENV: 'dev', toString: 'x' },
+      }),
+    });
+    expect(paidSettings(['s'], read, { local: true })).toBeUndefined();
+  });
+
   it('refuses a file it cannot parse (fails closed) without quoting it', () => {
     const read = reader({ s: '{"apiKeyHelper": "sk-secret' });
     const reason = paidSettings(['s'], read)!;
@@ -237,13 +265,18 @@ describe('local models: this Mac only, dummy token only', () => {
     expect(isLoopbackUrl(url)).toBe(false);
   });
 
-  it('adds only the endpoint, the dummy token, the model for every role and its context', () => {
+  it('adds only the endpoint, the dummy token, the model for every role, its context and no traffic off this Mac', () => {
     const base = cleanEnv({
       PATH: '/usr/bin',
       ANTHROPIC_API_KEY: 'sk-ant-real',
       ANTHROPIC_AUTH_TOKEN: 'real-token',
       ANTHROPIC_BASE_URL: 'https://gateway.example.com',
       CLAUDE_CODE_OAUTH_TOKEN: 'oauth',
+      // A proxy would read the plain-http requests to LM Studio.
+      HTTPS_PROXY: 'http://proxy.example.com:8080',
+      http_proxy: 'http://proxy.example.com:8080',
+      ALL_PROXY: 'socks5://proxy.example.com',
+      NO_PROXY: 'example.com',
     });
     const env = localModelEnv(base, {
       url: 'http://localhost:1234',
@@ -262,6 +295,15 @@ describe('local models: this Mac only, dummy token only', () => {
       // million tokens and never compacts before LM Studio refuses.
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096',
+      // Straight to LM Studio, never through a proxy.
+      NO_PROXY: '*',
+      no_proxy: '*',
+      // Claude Code's usage events, error reports and feature flags go to
+      // Anthropic's hosts whatever the base URL: kept off.
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1',
+      DO_NOT_TRACK: '1',
     });
     expect(LOCAL_TOKEN).toBe('lmstudio');
   });

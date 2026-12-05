@@ -21,13 +21,6 @@ import type {
 import { MINI_BOSS } from '../shared/agentLook';
 import { moreLabel, shownHelpers, workingOn } from './helperList';
 import {
-  localLabel,
-  localOptions,
-  localValue,
-  pickLocal,
-  useLocalModels,
-} from './localModels';
-import {
   AlertIcon,
   MessageIcon,
   SlidersIcon,
@@ -137,27 +130,18 @@ export function AgentCard({
     );
   };
 
-  // A local agent's model is LM Studio's, listed apart from Claude's.
-  const models = withCurrentModel(
-    availableModels,
-    agent.local ? undefined : agent.model,
-  );
-  const localModels = useLocalModels(showControls && !stopped);
+  const models = withCurrentModel(availableModels, agent.model);
   const resolvedAgentModel = agent.model
     ? (findModelOption(models, agent.model)?.id ?? agent.model)
     : undefined;
   const resolvedDefaultModel = defaultModel
     ? (findModelOption(models, defaultModel)?.id ?? defaultModel)
     : undefined;
-  const modelValue = agent.local
-    ? localValue(agent.local)
-    : resolvedAgentModel === resolvedDefaultModel
+  const modelValue =
+    resolvedAgentModel === resolvedDefaultModel
       ? INHERIT
       : (resolvedAgentModel ?? INHERIT);
-  // A local model takes no effort (Thinking is hidden).
-  const efforts = agent.local
-    ? []
-    : supportedEffortsFor(models, resolvedAgentModel);
+  const efforts = supportedEffortsFor(models, resolvedAgentModel);
   const usableDefaultEffort =
     defaultEffort && efforts.includes(defaultEffort)
       ? defaultEffort
@@ -174,14 +158,11 @@ export function AgentCard({
     resolvedAgentModel ?? resolvedDefaultModel ?? agent.activeModel;
   const effectiveEffort =
     efforts.length > 0 ? (safeAgentEffort ?? usableDefaultEffort) : undefined;
-  const modelMetaLabel = agent.local
-    ? localLabel(agent.local)
-    : effectiveModelId
-      ? modelDisplayName(models, effectiveModelId)
-      : undefined;
+  const modelMetaLabel = effectiveModelId
+    ? modelDisplayName(models, effectiveModelId)
+    : undefined;
 
   const changeModel = (value: string) => {
-    if (pickLocal(agent, value, INHERIT)) return;
     const nextModel = value === INHERIT ? undefined : value;
     const effectiveModel = nextModel ?? defaultModel;
     const nextEfforts = supportedEffortsFor(models, effectiveModel);
@@ -453,7 +434,6 @@ export function AgentCard({
                     value: model.id,
                     label: modelLabel(model, agent.mode),
                   })),
-                  ...localOptions(localModels, agent.local),
                 ]}
                 testId="agent-model"
               />

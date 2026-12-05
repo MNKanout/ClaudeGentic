@@ -86,20 +86,18 @@ describe('preload RendererApi', () => {
       'xhigh',
     );
 
-    api.setLocalModel('billing', 'ibm/granite-4.2-8b');
-    expect(electronMock.send).toHaveBeenLastCalledWith(
-      'set-local-model',
-      'billing',
+    api.setBackend('local', 'ibm/granite-4.2-8b');
+    expect(electronMock.invoke).toHaveBeenLastCalledWith(
+      'set-backend',
+      'local',
       'ibm/granite-4.2-8b',
-      null,
     );
 
-    api.setLocalModel('billing', null, 'opus');
-    expect(electronMock.send).toHaveBeenLastCalledWith(
-      'set-local-model',
-      'billing',
+    api.setBackend('claude');
+    expect(electronMock.invoke).toHaveBeenLastCalledWith(
+      'set-backend',
+      'claude',
       null,
-      'opus',
     );
 
     api.saveSettings({

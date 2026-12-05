@@ -25,7 +25,6 @@ describe('folding panels away', () => {
     const sidebar = (collapsed: boolean) =>
       renderToStaticMarkup(
         <Sidebar
-          auth={{ status: 'signed-in' }}
           projects={[]}
           agents={[]}
           onTarget={() => {}}

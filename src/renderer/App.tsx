@@ -39,6 +39,7 @@ const EMPTY: AppState = {
   voiceOn: false,
   dictating: false,
   globalMode: 'manual',
+  backend: 'claude',
   availableModels: [],
   settings: {
     maxAgents: 4,
@@ -301,7 +302,8 @@ export function App() {
     >
       <Sidebar
         collapsed={sidebarFolded}
-        auth={state.auth}
+        backend={state.backend}
+        localModel={state.localModel}
         projects={state.projects}
         agents={state.agents}
         target={state.target}

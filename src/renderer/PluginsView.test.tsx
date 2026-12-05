@@ -177,7 +177,6 @@ describe('the sidebar', () => {
   it('lists chats under their own heading, above the projects, with New chat', () => {
     const html = renderToStaticMarkup(
       <Sidebar
-        auth={{ status: 'signed-in' }}
         projects={[
           { name: 'billing', path: '/Users/me/dev/billing' },
           {
@@ -209,7 +208,6 @@ describe('the sidebar', () => {
   it('has a Plugins entry under Home, marked while the view is open', () => {
     const html = renderToStaticMarkup(
       <Sidebar
-        auth={{ status: 'signed-in' }}
         projects={[]}
         agents={[]}
         onTarget={() => {}}

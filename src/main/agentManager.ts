@@ -241,7 +241,7 @@ export type ModeSettings = {
   // Where a project's lead keeps its thread: chats only (undefined for
   // anything else).
   history?: (project: string) => ThreadStore | undefined;
-  // The local model a project's agents run on instead of the Max plan
+  // The local model agents run on instead of the Max plan, in Local mode
   // (undefined: the Max plan). Read at every start.
   localModel?: (project: string) => LocalModel | undefined;
 };
@@ -507,11 +507,11 @@ export class AgentManager extends EventEmitter {
   ): void {
     const agent = this.live(id);
     // Its endpoint was fixed when it started: a Claude model sent to it
-    // would go to the local server, and a local one to the Max plan.
-    // setLocalModel switches it.
+    // would go to the local server. Only the Claude | Local switch (which
+    // restarts everything) changes it.
     if (agent.local)
       throw new Error(
-        `${agent.view.name} runs on the local model ${agent.local.model}. Pick a model to switch it: it starts fresh on it.`,
+        `${agent.view.name} runs on the local model ${agent.local.model}. Switch to Claude at the top to use another model.`,
       );
 
     const seq = ++agent.modelSwitchSeq;
@@ -718,7 +718,7 @@ export class AgentManager extends EventEmitter {
     const kept = history
       ? before?.history?.key === history.key
         ? keptOf(before)
-        : history.load()
+        : onSameModel(history.load(), this.localModel(project))
       : undefined;
     if (kept) this.adoptName(id, kept.name);
     const defaultMode = this.defaultModeOf(project);
@@ -1023,7 +1023,11 @@ export class AgentManager extends EventEmitter {
     this.adoptName(id, kept.name);
     const activity = settleWaiting(kept.activity).slice(-MAX_ACTIVITY);
     const { mode, source } = this.modeOf(id);
-    const model = this.modelOverrides.get(id) ?? this.agentModel();
+    const local = this.localModel(project);
+    const model = local
+      ? local.model
+      : (this.modelOverrides.get(id) ?? this.agentModel());
+    const resume = onSameModel(kept, local)?.sessionId;
     const lastResult = activity
       .findLast((e) => e.kind === 'result')
       ?.text.replace(/^Finished: /, '');
@@ -1043,6 +1047,7 @@ export class AgentManager extends EventEmitter {
         modeSource: source,
         defaultMode: this.defaultModeOf(project).mode,
         ...(model ? { model } : {}),
+        ...(local ? { local: local.model } : {}),
         approvals: [],
         restored: true,
       },
@@ -1068,7 +1073,8 @@ export class AgentManager extends EventEmitter {
       looseHelpers: new Set(),
       backgroundTasks: 0,
       history,
-      ...(kept.sessionId ? { conversation: kept.sessionId } : {}),
+      ...(resume ? { conversation: resume } : {}),
+      ...(local ? { local: { ...local } } : {}),
       begun: false,
       early: [],
     });
@@ -1180,25 +1186,6 @@ export class AgentManager extends EventEmitter {
       reuseId: id,
       title: agent.view.task,
     });
-  }
-
-  // Switch one agent between the Max plan and a local model (`model`;
-  // null: the Max plan, on `claudeModel` if given), after the app saved
-  // its project's choice. Its endpoint is fixed when its session starts, so
-  // a running agent stops, and the next message starts it fresh: its
-  // conversation is not carried to the other model (a long one may not
-  // fit a local model).
-  setLocalModel(id: string, model: string | null, claudeModel?: string): void {
-    const agent = this.byId(id);
-    if (!agent) throw new Error(`No agent for ${id}.`);
-    if (!model && claudeModel) this.modelOverrides.set(id, claudeModel);
-    else this.modelOverrides.delete(id);
-    const note = `Now on ${model ? `the local model ${model}` : (claudeModel ?? 'the default model')}: your next message starts it fresh.`;
-    if (this.isAgentRunning(agent)) this.retire(agent, `Stopped. ${note}`);
-    else this.log(agent, note);
-    agent.conversation = undefined;
-    this.keep(agent);
-    this.changed();
   }
 
   // Stop one running agent by its exact id.
@@ -2094,6 +2081,18 @@ export class AgentManager extends EventEmitter {
 
 // What a chat's lead keeps: its thread as the chat pane shows it, and its
 // conversation's session.
+// A kept conversation, picked up only on the model it ran on: one from
+// Claude is never sent to the local model, nor the other way (switching
+// between Claude and Local starts chats fresh, their threads still shown).
+function onSameModel(
+  kept: KeptThread | undefined,
+  local: LocalModel | undefined,
+): KeptThread | undefined {
+  if (!kept?.sessionId || kept.local === local?.model) return kept;
+  const { sessionId: _, ...rest } = kept;
+  return rest;
+}
+
 // A local model never runs in Auto (LOCAL_NO_AUTO): Manual instead.
 function noAutoLocally<T extends { mode: Mode }>(picked: T): T {
   return picked.mode === 'auto' ? { ...picked, mode: 'manual' } : picked;
@@ -2102,6 +2101,7 @@ function noAutoLocally<T extends { mode: Mode }>(picked: T): T {
 function keptOf(agent: Agent): KeptThread {
   return {
     ...(agent.conversation ? { sessionId: agent.conversation } : {}),
+    ...(agent.local ? { local: agent.local.model } : {}),
     name: agent.view.name,
     ...(agent.view.task ? { title: agent.view.task } : {}),
     activity: [...agent.view.activity],

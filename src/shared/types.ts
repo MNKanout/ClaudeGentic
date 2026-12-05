@@ -249,6 +249,10 @@ export type AppState = {
   commands?: SlashCommandView[];
   // A problem with ~/.claudegentic/config.json (the defaults are used).
   configError?: string;
+  // What everything runs on, and the local model picked for Local (kept
+  // while on Claude, for the next switch).
+  backend: Backend;
+  localModel?: string;
   // How full the orchestrator's context is (0 to 100), as of its last turn.
   homeContext?: number;
   // The plan's 5-hour and weekly usage, as of the last turn anywhere.
@@ -279,6 +283,14 @@ export type UiScale = (typeof UI_SCALES)[number];
 // The speech-to-text model the voice process loads: Parakeet or Whisper.
 export const SPEECH_TO_TEXT = ['parakeet', 'whisper'] as const;
 export type SpeechToText = (typeof SPEECH_TO_TEXT)[number];
+// What everything runs on: Claude (the Max plan), or a local model served by
+// LM Studio on this Mac.
+export const BACKENDS = ['claude', 'local'] as const;
+export type Backend = (typeof BACKENDS)[number];
+
+// A model LM Studio has: whether it is loaded, and with what context (LM
+// Studio says; another server gives the id only).
+export type LocalModelInfo = { id: string; loaded?: boolean; context?: number };
 
 // The settings the Settings panel shows and changes (saved to the config
 // file).
@@ -431,15 +443,10 @@ export type RendererApi = {
   ): void;
   // The models the local server (LM Studio, on this Mac) lists, or why
   // there are none.
-  listLocalModels(): Promise<{ models: string[] } | { error: string }>;
-  // Put an agent's project on a local model, or back on the Max plan
-  // (null), on `claudeModel` if given. The agent stops; its next message
-  // starts it fresh on that model.
-  setLocalModel(
-    agentId: string,
-    model: string | null,
-    claudeModel?: string,
-  ): void;
+  listLocalModels(): Promise<{ models: LocalModelInfo[] } | { error: string }>;
+  // The Claude | Local switch: everything starts again on it (Local on
+  // `model`). Resolves to why not, if it wasn't switched.
+  setBackend(backend: Backend, model?: string): Promise<{ error?: string }>;
   // Opens the folder dialog to add a project. Resolves to why the folder was
   // refused, if it was.
   addProject(): Promise<string | undefined>;

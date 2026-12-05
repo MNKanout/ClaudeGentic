@@ -67,3 +67,63 @@ describe('spoken summaries', () => {
     );
   });
 });
+
+describe('spoken summaries in Local mode', () => {
+  const LOCAL = { url: 'http://localhost:1234', model: 'qwen/qwen3.5-2b' };
+
+  it('runs on the local model with the dummy token, named, and says its sentences', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const summarizer = new Summarizer(
+      queryFn,
+      undefined,
+      'haiku',
+      () => undefined,
+      LOCAL,
+    );
+    const pending = summarizer.summarize('A very long answer.');
+    sessions[0].account = {
+      apiProvider: 'firstParty',
+      tokenSource: 'ANTHROPIC_AUTH_TOKEN',
+    };
+    await tick();
+    const { options } = sessions[0];
+    expect(options).toMatchObject({
+      model: LOCAL.model,
+      title: 'Summary',
+      tools: [],
+      maxTurns: 1,
+    });
+    expect(options.env).toMatchObject({
+      ANTHROPIC_BASE_URL: LOCAL.url,
+      ANTHROPIC_AUTH_TOKEN: 'lmstudio',
+    });
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Fixed the test.',
+    });
+    expect(await pending).toBe('Fixed the test.');
+  });
+
+  it('gives no summary when it would reach the local model with the Max login', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const pending = new Summarizer(
+      queryFn,
+      undefined,
+      'haiku',
+      () => undefined,
+      LOCAL,
+    ).summarize('x');
+    // The fake's default: the Max login's own token.
+    await tick();
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Should not be said.',
+    });
+    expect(await pending).toBeUndefined();
+    expect(sessions[0].prompt).toEqual([]);
+  });
+});

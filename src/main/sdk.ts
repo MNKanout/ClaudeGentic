@@ -6,6 +6,7 @@ import type {
   AccountInfo,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
+import type { LocalModelInfo } from '../shared/types';
 
 export type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
 
@@ -267,8 +268,8 @@ export async function checkAccount(
 
 // --- Local models: LM Studio on this Mac, never another host -----------------
 //
-// A project can run its lead on a local model served by LM Studio's
-// Anthropic-compatible API. Its only credential is a dummy token, so the Max
+// In Local mode everything (the orchestrator, the summaries, every agent)
+// runs on a local model served by LM Studio's Anthropic-compatible API. Its only credential is a dummy token, so the Max
 // login is never sent, and its only endpoint is one on this Mac (loopback).
 // Checked against Claude Code (scripts/local-model-probe.mjs): with these
 // variables every request carries "Bearer lmstudio" and nothing else, init
@@ -286,10 +287,23 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 // A model id as LM Studio lists it ("ibm/granite-4.2-8b", "qwen3.5-9b@q4_k_m").
 export const LOCAL_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._\-/@:]{0,199}$/;
 
-export type LocalModel = { url: string; model: string };
+// The smallest context a local model may be loaded with: Claude Code's own
+// prompt and tools take about 12k tokens of it.
+export const LOCAL_MIN_CONTEXT = 32_768;
+// The longest reply a local model is asked for. Claude Code keeps this much
+// (and a margin) free when it decides to compact, so with the default 32k
+// it would compact before anything was said (checked with getContextUsage:
+// 32k and 4k compact at about 15.7k).
+export const LOCAL_MAX_OUTPUT = 4_096;
+const LOCAL_MAX_CONTEXT = 1_000_000;
+
+// `context`: the context LM Studio has the model loaded with, if known.
+export type LocalModel = { url: string; model: string; context?: number };
 
 // An http(s) URL on this Mac: localhost, 127.0.0.1 or [::1] (any port), with
-// no user name or password. Parsed as a browser would, so "localhost.evil.com",
+// no user name or password. Not another device on the home network either:
+// LM Studio serves plain http, so prompts and code would cross the Wi-Fi
+// unencrypted, readable by anything else on it. Parsed as a browser would, so "localhost.evil.com",
 // "localhost@evil.com" or "evil.com#@localhost" are other hosts.
 export function isLoopbackUrl(url: string): boolean {
   let parsed: URL;
@@ -306,10 +320,12 @@ export function isLoopbackUrl(url: string): boolean {
   );
 }
 
-// The environment of a lead on a local model: `base` (cleanEnv's) plus the
+// The environment of a session on a local model: `base` (cleanEnv's) plus the
 // endpoint, the dummy token, and the model for every role, so helpers and
-// background calls never ask the local server for a Claude model. Throws for
-// an endpoint off this Mac or an id that isn't one.
+// background calls never ask the local server for a Claude model. Its context
+// too: Claude Code doesn't know the model, so it would assume a window of a
+// million tokens and never compact before LM Studio refused the request.
+// Throws for an endpoint off this Mac or an id that isn't one.
 export function localModelEnv(
   base: Record<string, string>,
   local: LocalModel,
@@ -329,31 +345,67 @@ export function localModelEnv(
     ANTHROPIC_DEFAULT_HAIKU_MODEL: local.model,
     ANTHROPIC_SMALL_FAST_MODEL: local.model,
     CLAUDE_CODE_SUBAGENT_MODEL: local.model,
+    CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(localContext(local.context)),
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(LOCAL_MAX_OUTPUT),
   };
+}
+
+// The context to tell Claude Code: the one the model is loaded with, never
+// under LOCAL_MIN_CONTEXT (below it Claude Code would compact at every turn;
+// LM Studio refuses such requests anyway, and the app says so).
+function localContext(loaded: number | undefined): number {
+  return loaded !== undefined &&
+    Number.isInteger(loaded) &&
+    loaded > LOCAL_MIN_CONTEXT
+    ? Math.min(loaded, LOCAL_MAX_CONTEXT)
+    : LOCAL_MIN_CONTEXT;
 }
 
 const LOCAL_LIST_TIMEOUT_MS = 2_000;
 
-// The chat models the local server lists (embedding models left out).
-// Only a server on this Mac is asked, and a redirect elsewhere is refused.
+// The chat models the local server lists (embedding models left out). LM
+// Studio's own list says which are loaded and with what context; another
+// server's (the standard /v1/models) gives the ids only. Only a server on
+// this Mac is asked, and a redirect elsewhere is refused.
 export async function fetchLocalModels(
   url: string,
   fetchFn: typeof fetch = fetch,
   timeoutMs = LOCAL_LIST_TIMEOUT_MS,
-): Promise<string[]> {
+): Promise<LocalModelInfo[]> {
   if (!isLoopbackUrl(url))
     throw new Error(`${url} is not on this Mac (localhost).`);
-  const response = await fetchFn(`${url.replace(/\/+$/, '')}/v1/models`, {
-    redirect: 'error',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const base = url.replace(/\/+$/, '');
+  const get = (path: string) =>
+    fetchFn(`${base}${path}`, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  let response = await get('/api/v0/models');
+  const own = response.ok;
+  if (!own) response = await get('/v1/models');
   if (!response.ok) throw new Error(`it answered ${response.status}`);
   const body = (await response.json()) as { data?: unknown };
-  const ids = Array.isArray(body.data)
-    ? body.data.map((m) => (m as { id?: unknown })?.id)
-    : [];
-  return ids.filter(
-    (id): id is string =>
-      typeof id === 'string' && LOCAL_MODEL_ID.test(id) && !/embed/i.test(id),
-  );
+  const rows = Array.isArray(body.data) ? body.data : [];
+  const out: LocalModelInfo[] = [];
+  for (const row of rows) {
+    const m = (row ?? {}) as Record<string, unknown>;
+    const id = m.id;
+    if (typeof id !== 'string' || !LOCAL_MODEL_ID.test(id) || /embed/i.test(id))
+      continue;
+    if (m.type === 'embeddings') continue;
+    if (!own) {
+      out.push({ id });
+      continue;
+    }
+    const loaded = m.state === 'loaded';
+    const context = m.loaded_context_length;
+    out.push({
+      id,
+      loaded,
+      ...(loaded && typeof context === 'number' && Number.isInteger(context)
+        ? { context }
+        : {}),
+    });
+  }
+  return out;
 }

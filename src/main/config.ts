@@ -1,8 +1,8 @@
 // The config file, ~/.claudegentic/config.json. It sets the startup
 // permission mode, per-project modes, the orchestrator's model, the workspace
 // (the folder agents work in, and the only one they can reach), how many
-// agents may run at once, the speech voice, and the local model server
-// (LM Studio, on this Mac only) a project's lead may run on. It is
+// agents may run at once, the speech voice, and whether everything runs on
+// Claude or on a local model (LM Studio, on this Mac only). It is
 // read at startup; the Settings panel saves its own changes back to it. If it
 // is missing it is created with the defaults; if it is invalid, the defaults
 // are used and the error is shown on the dashboard.
@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import {
+  BACKENDS,
   EFFORT_LEVELS,
   type EffortLevel,
   MAX_AGENTS_LIMIT,
@@ -30,7 +31,12 @@ import {
   UI_SCALES,
   type UiScale,
 } from '../shared/types';
-import { DEFAULT_LOCAL_URL, LOCAL_MODEL_ID, isLoopbackUrl } from './sdk';
+import {
+  DEFAULT_LOCAL_URL,
+  LOCAL_MODEL_ID,
+  type LocalModel,
+  isLoopbackUrl,
+} from './sdk';
 
 // The Whisper model used when speechToText is whisper. The voice process
 // pins this exact model (voice/models.py), so it is the only one the config
@@ -129,6 +135,18 @@ const REMOVED_KEYS = [
   'antigravityAgentEffort',
 ];
 
+// A project could put its own lead on a local model before the whole app
+// switched between Claude and Local: that choice is dropped, so a file from
+// then still loads (each project entry allows only the keys it knows).
+function withoutProjectLocalModel(projects: unknown): unknown {
+  if (!Array.isArray(projects)) return projects;
+  return projects.map((p) => {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return p;
+    const { localModel: _, ...rest } = p as Record<string, unknown>;
+    return rest;
+  });
+}
+
 // Projects used to be the subfolders of a workspace folder, with modes kept
 // by folder name. Now the user adds each project; a file from before keeps
 // the projects it gave a mode to (when their folder still exists), and the
@@ -152,7 +170,9 @@ function upgrade(raw: unknown): unknown {
   const rest = { ...(renamed as Record<string, unknown>) };
   for (const key of REMOVED_KEYS) delete rest[key];
   if ('projects' in rest)
-    rest.projects = workspaceProjects(rest.projects, rest.workspace);
+    rest.projects = withoutProjectLocalModel(
+      workspaceProjects(rest.projects, rest.workspace),
+    );
   delete rest.workspace;
   return rest;
 }
@@ -166,8 +186,13 @@ export const ConfigSchema = z.preprocess(
       orchestratorEffort: Effort.optional(),
       agentModel: ModelName.optional(),
       agentEffort: Effort.optional(),
-      // Where LM Studio serves its Anthropic-compatible API, for projects
-      // that run their lead on a local model.
+      // What everything runs on: Claude (the Max plan), or Local, where the
+      // orchestrator, the summaries and every agent use `localModel`.
+      backend: z
+        .enum(BACKENDS, { error: 'must be "claude" or "local"' })
+        .default('claude'),
+      localModel: LocalModelId.optional(),
+      // Where LM Studio serves its Anthropic-compatible API, for Local.
       localModelUrl: LocalModelUrl.default(DEFAULT_LOCAL_URL),
       // Bypass is never a global mode: it is set per project or on a card.
       defaultPermissionMode: z
@@ -191,9 +216,6 @@ export const ConfigSchema = z.preprocess(
             .object({
               path: z.string().trim().min(1),
               permissionMode: z.enum(MODES).optional(),
-              // Its lead runs on this local model (LM Studio) instead of
-              // the Max plan.
-              localModel: LocalModelId.optional(),
               chat: z.literal(true).optional(),
               name: z.string().trim().min(1).max(80).optional(),
               plugin: z.string().min(1).optional(),
@@ -284,6 +306,14 @@ export function applyModelUpdate(update: SettingsUpdate): Partial<Config> {
     patch.agentEffort = update.agentEffort ?? undefined;
   }
   return patch;
+}
+
+// The local model everything runs on, in Local mode with a model picked
+// (undefined on Claude, or in Local mode without one).
+export function localBackend(config: Config): LocalModel | undefined {
+  return config.backend === 'local' && config.localModel
+    ? { url: config.localModelUrl, model: config.localModel }
+    : undefined;
 }
 
 export const DEFAULT_CONFIG: Config = ConfigSchema.parse({});

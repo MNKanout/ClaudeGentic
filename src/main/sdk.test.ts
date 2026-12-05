@@ -237,7 +237,7 @@ describe('local models: this Mac only, dummy token only', () => {
     expect(isLoopbackUrl(url)).toBe(false);
   });
 
-  it('adds only the endpoint, the dummy token and the model for every role', () => {
+  it('adds only the endpoint, the dummy token, the model for every role and its context', () => {
     const base = cleanEnv({
       PATH: '/usr/bin',
       ANTHROPIC_API_KEY: 'sk-ant-real',
@@ -258,8 +258,25 @@ describe('local models: this Mac only, dummy token only', () => {
       ANTHROPIC_DEFAULT_HAIKU_MODEL: 'ibm/granite-4.2-8b',
       ANTHROPIC_SMALL_FAST_MODEL: 'ibm/granite-4.2-8b',
       CLAUDE_CODE_SUBAGENT_MODEL: 'ibm/granite-4.2-8b',
+      // Claude Code doesn't know the model: without these it assumes a
+      // million tokens and never compacts before LM Studio refuses.
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '32768',
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096',
     });
     expect(LOCAL_TOKEN).toBe('lmstudio');
+  });
+
+  it('tells Claude Code the context the model is loaded with, never under 32k', () => {
+    const context = (loaded?: number) =>
+      localModelEnv(
+        {},
+        { url: 'http://localhost:1234', model: 'qwen', context: loaded },
+      ).CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+    expect(context(65_536)).toBe('65536');
+    expect(context(8_192)).toBe('32768');
+    expect(context(undefined)).toBe('32768');
+    expect(context(1.5)).toBe('32768');
+    expect(context(50_000_000)).toBe('1000000');
   });
 
   it('throws for an endpoint off this Mac or a bad model id', () => {
@@ -321,15 +338,21 @@ describe('local models: this Mac only, dummy token only', () => {
     );
   });
 
-  it('lists the local chat models, from this Mac only', async () => {
+  it("lists the local chat models, from this Mac only, with LM Studio's loaded state", async () => {
     const calls: [string, RequestInit | undefined][] = [];
     const fetchFn = (async (url: string, init?: RequestInit) => {
       calls.push([url, init]);
       return new Response(
         JSON.stringify({
           data: [
-            { id: 'ibm/granite-4.2-8b' },
-            { id: 'qwen3.5-9b@q4_k_m' },
+            {
+              id: 'ibm/granite-4.2-8b',
+              type: 'llm',
+              state: 'loaded',
+              loaded_context_length: 32768,
+            },
+            { id: 'qwen3.5-9b@q4_k_m', type: 'vlm', state: 'not-loaded' },
+            { id: 'nomic-text', type: 'embeddings', state: 'not-loaded' },
             { id: 'text-embedding-nomic-embed-text-v1.5' },
             { id: 'bad id' },
             { nope: 1 },
@@ -338,15 +361,32 @@ describe('local models: this Mac only, dummy token only', () => {
       );
     }) as typeof fetch;
     expect(await fetchLocalModels('http://localhost:1234/', fetchFn)).toEqual([
-      'ibm/granite-4.2-8b',
-      'qwen3.5-9b@q4_k_m',
+      { id: 'ibm/granite-4.2-8b', loaded: true, context: 32768 },
+      { id: 'qwen3.5-9b@q4_k_m', loaded: false },
     ]);
-    expect(calls[0][0]).toBe('http://localhost:1234/v1/models');
+    expect(calls[0][0]).toBe('http://localhost:1234/api/v0/models');
     expect(calls[0][1]?.redirect).toBe('error');
     await expect(
       fetchLocalModels('http://192.168.1.10:1234', fetchFn),
     ).rejects.toThrow('not on this Mac');
     expect(calls).toHaveLength(1);
+  });
+
+  it("lists another server's models from the standard list, ids only", async () => {
+    const calls: string[] = [];
+    const fetchFn = (async (url: string) => {
+      calls.push(url);
+      return url.endsWith('/api/v0/models')
+        ? new Response('not found', { status: 404 })
+        : new Response(JSON.stringify({ data: [{ id: 'qwen' }] }));
+    }) as typeof fetch;
+    expect(await fetchLocalModels('http://localhost:1234', fetchFn)).toEqual([
+      { id: 'qwen' },
+    ]);
+    expect(calls).toEqual([
+      'http://localhost:1234/api/v0/models',
+      'http://localhost:1234/v1/models',
+    ]);
   });
 });
 

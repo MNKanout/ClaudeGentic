@@ -9,13 +9,14 @@ import {
 import type {
   AgentView,
   ApprovalView,
-  AuthState,
+  Backend,
   ChatTarget,
   ProjectInfo,
 } from '../shared/types';
 import { MINI_BOSS } from '../shared/agentLook';
 import { type Shown, allowCounts, nextShown, watchLine } from './approvalGuard';
 import { Avatar, avatarState } from './Avatar';
+import { BackendSwitch } from './BackendSwitch';
 import {
   ChevronRightIcon,
   FolderIcon,
@@ -186,7 +187,8 @@ function ApprovalLine({
 // user added. Each folds open to show its agents. Clicking one, or a running
 // agent, makes the chat box talk to it; Home goes back to the orchestrator.
 export function Sidebar({
-  auth,
+  backend = 'claude',
+  localModel,
   projects,
   agents,
   target,
@@ -199,7 +201,9 @@ export function Sidebar({
   defaultFolded = [],
   usage,
 }: {
-  auth: AuthState;
+  // What everything runs on, and the local model for Local.
+  backend?: Backend;
+  localModel?: string;
   projects: ProjectInfo[];
   agents: AgentView[];
   target?: ChatTarget;
@@ -458,8 +462,7 @@ export function Sidebar({
         </div>
       </div>
       <div className="brand-provider">
-        <span className="provider-chip">Claude</span>
-        {auth.plan && <span className="plan-chip">{auth.plan}</span>}
+        <BackendSwitch backend={backend} localModel={localModel} />
       </div>
 
       <div className="sidebar-nav">

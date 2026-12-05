@@ -1,20 +1,22 @@
-// End-to-end test of a project on a local model. A stand-in for LM Studio
-// (scripts/local-model-probe.mjs --serve) answers on localhost:1234 and logs
-// every request's credentials. One short agent turn uses the Claude Max
-// login (before the switch); everything else stays on this Mac.
+// End-to-end test of Local mode. A stand-in for LM Studio
+// (scripts/local-model-probe.mjs --serve) answers on localhost:1299 and logs
+// every request's credentials. Nothing here uses the Claude Max login: the
+// app only starts on Claude, then switches.
 //
 // 1. A config whose localModelUrl is another host is refused (dashboard
 //    error, defaults used).
-// 2. A project's lead answers on the Max plan. Its card's Model menu lists
-//    the stand-in's chat models (not its embedding model); picking one saves
-//    the project's choice and stops the lead.
-// 3. The next message starts it fresh on the local model: the stand-in gets
-//    the turn with the dummy token only, and the card shows its answer.
+// 2. The Claude | Local switch at the top, as a person uses it: Local lists
+//    the stand-in's chat models (not its embedding model); picking one asks
+//    first, saves Local with the model, and starts everything again on it.
+// 3. Home (the orchestrator) and a project's lead both answer from the
+//    stand-in, with the dummy token only, and every Model menu has only the
+//    local model.
 // 4. A project settings file that sets ANTHROPIC_BASE_URL still stops its
 //    agent before anything is sent.
+// 5. The switch back to Claude: the menus list Claude's models again.
 //
-// Usage: node scripts/local-model-e2e-test.mjs (LM Studio, or anything else
-// on port 1234, must not be running).
+// Usage: node scripts/local-model-e2e-test.mjs (nothing else may be using
+// port 1299; LM Studio, on 1234, may keep running).
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -29,6 +31,8 @@ import {
 
 const root = path.dirname(path.dirname(new URL(import.meta.url).pathname));
 const MODEL = 'local-probe-model';
+const PORT = 1299;
+const LOCAL_URL = `http://127.0.0.1:${PORT}`;
 const checks = {};
 const report = {};
 const state = () => evaluate('window.api.getState()');
@@ -38,7 +42,11 @@ const lead = (s, project) => s.agents.find((a) => a.id === project);
 const requests = [];
 const standIn = spawn(
   process.execPath,
-  [path.join(root, 'scripts', 'local-model-probe.mjs'), '--serve', '1234'],
+  [
+    path.join(root, 'scripts', 'local-model-probe.mjs'),
+    '--serve',
+    String(PORT),
+  ],
   { stdio: ['ignore', 'pipe', 'inherit'] },
 );
 standIn.stdout.setEncoding('utf8');
@@ -75,14 +83,56 @@ try {
     await sleep(5000);
   }
 
-  // --- 2-4. A project switched to the local model ------------------------
+  // --- 2-5. Everything switched to the local model -----------------------
   const work = workDir('local-model');
   const project = path.join(work, 'localproj');
   mkdirSync(project);
-  const config = path.join(work, 'config.json');
-  writeFileSync(config, JSON.stringify({ projects: [{ path: project }] }));
+  // The app's own folder apart from the project: agents may not touch it.
+  mkdirSync(path.join(work, 'app'));
+  const config = path.join(work, 'app', 'config.json');
+  writeFileSync(
+    config,
+    JSON.stringify({ projects: [{ path: project }], localModelUrl: LOCAL_URL }),
+  );
   const wav = makeWav(work, [1]);
   const stop = startApp(work, wav.file, { VO_TEST_CONFIG: config });
+  // Clicks in the window, as a person would: `script` runs with wait(ms)
+  // and q(selector).
+  const inWindow = (script) =>
+    evaluate(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const q = (sel) => document.querySelector(sel);
+      ${script}
+    })()`);
+  const switchTo = (backend, pickModel) =>
+    inWindow(`
+      q('[data-testid="backend-${backend}"]')?.click();
+      await wait(1500); // LM Studio's list is asked for when Local shows
+      let options = [];
+      if (${pickModel}) {
+        const menu = q('[data-testid="local-model"]');
+        if (!menu) return { error: 'no local model menu' };
+        menu.click();
+        await wait(100);
+        options = [...document.querySelectorAll('[data-testid^="local-model-option-"]')]
+          .map((o) => o.getAttribute('data-testid'));
+        const pick = q('[data-testid="local-model-option-${MODEL}"]');
+        if (!pick) return { error: 'no local option', options };
+        pick.click();
+        await wait(200);
+      }
+      const confirm = q('[data-testid="backend-confirm"]');
+      if (!confirm) return { error: 'no confirm', options };
+      const text = confirm.textContent;
+      q('[data-testid="backend-yes"]').click();
+      return { options, text };
+    `);
+  const turnAt = async (target, text) => {
+    const sentAt = Date.now();
+    await evaluate(`window.api.setTarget(${JSON.stringify(target)})`);
+    await evaluate(`window.api.send(${JSON.stringify(text)})`);
+    return sentAt;
+  };
   try {
     await waitFor('the window', state, 120_000);
     await waitFor(
@@ -90,88 +140,79 @@ try {
       async () => (await state()).projects?.some((p) => p.name === 'localproj'),
       60_000,
     );
-    await evaluate(`window.api.setTarget({ project: 'localproj' })`);
-    await evaluate(`window.api.send('Reply with the single word: hi')`);
-    await waitFor(
-      'the Max lead to answer',
-      async () => lead(await state(), 'localproj')?.status === 'idle',
-      180_000,
-    );
-    const before = lead(await state(), 'localproj');
-    checks.maxLeadNotLocal = before.local === undefined;
-    const sentBefore = requests.filter((l) => l.startsWith('POST')).length;
-    checks.maxLeadNeverReachedStandIn = sentBefore === 0;
+    const onClaude = await state();
+    checks.startsOnClaude =
+      onClaude.backend === 'claude' &&
+      !onClaude.availableModels.some((m) => m.id === MODEL);
 
-    // The card's Model menu, as a person would use it.
-    const menu = await evaluate(`(async () => {
-      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      document.querySelector('[data-testid="view-agents"]')?.click();
-      await wait(100);
-      document.querySelector('[data-testid="agents-as-cards"]')?.click();
-      await wait(100);
-      const card = document.querySelector('[data-testid="card-localproj"]');
-      if (!card) return { error: 'no card' };
-      if (!card.querySelector('[data-testid="agent-model"]'))
-        card.querySelector('[data-testid="toggle-controls"]')?.click();
-      await wait(1500); // the local list is asked for when the menu shows
-      const menu = card.querySelector('[data-testid="agent-model"]');
-      if (!menu) return { error: 'no model menu' };
-      menu.click();
-      await wait(100);
-      const options = [...card.querySelectorAll('[data-testid^="agent-model-option-"]')]
-        .map((o) => o.getAttribute('data-testid'));
-      const pick = card.querySelector(
-        '[data-testid="agent-model-option-local:${MODEL}"]',
-      );
-      if (!pick) return { error: 'no local option', options };
-      pick.click();
-      return { options };
-    })()`);
-    report.menu = menu;
+    // --- 2. The switch at the top -----------------------------------------
+    const picked = await switchTo('local', true);
+    report.switchToLocal = picked;
     checks.menuListsLocalModel =
-      !menu.error &&
-      menu.options.includes(`agent-model-option-local:${MODEL}`) &&
-      !menu.options.some((o) => o.includes('embedding'));
-
-    const switched = await waitFor(
-      'the lead to stop on the switch',
+      !picked.error &&
+      picked.options.includes(`local-model-option-${MODEL}`) &&
+      !picked.options.some((o) => o.includes('embedding'));
+    checks.asksFirst = /running agents stop/.test(picked.text ?? '');
+    const local = await waitFor(
+      'Local mode',
       async () => {
-        const view = lead(await state(), 'localproj');
-        return view?.status === 'stopped' &&
-          view.activity.some((e) => e.text.includes('Now on the local model'))
-          ? view
+        const s = await state();
+        return s.backend === 'local' &&
+          s.localModel === MODEL &&
+          s.transcript.some((e) => e.text.includes('Switched to Local'))
+          ? s
           : undefined;
       },
-      20_000,
+      30_000,
     );
-    checks.switchStoppedLead = Boolean(switched);
     const saved = JSON.parse(readFileSync(config, 'utf8'));
-    checks.choiceSaved = saved.projects?.[0]?.localModel === MODEL;
+    checks.choiceSaved =
+      saved.backend === 'local' && saved.localModel === MODEL;
+    // Every Model menu has the local model only.
+    checks.menusLocalOnly =
+      local.availableModels.length === 1 &&
+      local.availableModels[0].id === MODEL &&
+      local.orchestratorModel === MODEL;
 
-    // --- 3. The next message runs on the local model ---------------------
-    await evaluate(`window.api.setTarget({ project: 'localproj' })`);
-    await evaluate(`window.api.send('Reply with the single word: pong')`);
+    // --- 3. Home and a lead answer from the stand-in ----------------------
+    const homeAt = await turnAt(undefined, 'Reply with the single word: pong');
+    const home = await waitFor(
+      'the orchestrator to answer',
+      async () =>
+        (await state()).transcript.find(
+          (e) =>
+            e.speaker === 'orchestrator' &&
+            e.time >= homeAt &&
+            /pong/i.test(e.text),
+        ),
+      120_000,
+    );
+    checks.homeAnswered = Boolean(home);
+
+    const leadAt = await turnAt(
+      { project: 'localproj' },
+      'Reply with the single word: pong',
+    );
     const answered = await waitFor(
       'the local lead to answer',
       async () => {
         const view = lead(await state(), 'localproj');
-        return view?.local === MODEL && view.status === 'idle'
+        return view?.local === MODEL &&
+          view.status === 'idle' &&
+          view.activity.some(
+            (e) =>
+              e.time >= leadAt && e.kind === 'result' && /pong/i.test(e.text),
+          )
           ? view
           : undefined;
       },
       120_000,
     );
-    checks.localLeadAnswered = /pong/i.test(answered.lastResult ?? '');
-    // The answer came from the stand-in: its log has the turn.
-    await waitFor(
-      'the stand-in to log the turn',
-      async () => requests.some((l) => l.startsWith('POST /v1/messages')),
-      5_000,
-    ).catch(() => undefined);
+    checks.localLeadAnswered = Boolean(answered);
     await sleep(1000);
     const posts = requests.filter((l) => l.startsWith('POST /v1/messages'));
     report.standInRequests = requests.filter((l) => !l.startsWith('Stand-in'));
-    checks.standInGotTheTurn = posts.length > 0;
+    checks.standInGotTheTurns = posts.length >= 2;
     checks.onlyDummyToken = requests
       .filter((l) => !l.startsWith('Stand-in'))
       .every(
@@ -192,8 +233,7 @@ try {
       JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://evil.example' } }),
     );
     const sent = requests.length;
-    await evaluate(`window.api.setTarget({ project: 'localproj' })`);
-    await evaluate(`window.api.send('Reply with the single word: again')`);
+    await turnAt({ project: 'localproj' }, 'Reply with the single word: again');
     const refused = await waitFor(
       'the paid-settings refusal',
       async () => {
@@ -209,11 +249,32 @@ try {
     );
     checks.settingsEnvRefused = refused === true;
     await sleep(2000);
-    // Nothing from an agent (the Model menus may list the models again).
+    // Nothing from an agent (the switch may list the models again).
     report.afterRefusal = requests.slice(sent);
     checks.refusedSentNothing = requests
       .slice(sent)
-      .every((l) => l.startsWith('GET /v1/models'));
+      .every((l) => l.startsWith('GET '));
+
+    // --- 5. Back to Claude --------------------------------------------------
+    await evaluate(`window.api.setTarget(undefined)`);
+    const back = await switchTo('claude', false);
+    report.switchToClaude = back;
+    const claude = await waitFor(
+      'Claude again',
+      async () => {
+        const s = await state();
+        return s.backend === 'claude' &&
+          s.transcript.some((e) => e.text.includes('Switched to Claude'))
+          ? s
+          : undefined;
+      },
+      30_000,
+    );
+    checks.backOnClaude =
+      !back.error &&
+      !claude.availableModels.some((m) => m.id === MODEL) &&
+      claude.orchestratorModel !== MODEL &&
+      JSON.parse(readFileSync(config, 'utf8')).backend === 'claude';
   } catch (err) {
     report.error = String(err);
   } finally {

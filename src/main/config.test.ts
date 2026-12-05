@@ -23,6 +23,7 @@ import {
   expandHome,
   linkUserClaudeMd,
   loadConfig,
+  localBackend,
   modelConfig,
   saveConfig,
 } from './config';
@@ -60,6 +61,7 @@ describe('loadConfig', () => {
       kokoroVoice: 'af_heart',
       speechToText: 'parakeet',
       whisperModel: 'mlx-community/whisper-large-v3-turbo',
+      backend: 'claude',
       localModelUrl: 'http://localhost:1234',
     });
   });
@@ -86,18 +88,46 @@ describe('loadConfig', () => {
     ).toBe(false);
   });
 
-  it("keeps a project's local model as LM Studio lists it, and refuses others", () => {
-    const projects = [
-      { path: '/Users/me/dev/a', localModel: 'ibm/granite-4.2-8b' },
-      { path: '/Users/me/dev/b', localModel: 'qwen3.5-9b@q4_k_m' },
-    ];
-    expect(loadConfig(write({ projects })).config.projects).toEqual(projects);
+  it('keeps Claude or Local, with a local model as LM Studio lists it, and refuses others', () => {
+    for (const localModel of ['ibm/granite-4.2-8b', 'qwen3.5-9b@q4_k_m']) {
+      const loaded = loadConfig(write({ backend: 'local', localModel }));
+      expect(loaded.error).toBeUndefined();
+      expect(localBackend(loaded.config)).toEqual({
+        url: 'http://localhost:1234',
+        model: localModel,
+      });
+    }
+    // On Claude the local model is kept for the next switch, unused.
+    const claude = loadConfig(
+      write({ backend: 'claude', localModel: 'ibm/granite-4.2-8b' }),
+    ).config;
+    expect(claude.localModel).toBe('ibm/granite-4.2-8b');
+    expect(localBackend(claude)).toBeUndefined();
+    // Local without a model runs nothing on Claude either: the app asks
+    // for one.
+    expect(localBackend(loadConfig(write({ backend: 'local' })).config)).toBe(
+      undefined,
+    );
     for (const localModel of ['', '-x', '../up', 'a b', 'a;b'])
-      expect(
-        loadConfig(
-          write({ projects: [{ path: '/Users/me/dev/a', localModel }] }),
-        ).error,
-      ).toContain('localModel');
+      expect(loadConfig(write({ localModel })).error).toContain('localModel');
+    expect(loadConfig(write({ backend: 'openai' })).error).toContain('backend');
+  });
+
+  it('still loads a file from when each project had its own local model, dropping it', () => {
+    const loaded = loadConfig(
+      write({
+        projects: [
+          { path: '/Users/me/dev/a', localModel: 'ibm/granite-4.2-8b' },
+          { path: '/Users/me/dev/b', permissionMode: 'auto' },
+        ],
+      }),
+    );
+    expect(loaded.error).toBeUndefined();
+    expect(loaded.config.projects).toEqual([
+      { path: '/Users/me/dev/a' },
+      { path: '/Users/me/dev/b', permissionMode: 'auto' },
+    ]);
+    expect(loaded.config.backend).toBe('claude');
   });
 
   it('keeps the speech-to-text model, Parakeet when a file has none, and refuses others', () => {

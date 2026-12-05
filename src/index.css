@@ -444,30 +444,26 @@ code {
 
 /* Under the bar, so the bar keeps one height across the window. */
 .brand-provider {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
   padding: 10px 14px 0;
 }
 
-.provider-chip {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  padding: 2px 7px;
-  border-radius: 999px;
+/* Claude | Local, and the local model under it. */
+.backend-switch {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
 }
 
-.plan-chip {
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 2px 7px;
-  border-radius: 999px;
+.backend-switch .dropdown {
+  max-width: 100%;
+}
+
+.backend-problem {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--bad);
 }
 
 .sidebar-nav {

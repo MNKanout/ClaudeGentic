@@ -5114,7 +5114,7 @@ describe('AgentManager: a helper during a switch to Accept edits', () => {
   });
 });
 
-describe('AgentManager, a project on a local model', () => {
+describe('AgentManager in Local mode', () => {
   const LOCAL = { url: 'http://localhost:1234', model: 'ibm/granite-4.2-8b' };
   // What accountInfo() reported with the local variables
   // (scripts/local-model-probe.mjs).
@@ -5171,7 +5171,7 @@ describe('AgentManager, a project on a local model', () => {
     expect(contents(sessions[0])).toEqual(['task']);
   });
 
-  it('keeps every other project on the Max plan, with no Anthropic variables', async () => {
+  it('runs on the Max plan, with no Anthropic variables, when not Local', async () => {
     process.env.ANTHROPIC_API_KEY = 'sk-should-not-leak';
     const { queryFn, sessions } = fakeQuery();
     const manager = new AgentManager(queryFn, settings());
@@ -5298,8 +5298,9 @@ describe('AgentManager, a project on a local model', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it('switching stops the lead, and its next start is fresh on the new model', async () => {
-    const SESSION = '0b6f6a5e-8a4f-4c1e-9d2a-6f1e2b3c4d5e';
+  it("resumes a chat's conversation only on the model it ran on", async () => {
+    const ON_CLAUDE = '0b6f6a5e-8a4f-4c1e-9d2a-6f1e2b3c4d5e';
+    const ON_LOCAL = '1c7a7b6f-9b5a-4d2f-8e3b-7a2f3c4d5e6f';
     const { queryFn, sessions } = fakeQuery();
     let kept: KeptThread | undefined;
     const store = {
@@ -5310,51 +5311,53 @@ describe('AgentManager, a project on a local model', () => {
       },
       folder: () => '/dev/tiny',
     };
-    let local: typeof LOCAL | undefined;
-    const manager = new AgentManager(
-      queryFn,
-      settings({ localModel: () => local, history: () => store }),
-    );
-    // On the Max plan first, with a conversation to pick up.
-    manager.start('tiny', '/dev/tiny', 'task');
-    sessions[0].emit({
-      type: 'system',
-      subtype: 'init',
-      apiKeySource: 'none',
-      session_id: SESSION,
-    });
+    // Each switch between Claude and Local builds the manager again.
+    const manager = (local?: typeof LOCAL) =>
+      new AgentManager(
+        queryFn,
+        settings({ localModel: () => local, history: () => store }),
+      );
+    const init = (session: FakeSession, id: string) =>
+      session.emit({
+        type: 'system',
+        subtype: 'init',
+        apiKeySource: 'none',
+        session_id: id,
+      });
+
+    // On Claude first, with a conversation to pick up.
+    manager().start('tiny', '/dev/tiny', 'task');
+    init(sessions[0], ON_CLAUDE);
     await tick();
-    expect(kept?.sessionId).toBe(SESSION);
+    expect(kept).toMatchObject({ sessionId: ON_CLAUDE });
+    expect(kept?.local).toBeUndefined();
 
-    // The app saves the project's choice, then switches the agent.
-    local = LOCAL;
-    manager.setLocalModel('tiny', LOCAL.model);
-    expect(sessions[0].closed).toBe(true);
-    expect(manager.isRunning('tiny')).toBe(false);
-    expect(texts(manager, 'tiny').at(-1)).toContain(
-      `Now on the local model ${LOCAL.model}: your next message starts it fresh.`,
-    );
-    expect(kept?.sessionId).toBeUndefined();
-
-    manager.start('tiny', '/dev/tiny', 'next');
+    // Local: the chat shows its thread, but starts fresh on the model.
+    const local = manager(LOCAL);
+    expect(local.restore('tiny')).toBe(true);
+    expect(local.get('tiny')).toMatchObject({
+      local: LOCAL.model,
+      model: LOCAL.model,
+    });
+    local.start('tiny', '/dev/tiny', 'next');
     sessions[1].account = PROBED;
     await tick();
     expect(sessions[1].options.resume).toBeUndefined();
     expect(sessions[1].options.model).toBe(LOCAL.model);
-    expect(sessions[1].options.env).toMatchObject({
-      ANTHROPIC_AUTH_TOKEN: 'lmstudio',
-    });
-
-    // And back to a Claude model of the user's choice.
-    local = undefined;
-    manager.setLocalModel('tiny', null, 'sonnet');
-    manager.start('tiny', '/dev/tiny', 'again');
+    init(sessions[1], ON_LOCAL);
     await tick();
-    expect(sessions[2].options.model).toBe('sonnet');
-    expect(
-      Object.keys(sessions[2].options.env ?? {}).filter((k) =>
-        k.startsWith('ANTHROPIC_'),
-      ),
-    ).toEqual([]);
+    expect(kept).toMatchObject({ sessionId: ON_LOCAL, local: LOCAL.model });
+
+    // On the same local model again, it picks up where it was.
+    manager(LOCAL).start('tiny', '/dev/tiny', 'more');
+    sessions[2].account = PROBED;
+    await tick();
+    expect(sessions[2].options.resume).toBe(ON_LOCAL);
+
+    // Back on Claude: the local conversation is never sent to Claude.
+    manager().start('tiny', '/dev/tiny', 'again');
+    await tick();
+    expect(sessions[3].options.resume).toBeUndefined();
+    expect(sessions[3].options.model).toBe('opus');
   });
 });

@@ -52,6 +52,7 @@ import {
   linkUserClaudeMd,
   configPath,
   loadConfig,
+  localBackend,
   modelConfig,
   oldConfigDir,
   saveConfig,
@@ -99,7 +100,12 @@ import { commandRequest } from './main/slashCommands';
 import { finishSpeech, summaryLine } from './main/spokenAnswer';
 import { SpokenDetails } from './main/spokenDetails';
 import { Summarizer } from './main/summarizer';
-import { fetchLocalModels, loadSdk } from './main/sdk';
+import {
+  LOCAL_MIN_CONTEXT,
+  type LocalModel,
+  fetchLocalModels,
+  loadSdk,
+} from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, contextLine, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
@@ -324,6 +330,23 @@ function commandMenu(): SlashCommandView[] | undefined {
 function state(): AppState {
   const modelCfg = modelConfig(config);
   const commandList = commandMenu();
+  // In Local mode every Model menu has the local model only.
+  const local = localBackend(config);
+  const models = local
+    ? [{ id: local.model, name: `Local · ${local.model}`, efforts: [] }]
+    : availableModels.length > 0
+      ? availableModels
+      : fallbackModels();
+  const settingsModels = local
+    ? { orchestratorModel: local.model, agentModel: local.model }
+    : {
+        orchestratorModel: modelCfg.orchestratorModel,
+        ...(modelCfg.orchestratorEffort
+          ? { orchestratorEffort: modelCfg.orchestratorEffort }
+          : {}),
+        ...(modelCfg.agentModel ? { agentModel: modelCfg.agentModel } : {}),
+        ...(modelCfg.agentEffort ? { agentEffort: modelCfg.agentEffort } : {}),
+      };
   return {
     auth,
     projects: projects(),
@@ -337,26 +360,22 @@ function state(): AppState {
     voiceOn,
     dictating,
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
-    availableModels:
-      availableModels.length > 0 ? availableModels : fallbackModels(),
+    availableModels: models,
     orchestratorModel: orchestrator
       ? orchestrator.getModel()
-      : modelCfg.orchestratorModel,
+      : settingsModels.orchestratorModel,
     orchestratorEffort: orchestrator
       ? orchestrator.getEffort()
-      : modelCfg.orchestratorEffort,
+      : settingsModels.orchestratorEffort,
     settings: {
       maxAgents: config.maxAgents,
       theme: config.theme,
       uiScale: config.uiScale as UiScale,
       speechToText: config.speechToText,
-      orchestratorModel: modelCfg.orchestratorModel,
-      ...(modelCfg.orchestratorEffort
-        ? { orchestratorEffort: modelCfg.orchestratorEffort }
-        : {}),
-      ...(modelCfg.agentModel ? { agentModel: modelCfg.agentModel } : {}),
-      ...(modelCfg.agentEffort ? { agentEffort: modelCfg.agentEffort } : {}),
+      ...settingsModels,
     },
+    backend: config.backend,
+    ...(config.localModel ? { localModel: config.localModel } : {}),
     ...(target ? { target } : {}),
     ...(targetNotice && targetNotice.name === targetName()
       ? { targetNotice: targetNotice.text }
@@ -425,9 +444,54 @@ async function stopCore(reason = 'Stopped.'): Promise<void> {
   coreBridgeCleanup = undefined;
 }
 
+// Whether LM Studio has the local model loaded, with enough context: the
+// model with its loaded context, and a line in the transcript if it isn't
+// ready (everything still starts: LM Studio may be started after).
+async function checkLocalModel(local: LocalModel): Promise<LocalModel> {
+  let found;
+  try {
+    found = (await fetchLocalModels(local.url)).find(
+      (m) => m.id === local.model,
+    );
+  } catch (err) {
+    addTranscript(
+      'system',
+      `LM Studio isn't answering at ${local.url} (${err instanceof Error ? err.message : String(err)}). Start its server, with ${local.model} loaded at a context of ${LOCAL_MIN_CONTEXT} or more.`,
+      undefined,
+      'error',
+    );
+    return local;
+  }
+  const problem = !found
+    ? `LM Studio doesn't list ${local.model}.`
+    : found.loaded === false
+      ? `${local.model} isn't loaded in LM Studio. Loaded on its own at first use it gets LM Studio's default context, which is too small: load it first, at a context of ${LOCAL_MIN_CONTEXT} or more.`
+      : found.context !== undefined && found.context < LOCAL_MIN_CONTEXT
+        ? `${local.model} is loaded with a context of ${found.context}, too small for Claude Code: load it again at ${LOCAL_MIN_CONTEXT} or more.`
+        : undefined;
+  if (problem) addTranscript('system', problem, undefined, 'error');
+  return found?.context ? { ...local, context: found.context } : local;
+}
+
 // Build the agent manager and orchestrator once the user is signed in.
 async function startCore(): Promise<void> {
   await stopCore('Stopped: restarting.');
+  // Local mode: everything on one local model, or nothing until one is
+  // picked.
+  let local: LocalModel | undefined;
+  if (config.backend === 'local') {
+    local = localBackend(config);
+    if (!local) {
+      addTranscript(
+        'system',
+        'Local mode needs a model: pick one at the top.',
+        undefined,
+        'error',
+      );
+      return;
+    }
+    local = await checkLocalModel(local);
+  }
   const projectModes = Object.fromEntries(
     projects().flatMap((p, i) => {
       const mode = config.projects[i]?.permissionMode;
@@ -484,11 +548,8 @@ async function startCore(): Promise<void> {
     },
     // Chats keep their thread and their Claude conversation.
     history: chatThread,
-    // A project the user put on a local model (LM Studio, this Mac only).
-    localModel: (project) => {
-      const model = projectSetting(project)?.localModel;
-      return model ? { url: config.localModelUrl, model } : undefined;
-    },
+    // Local mode: every agent on the local model (LM Studio, this Mac only).
+    localModel: () => local,
   });
   // Each chat shows its thread as it was, its lead stopped until the user
   // writes to it again.
@@ -514,6 +575,7 @@ async function startCore(): Promise<void> {
     // At Home the orchestrator follows the user's global CLAUDE.md, like
     // Claude Code; tests keep it out.
     TEST_MODE ? undefined : userClaudeMd,
+    local,
   );
 
   manager.on('change', broadcast);
@@ -573,7 +635,13 @@ async function startCore(): Promise<void> {
     bridge.off('session-up', onVoiceBack);
   };
 
-  const summarizer = new Summarizer(queryFn, RUN_CLAUDE_DIR);
+  const summarizer = new Summarizer(
+    queryFn,
+    RUN_CLAUDE_DIR,
+    undefined,
+    undefined,
+    local,
+  );
   const spokenDetails = new SpokenDetails();
 
   // When an agent finishes: the one you're talking to (it, or its project,
@@ -783,12 +851,6 @@ function isEffort(value: unknown): value is EffortLevel {
   );
 }
 
-// A project's entry in the config file, by its shown name.
-function projectSetting(name: string): Config['projects'][number] | undefined {
-  const index = projects().findIndex((p) => p.name === name);
-  return index < 0 ? undefined : config.projects[index];
-}
-
 function isValidModelInput(value: unknown): value is string | null | undefined {
   if (value === null || value === undefined || value === '') return true;
   return ModelName.safeParse(value).success;
@@ -858,6 +920,14 @@ ipcMain.on('save-settings', (event, change: unknown) => {
   if (!fromApp(event)) return;
   const parsed = SettingsUpdateSchema.safeParse(change);
   if (!parsed.success) return;
+  // In Local mode the models are the local one: Claude's defaults stay as
+  // they were, for when it's back on Claude.
+  if (config.backend === 'local') {
+    delete parsed.data.orchestratorModel;
+    delete parsed.data.orchestratorEffort;
+    delete parsed.data.agentModel;
+    delete parsed.data.agentEffort;
+  }
   const sttBefore = config.speechToText;
   const patch = applyModelUpdate(parsed.data);
   if (!updateConfig(patch)) return;
@@ -891,7 +961,7 @@ ipcMain.on('save-settings', (event, change: unknown) => {
 ipcMain.on(
   'set-orchestrator-model',
   (event, model: unknown, effort: unknown) => {
-    if (!fromApp(event)) return;
+    if (!fromApp(event) || config.backend === 'local') return;
     if (!isValidModelInput(model) || !isValidEffortInput(effort)) return;
     const resolvedModel =
       typeof model === 'string' && model
@@ -932,42 +1002,48 @@ ipcMain.handle('list-local-models', async (event) => {
   }
 });
 
-// Put an agent's project on a local model (`model`), or back on the Max
-// plan (null), on `claudeModel` if given. Saved for the project; the
-// agent stops and its next message starts it fresh on that model.
-ipcMain.on(
-  'set-local-model',
-  (event, agentId: unknown, model: unknown, claudeModel: unknown) => {
-    if (!fromApp(event) || typeof agentId !== 'string') return;
-    if (model !== null && !LocalModelId.safeParse(model).success) return;
-    if (!isValidModelInput(claudeModel)) return;
-    const view = manager?.get(agentId);
-    if (!view) return;
-    const index = projects().findIndex((p) => p.name === view.project);
-    if (index < 0) return;
-    const { localModel: _, ...rest } = config.projects[index];
-    const saved = updateConfig({
-      projects: config.projects.map((p, i) =>
-        i === index
-          ? {
-              ...rest,
-              ...(typeof model === 'string' ? { localModel: model } : {}),
-            }
-          : p,
-      ),
+// The Claude | Local switch at the top: save it (Local with its model),
+// then start everything again on it. The window asks the user first: every
+// running agent stops. Returns why not, if it wasn't switched.
+ipcMain.handle(
+  'set-backend',
+  async (event, backend: unknown, model: unknown) => {
+    if (!fromApp(event)) return { error: 'Not allowed.' };
+    if (backend !== 'claude' && backend !== 'local')
+      return { error: 'Not allowed.' };
+    if (backend === 'local' && !LocalModelId.safeParse(model).success)
+      return { error: 'Pick a local model.' };
+    const change: Partial<Config> =
+      backend === 'local'
+        ? { backend, localModel: model as string }
+        : { backend };
+    if (
+      config.backend === backend &&
+      (backend === 'claude' || config.localModel === model)
+    )
+      return {};
+    if (!updateConfig(change))
+      return { error: configError ?? "The setting couldn't be saved." };
+    addTranscript(
+      'system',
+      backend === 'local'
+        ? `Switched to Local · ${model as string}: everything starts again on it.`
+        : 'Switched to Claude: everything starts again on it.',
+    );
+    await enqueueAuthTransition(async (epoch) => {
+      if (epoch !== authEpoch || auth.status !== 'signed-in') return;
+      try {
+        await startCore();
+      } catch (err) {
+        addTranscript(
+          'system',
+          `Could not start: ${err instanceof Error ? err.message : String(err)}`,
+          undefined,
+          'error',
+        );
+      }
     });
-    if (!saved) return;
-    try {
-      manager?.setLocalModel(
-        agentId,
-        typeof model === 'string' ? model : null,
-        typeof claudeModel === 'string' && claudeModel
-          ? claudeModel
-          : undefined,
-      );
-    } catch {
-      // The card is gone; the project's choice is saved for its next agent.
-    }
+    return {};
   },
 );
 

@@ -20,12 +20,6 @@ import { MINI_BOSS } from '../shared/agentLook';
 import { Avatar, avatarState } from './Avatar';
 import { ArrowUpIcon, MicIcon, MicOffIcon, WaveformIcon, XIcon } from './icons';
 import { Dropdown } from './Dropdown';
-import {
-  localOptions,
-  localValue,
-  pickLocal,
-  useLocalModels,
-} from './localModels';
 import { RecordingWave } from './RecordingWave';
 import { SHORTCUT_HINT } from './shortcuts';
 import {
@@ -232,12 +226,10 @@ export function Transcript(props: {
         .getElementById(`${menuId}-${active}`)
         ?.scrollIntoView?.({ block: 'nearest' });
   }, [menuOpen, active, menuId]);
-  // A local agent's model is LM Studio's, listed apart from Claude's.
   const activeModels = withCurrentModel(
     props.availableModels,
-    agent ? (agent.local ? undefined : agent.model) : props.orchestratorModel,
+    agent ? agent.model : props.orchestratorModel,
   );
-  const localModels = useLocalModels(Boolean(agent));
   const resolvedAgentModel = agent?.model
     ? (findModelOption(activeModels, agent.model)?.id ?? agent.model)
     : undefined;
@@ -250,21 +242,16 @@ export function Transcript(props: {
       props.orchestratorModel)
     : '';
 
-  const modelSelectValue = agent?.local
-    ? localValue(agent.local)
-    : agent
-      ? resolvedAgentModel === resolvedDefaultModel
-        ? INHERIT
-        : (resolvedAgentModel ?? INHERIT)
-      : resolvedOrchModel;
+  const modelSelectValue = agent
+    ? resolvedAgentModel === resolvedDefaultModel
+      ? INHERIT
+      : (resolvedAgentModel ?? INHERIT)
+    : resolvedOrchModel;
 
-  // A local model takes no effort (Thinking is hidden).
-  const efforts = agent?.local
-    ? []
-    : supportedEffortsFor(
-        activeModels,
-        agent ? resolvedAgentModel : resolvedOrchModel || undefined,
-      );
+  const efforts = supportedEffortsFor(
+    activeModels,
+    agent ? resolvedAgentModel : resolvedOrchModel || undefined,
+  );
   const usableDefaultEffort =
     props.defaultAgentEffort && efforts.includes(props.defaultAgentEffort)
       ? props.defaultAgentEffort
@@ -283,7 +270,6 @@ export function Transcript(props: {
 
   const changeModel = (value: string) => {
     if (agent && props.target) {
-      if (pickLocal(agent, value, INHERIT)) return;
       const nextModel = value === INHERIT ? undefined : value;
       const effectiveModel = nextModel ?? props.defaultAgentModel;
       const nextEfforts = supportedEffortsFor(activeModels, effectiveModel);
@@ -560,7 +546,6 @@ export function Transcript(props: {
                   value: model.id,
                   label: modelLabel(model, agent?.mode),
                 })),
-                ...(agent ? localOptions(localModels, agent.local) : []),
               ]}
               testId="chat-model"
             />

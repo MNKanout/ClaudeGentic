@@ -240,6 +240,23 @@ describe('parseThread (a kept file is data, checked line by line)', () => {
       parseThread({ version: 1, sessionId: SESSION, activity: [] })?.sessionId,
     ).toBe(SESSION);
   });
+
+  it('keeps the local model a conversation ran on, when it is one', () => {
+    history.save(
+      'chat',
+      thread([{ time: 1, kind: 'you', text: 'x' }], {
+        local: 'qwen/qwen3.5-2b',
+      }),
+    );
+    history.flush();
+    expect(new ChatHistory(() => base).load('chat')?.local).toBe(
+      'qwen/qwen3.5-2b',
+    );
+    for (const bad of ['../x', 'a b', 42, ''])
+      expect(
+        parseThread({ version: 1, local: bad, activity: [] })?.local,
+      ).toBeUndefined();
+  });
 });
 
 describe('chatSlugOf', () => {

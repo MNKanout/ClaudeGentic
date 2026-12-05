@@ -62,11 +62,13 @@ import {
 import { type KeptThread, isSessionId } from './chatHistory';
 import { NO_PLUGINS, type PluginRun } from './pluginAccess';
 import {
+  type LocalModel,
   MessageQueue,
   checkAccount,
   cleanEnv,
   commandLine,
   commandMessage,
+  localModelEnv,
   paidSettings,
   settingsFiles,
   userMessage,
@@ -198,6 +200,9 @@ type Agent = {
   // Its helpers that set their own looser mode (see LEAD_DECIDES), each
   // noted once in its activity.
   looseHelpers: Set<string>;
+  // The local model server and model its session runs on, fixed when it
+  // started (none: the Max plan).
+  local?: LocalModel;
 };
 
 export type ModeSettings = {
@@ -214,7 +219,8 @@ export type ModeSettings = {
   rules?: (cwd: string) => Rules;
   // Why Claude's settings for an agent in `cwd` could bill something other
   // than the Max plan (undefined: they can't).
-  billing?: (cwd: string) => string | undefined;
+  // `local`: the agent runs on a local model (see paidSettings).
+  billing?: (cwd: string, local: boolean) => string | undefined;
   // How many agents may run at once. Read at every start, so a change in
   // Settings applies to the next agent.
   maxAgents?: () => number;
@@ -236,6 +242,9 @@ export type ModeSettings = {
   // Where a project's lead keeps its thread: chats only (undefined for
   // anything else).
   history?: (project: string) => ThreadStore | undefined;
+  // The local model agents run on instead of the Max plan, in Local mode
+  // (undefined: the Max plan). Read at every start.
+  localModel?: (project: string) => LocalModel | undefined;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -302,6 +311,9 @@ const OUTSIDE_MESSAGE =
 // same call again and the new mode's own checks decide.
 const retryMessage = (mode: Mode) =>
   `Not run yet: the user just switched you to ${MODE_LABEL[mode]} mode. Do the same step again now.`;
+// A local model doesn't decide which calls are safe (Auto): its calls ask.
+const LOCAL_NO_AUTO =
+  "Auto is off: a local model doesn't decide which calls are safe, so its calls ask as in Manual.";
 const SKILL_MESSAGE =
   "That skill isn't available to agents in this app: it could reach past the agent's folder or change what it may do.";
 
@@ -324,7 +336,7 @@ export class AgentManager extends EventEmitter {
   private claudeConfigDir?: string;
   private leavesExemptDir: string | null | undefined;
   private rules: (cwd: string) => Rules;
-  private billing: (cwd: string) => string | undefined;
+  private billing: (cwd: string, local: boolean) => string | undefined;
   private maxAgents: () => number;
   private agentModel: () => string | undefined;
   private agentEffort: () => EffortLevel | undefined;
@@ -332,6 +344,7 @@ export class AgentManager extends EventEmitter {
   private runsAuto: (model?: string) => boolean | undefined;
   private plugins: () => PluginRun;
   private history: (project: string) => ThreadStore | undefined;
+  private localModel: (project: string) => LocalModel | undefined;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -361,8 +374,12 @@ export class AgentManager extends EventEmitter {
       ((cwd) => settingsRules(cwd, undefined, this.claudeConfigDir));
     this.billing =
       settings.billing ??
-      ((cwd) =>
-        paidSettings(settingsFiles(cwd, undefined, this.claudeConfigDir)));
+      ((cwd, local) =>
+        paidSettings(
+          settingsFiles(cwd, undefined, this.claudeConfigDir),
+          undefined,
+          { local },
+        ));
     this.maxAgents = settings.maxAgents ?? (() => DEFAULT_MAX_AGENTS);
     this.agentModel = settings.agentModel ?? (() => undefined);
     this.agentEffort = settings.agentEffort ?? (() => undefined);
@@ -370,6 +387,7 @@ export class AgentManager extends EventEmitter {
     this.runsAuto = settings.runsAuto ?? (() => undefined);
     this.plugins = settings.plugins ?? (() => NO_PLUGINS);
     this.history = settings.history ?? (() => undefined);
+    this.localModel = settings.localModel ?? (() => undefined);
     this.limits = settings.limits;
     this.nameCursor =
       settings.nameStart ?? Math.floor(Math.random() * NAMES.length);
@@ -451,8 +469,10 @@ export class AgentManager extends EventEmitter {
     const id = agent?.view.id ?? idOrProject;
     const project = agent?.view.project ?? idOrProject;
     const override = this.overrides.get(id);
-    if (override) return { mode: override, source: 'agent' };
-    return this.defaultModeOf(project);
+    const own = override
+      ? { mode: override, source: 'agent' as const }
+      : this.defaultModeOf(project);
+    return agent?.local ? noAutoLocally(own) : own;
   }
 
   // Its mode without an override of its own.
@@ -469,7 +489,11 @@ export class AgentManager extends EventEmitter {
   setAgentMode(id: string, mode: Mode | undefined, how: ModeChange): void {
     if (mode === 'bypass' && how !== 'click')
       throw new Error('Bypass can only be set by clicking the card.');
-    this.live(id);
+    const agent = this.live(id);
+    if (mode === 'auto' && agent.local) {
+      this.log(agent, LOCAL_NO_AUTO);
+      return;
+    }
     if (mode) this.overrides.set(id, mode);
     else this.overrides.delete(id);
     // The user's own pick: picking the same mode again sends it again
@@ -487,6 +511,13 @@ export class AgentManager extends EventEmitter {
     effort?: EffortLevel | null,
   ): void {
     const agent = this.live(id);
+    // Its endpoint was fixed when it started: a Claude model sent to it
+    // would go to the local server. Only the Claude | Local switch (which
+    // restarts everything) changes it.
+    if (agent.local)
+      throw new Error(
+        `${agent.view.name} runs on the local model ${agent.local.model}. Switch to Claude at the top to use another model.`,
+      );
 
     const seq = ++agent.modelSwitchSeq;
     const prevModel = agent.view.model;
@@ -692,7 +723,7 @@ export class AgentManager extends EventEmitter {
     const kept = history
       ? before?.history?.key === history.key
         ? keptOf(before)
-        : history.load()
+        : onSameModel(history.load(), this.localModel(project))
       : undefined;
     if (kept) this.adoptName(id, kept.name);
     const defaultMode = this.defaultModeOf(project);
@@ -713,18 +744,25 @@ export class AgentManager extends EventEmitter {
     )
       this.overrides.delete(id);
 
+    // A project on a local model: every agent of it runs on that model,
+    // whatever model was asked for, with no effort, and never in Auto.
+    const local = this.localModel(project);
     const ownMode = this.overrides.get(id);
-    const { mode, source } = ownMode
+    const picked = ownMode
       ? { mode: ownMode, source: 'agent' as const }
       : defaultMode;
-    if (options?.model) this.modelOverrides.set(id, options.model);
-    if (options?.effort) this.effortOverrides.set(id, options.effort);
-    const model =
-      options?.model ?? this.modelOverrides.get(id) ?? this.agentModel();
-    const effort = this.compatibleEffort(
-      model,
-      options?.effort ?? this.effortOverrides.get(id) ?? this.agentEffort(),
-    );
+    const { mode, source } = local ? noAutoLocally(picked) : picked;
+    if (!local && options?.model) this.modelOverrides.set(id, options.model);
+    if (!local && options?.effort) this.effortOverrides.set(id, options.effort);
+    const model = local
+      ? local.model
+      : (options?.model ?? this.modelOverrides.get(id) ?? this.agentModel());
+    const effort = local
+      ? undefined
+      : this.compatibleEffort(
+          model,
+          options?.effort ?? this.effortOverrides.get(id) ?? this.agentEffort(),
+        );
     const taskTitle = truncate(options?.title?.trim() || task, MAX_TASK_TITLE);
     const agent: Agent = {
       view: {
@@ -740,6 +778,7 @@ export class AgentManager extends EventEmitter {
         defaultMode: defaultMode.mode,
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
+        ...(local ? { local: local.model } : {}),
         approvals: [],
         ...(options?.fromHuman ? {} : { lastOrder: Date.now() }),
       },
@@ -765,9 +804,11 @@ export class AgentManager extends EventEmitter {
       early: [],
       backgroundTasks: 0,
       looseHelpers: new Set(),
+      ...(local ? { local: { ...local } } : {}),
     };
     this.agents.set(id, agent);
     this.log(agent, `Task: ${task}`, options?.fromHuman ? 'you' : 'task');
+    if (local && picked.mode === 'auto') this.log(agent, LOCAL_NO_AUTO);
     try {
       this.launch(agent, agent.conversation);
     } catch (err) {
@@ -815,7 +856,7 @@ export class AgentManager extends EventEmitter {
     // program, outside the sandbox, and a project's .mcp.json is a file an
     // agent can write for the next agent in that folder to start.
     // Never start a session whose settings could bill a paid backend.
-    const risk = this.billing(cwd);
+    const risk = this.billing(cwd, Boolean(agent.local));
     if (risk) throw new Error(risk);
     const { deny, ask } = this.rules(cwd);
     // The user's allowed plugins: their skills, agents, hooks and tool
@@ -836,12 +877,24 @@ export class AgentManager extends EventEmitter {
         // Code's saved session. Only the conversation: everything else
         // here applies anew.
         ...(agent.resuming ? { resume: agent.resuming } : {}),
-        env: cleanEnv(
-          process.env,
-          this.claudeConfigDir
-            ? { claudeConfigDir: this.claudeConfigDir }
-            : undefined,
-        ),
+        // A lead on a local model gets its session's name from here, so
+        // Claude Code doesn't ask the model to make one up: that request
+        // goes ahead of the task, and on a small local model (one request
+        // at a time) it held the task back for 5 minutes.
+        ...(agent.local
+          ? { title: agent.view.task || agent.view.project }
+          : {}),
+        // A lead on a local model gets the local server and a dummy token
+        // on top: never another host, never the Max login (localModelEnv).
+        env: (() => {
+          const env = cleanEnv(
+            process.env,
+            this.claudeConfigDir
+              ? { claudeConfigDir: this.claudeConfigDir }
+              : undefined,
+          );
+          return agent.local ? localModelEnv(env, agent.local) : env;
+        })(),
         canUseTool,
         // Claude Code's own instructions, plus what it is here: the lead
         // of its project or chat, under the user's main orchestrator.
@@ -907,7 +960,10 @@ export class AgentManager extends EventEmitter {
     });
     agent.session = session;
     // Confirm the login before the task goes out: nothing is billed before.
-    agent.ready = checkAccount(session).then((reason) => {
+    // A lead on a local model: only the dummy token, still no API key.
+    agent.ready = checkAccount(session, undefined, {
+      local: Boolean(agent.local),
+    }).then((reason) => {
       // A session already replaced (its resume failed) says nothing more.
       if (agent.session !== session) return false;
       if (!reason) {
@@ -971,8 +1027,15 @@ export class AgentManager extends EventEmitter {
     const id = project;
     this.adoptName(id, kept.name);
     const activity = settleWaiting(kept.activity).slice(-MAX_ACTIVITY);
-    const { mode, source } = this.modeOf(id);
-    const model = this.modelOverrides.get(id) ?? this.agentModel();
+    // A local lead never runs in Auto (start() does the same): there is no
+    // agent yet for modeOf to see that it's local.
+    const local = this.localModel(project);
+    const own = this.modeOf(id);
+    const { mode, source } = local ? noAutoLocally(own) : own;
+    const model = local
+      ? local.model
+      : (this.modelOverrides.get(id) ?? this.agentModel());
+    const resume = onSameModel(kept, local)?.sessionId;
     const lastResult = activity
       .findLast((e) => e.kind === 'result')
       ?.text.replace(/^Finished: /, '');
@@ -992,6 +1055,7 @@ export class AgentManager extends EventEmitter {
         modeSource: source,
         defaultMode: this.defaultModeOf(project).mode,
         ...(model ? { model } : {}),
+        ...(local ? { local: local.model } : {}),
         approvals: [],
         restored: true,
       },
@@ -1017,7 +1081,8 @@ export class AgentManager extends EventEmitter {
       looseHelpers: new Set(),
       backgroundTasks: 0,
       history,
-      ...(kept.sessionId ? { conversation: kept.sessionId } : {}),
+      ...(resume ? { conversation: resume } : {}),
+      ...(local ? { local: { ...local } } : {}),
       begun: false,
       early: [],
     });
@@ -1644,7 +1709,8 @@ export class AgentManager extends EventEmitter {
   // After a turn: how full its context is now, and the plan's limits (at
   // most once a minute, across every session).
   private async measure(agent: Agent, session: QuerySession): Promise<void> {
-    void this.limits?.refresh(session);
+    // A local model has no plan limits to report.
+    if (!agent.local) void this.limits?.refresh(session);
     const percent = await contextPercent(session);
     if (percent === undefined || agent.session !== session) return;
     if (agent.view.contextPercent === percent) return;
@@ -1661,7 +1727,7 @@ export class AgentManager extends EventEmitter {
         if (agent.retired || agent.session !== session) break;
         this.handle(agent, message, session);
         if (message.type === 'result') void this.measure(agent, session);
-        else if (message.type === 'rate_limit_event')
+        else if (message.type === 'rate_limit_event' && !agent.local)
           void this.limits?.refresh(session, true);
       }
       if (agent.session !== session || this.resumeFailed(agent, session))
@@ -1751,6 +1817,7 @@ export class AgentManager extends EventEmitter {
       agent.view.mode !== 'auto' ||
       agent.confirmedMode !== 'auto' ||
       agent.reportedMode === 'plan' ||
+      agent.local ||
       this.runsAuto(agent.view.model) === false
     )
       return;
@@ -2022,9 +2089,27 @@ export class AgentManager extends EventEmitter {
 
 // What a chat's lead keeps: its thread as the chat pane shows it, and its
 // conversation's session.
+// A kept conversation, picked up only on the model it ran on: one from
+// Claude is never sent to the local model, nor the other way (switching
+// between Claude and Local starts chats fresh, their threads still shown).
+function onSameModel(
+  kept: KeptThread | undefined,
+  local: LocalModel | undefined,
+): KeptThread | undefined {
+  if (!kept?.sessionId || kept.local === local?.model) return kept;
+  const { sessionId: _, ...rest } = kept;
+  return rest;
+}
+
+// A local model never runs in Auto (LOCAL_NO_AUTO): Manual instead.
+function noAutoLocally<T extends { mode: Mode }>(picked: T): T {
+  return picked.mode === 'auto' ? { ...picked, mode: 'manual' } : picked;
+}
+
 function keptOf(agent: Agent): KeptThread {
   return {
     ...(agent.conversation ? { sessionId: agent.conversation } : {}),
+    ...(agent.local ? { local: agent.local.model } : {}),
     name: agent.view.name,
     ...(agent.view.task ? { title: agent.view.task } : {}),
     activity: [...agent.view.activity],

@@ -89,11 +89,20 @@ The app used to be called Voice Orchestrator. On its first start under the new n
 - `theme`: `system` (follow the Mac), `light` or `dark`.
 - `uiScale`: how big the UI is drawn: `0.9`, `1`, `1.1` or `1.25`.
 - `projects`: the project folders you added (with + in the sidebar), each with an optional mode that wins over the global mode. This is the only place besides a card click where `bypass` is allowed. Files from before keep the projects they gave a mode to, and their `workspace` is dropped.
+- `backend`: what everything runs on, `claude` (your Max plan, the default) or `local` (see below).
+- `localModel`: the LM Studio model everything runs on in Local mode, kept while on Claude for the next switch.
+- `localModelUrl`: where LM Studio serves its Anthropic-compatible API, `http://localhost:1234` by default. Only an address on this Mac is accepted (`localhost`, `127.0.0.1` or `[::1]`): not another device on your network either, because LM Studio serves plain http and your prompts and code would cross the Wi-Fi unencrypted.
 - `kokoroVoice`: an English Kokoro voice, such as `af_heart`, `am_michael` or `bf_emma`.
 - `speechToText`: the speech-to-text model, `parakeet` or `whisper`.
 - `whisperModel`: the Whisper model used when `speechToText` is `whisper`. Only the pinned one is supported.
 
 An agent's mode comes from its own setting (card or voice) first, then its project's entry here, then the global mode.
+
+### Local mode
+
+The **Claude | Local** switch at the top of the sidebar decides what everything runs on. In Local mode the orchestrator, the spoken summaries and every agent run on one model served by LM Studio instead of your Max plan; speech (Parakeet and Kokoro) is on your Mac either way. Start LM Studio's server with the model loaded at a context of 64k or more (an agent's instructions and tools take about 25k, and Claude Code compacts well before the end), then pick **Local** and the model. The app asks first: everything starts again on it, and running agents stop. Every Model menu then offers only that model. A chat's conversation is picked up only on the model it ran on, so switching starts chats fresh, with their threads still shown.
+
+A local session gets only `ANTHROPIC_BASE_URL` (the `localModelUrl`), a dummy `ANTHROPIC_AUTH_TOKEN`, the model for every role (helpers included), and the model's context (the one LM Studio has it loaded with, at least 64k) with replies capped at 4k tokens, so Claude Code compacts a long conversation before LM Studio would refuse it. It also goes straight to LM Studio, never through a proxy, and with Claude Code's own usage reports, error reports and feature-flag checks turned off, so Claude Code itself sends nothing off your Mac. What an agent does can still go online, as on Claude: fetching a web page, or a plugin's tool server. Your Max login is never sent. Agents never run in Auto: their calls ask as in Manual. The app still refuses a settings file that sets `ANTHROPIC_*` in `"env"` (in Local mode also a proxy, or turning that reporting back on), an API key, and any address off this Mac.
 
 ## Checks
 
@@ -111,6 +120,9 @@ npm run smoke                 # one tiny Haiku query: checks the login, not an A
 npm run test:barge-in         # talking over the app stops its speech in time; about a minute
 npm run test:voice-e2e        # a full spoken run with the real orchestrator; about 2 minutes
 npm run test:permissions-e2e  # spoken approvals and mode changes; about 2 minutes
+npm run test:local-model-e2e  # the Claude | Local switch, against a stand-in LM Studio; about 2 minutes
 ```
+
+`node scripts/local-model-probe.mjs` checks what Claude Code sends to a local model server: only the dummy token, never your login. Add `--url http://localhost:1234 --model <id>` to run it against LM Studio itself.
 
 `docs/live-test.md` is the short checklist for a real microphone and laptop speakers, which a fake microphone can't cover.

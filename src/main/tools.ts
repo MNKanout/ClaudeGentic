@@ -123,6 +123,7 @@ export function createToolHandlers(
 
   // What an agent runs on, as the reply says it: "Opus, high effort".
   function runsOn(view: AgentView | undefined): string {
+    if (view?.local) return `the local model ${view.local}`;
     if (!view?.model) return "the user's default model";
     const name = modelDisplayName(models(), view.model);
     return view.effort
@@ -155,11 +156,14 @@ export function createToolHandlers(
       return `${project}'s mini boss, ${manager.get(id)?.name ?? id}, was already running; sent it the task as a follow-up.${kept}`;
     }
     const view = manager.get(id);
+    // A project on a local model runs every agent on it, with no effort.
     // A model with fixed effort, or without that level, runs without it.
     const noEffort =
-      args.effort && view?.effort !== args.effort
-        ? ` ${EFFORT_LABEL[args.effort]} effort isn't available for that model, so it uses the model's own.`
-        : '';
+      view?.local && (model || args.effort)
+        ? ` ${project} runs on a local model, so the model and effort asked for don't apply.`
+        : args.effort && view?.effort !== args.effort
+          ? ` ${EFFORT_LABEL[args.effort]} effort isn't available for that model, so it uses the model's own.`
+          : '';
     const name = view?.name ?? id;
     return `Started ${project}'s mini boss, ${name}, in ${project} (${cwd}) on ${runsOn(view)}.${noEffort} It works in the background, hands parts to its own helpers, and can only reach files in that folder. Its report comes to you when it finishes.`;
   }

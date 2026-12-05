@@ -16,11 +16,13 @@ import { normalizeSupportedModels } from '../shared/models';
 import type { QueryFn } from './agentManager';
 import { type PlanLimits, contextPercent } from './usage';
 import {
+  type LocalModel,
   MessageQueue,
   checkAccount,
   cleanEnv,
   commandLine,
   commandMessage,
+  localModelEnv,
   paidSettings,
   settingsFiles,
   userMessage,
@@ -117,13 +119,22 @@ export class Orchestrator extends EventEmitter {
     private contextProvider?: () => Promise<string> | string,
     // The user's own rules (their global CLAUDE.md), read at each session.
     private userRules?: () => string | undefined,
+    // Local mode: it runs on this local model (LM Studio, this Mac only),
+    // with no effort, and its model can't be switched.
+    private local?: LocalModel,
   ) {
     super();
+    if (local) {
+      this.model = local.model;
+      this.effort = undefined;
+    }
     this.billingFn =
       billing ??
       (() =>
         paidSettings(
           settingsFiles(undefined, undefined, this.claudeConfigDir),
+          undefined,
+          { local: Boolean(this.local) },
         ));
   }
 
@@ -149,6 +160,8 @@ export class Orchestrator extends EventEmitter {
   }
 
   async setModel(model?: string, effort?: EffortLevel | null): Promise<void> {
+    // A Claude model would be sent to the local server.
+    if (this.local) return;
     const seq = ++this.modelSwitchSeq;
     const prevModel = this.model;
     const prevEffort = this.effort;
@@ -354,18 +367,24 @@ export class Orchestrator extends EventEmitter {
     const risk = this.billingFn();
     if (risk) throw new Error(risk);
     const queue = new MessageQueue();
+    const env = cleanEnv(
+      process.env,
+      this.claudeConfigDir
+        ? { claudeConfigDir: this.claudeConfigDir }
+        : undefined,
+    );
+    const local = this.local;
     const session = this.queryFn({
       prompt: queue,
       options: {
         ...(this.model ? { model: this.model } : {}),
         ...(this.effort ? { effort: this.effort } : {}),
         systemPrompt: withUserRules(SYSTEM_PROMPT, this.userRules),
-        env: cleanEnv(
-          process.env,
-          this.claudeConfigDir
-            ? { claudeConfigDir: this.claudeConfigDir }
-            : undefined,
-        ),
+        // On a local model: LM Studio on this Mac and its dummy token, never
+        // the Max login. Named here, so the model isn't asked to name it
+        // (a request ahead of the user's first one).
+        env: local ? localModelEnv(env, local) : env,
+        ...(local ? { title: 'Home' } : {}),
         tools: [],
         settingSources: [],
         // Without a mode and with no settings loaded, a session starts in
@@ -385,7 +404,9 @@ export class Orchestrator extends EventEmitter {
     this.commandList = undefined;
     // Confirm the login before anything is sent: a session that would bill
     // something other than the user's subscription is closed unused.
-    this.ready = checkAccount(session).then((reason) => {
+    this.ready = checkAccount(session, undefined, {
+      local: Boolean(local),
+    }).then((reason) => {
       if (reason && this.session === session) {
         this.emit('failure', reason);
         this.queue?.close();
@@ -396,7 +417,9 @@ export class Orchestrator extends EventEmitter {
         this.waiting = [];
         this.setBusy(false);
       } else if (!reason && this.session === session) {
-        void this.fetchModels(session);
+        // Claude Code lists Claude's models: on a local model there is only
+        // that one.
+        if (!local) void this.fetchModels(session);
         void this.fetchCommands(session);
       }
       return reason;
@@ -433,7 +456,8 @@ export class Orchestrator extends EventEmitter {
   }
 
   private async measure(session: ReturnType<QueryFn>): Promise<void> {
-    void this.limits?.refresh(session);
+    // A local model has no plan to use up.
+    if (!this.local) void this.limits?.refresh(session);
     const percent = await contextPercent(session);
     if (percent === undefined || this.session !== session) return;
     if (percent === this.context) return;
@@ -446,7 +470,7 @@ export class Orchestrator extends EventEmitter {
       for await (const msg of session) {
         this.handle(session, msg);
         if (msg.type === 'result') void this.measure(session);
-        else if (msg.type === 'rate_limit_event')
+        else if (msg.type === 'rate_limit_event' && !this.local)
           void this.limits?.refresh(session, true);
       }
     } catch (err) {

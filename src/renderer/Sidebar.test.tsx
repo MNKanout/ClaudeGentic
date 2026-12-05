@@ -41,7 +41,6 @@ const render = (
 ) =>
   renderToStaticMarkup(
     <Sidebar
-      auth={{ status: 'signed-in' }}
       projects={[{ name: 'billing', path: '/Users/me/dev/billing' }]}
       agents={agents}
       onTarget={() => {}}
@@ -213,21 +212,44 @@ describe('answering a waiting request from the sidebar', () => {
 });
 
 describe('the top of the sidebar', () => {
-  it('is part of the top bar, with the Claude and plan chips under it', () => {
-    const html = renderToStaticMarkup(
+  const sidebar = (props: Partial<Parameters<typeof Sidebar>[0]> = {}) =>
+    renderToStaticMarkup(
       <Sidebar
-        auth={{ status: 'signed-in', plan: 'Max' }}
         projects={[]}
         agents={[]}
         onTarget={() => {}}
         showSettings={false}
         onToggleSettings={() => {}}
+        {...props}
       />,
     );
+
+  it('is part of the top bar, with the Claude | Local switch under it, and no plan', () => {
+    const html = sidebar();
     // The bar holds only the name, so it keeps one height across the window.
     expect(html).toMatch(
-      /<div class="sidebar-brand top-bar"><div class="brand-row">[\s\S]*?ClaudeGentic<\/span><\/div><\/div><div class="brand-provider">/,
+      /<div class="sidebar-brand top-bar"><div class="brand-row">[\s\S]*?ClaudeGentic<\/span><\/div><\/div><div class="brand-provider"><div class="backend-switch"/,
     );
-    expect(html).toContain('<span class="plan-chip">Max</span>');
+    expect(html).toMatch(
+      /data-testid="backend-claude">Claude<\/button>[\s\S]*data-testid="backend-local">Local<\/button>/,
+    );
+    expect(html).toContain(
+      'aria-checked="true" tabindex="0" class="segmented-option active" data-testid="backend-claude"',
+    );
+    // The plan is in Settings only.
+    expect(html).not.toContain('plan-chip');
+    expect(html).not.toContain('data-testid="local-model"');
+  });
+
+  it('shows Local with its model', () => {
+    const html = sidebar({ backend: 'local', localModel: 'qwen/qwen3.5-2b' });
+    expect(html).toContain(
+      'class="segmented-option active" data-testid="backend-local"',
+    );
+    expect(html).toMatch(
+      /data-testid="local-model" data-value="qwen\/qwen3.5-2b"/,
+    );
+    // Nothing to confirm until the user picks something else.
+    expect(html).not.toContain('backend-confirm');
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import type { ModelOption } from '../shared/types';
 import type { QueryFn } from './agentManager';
@@ -1263,5 +1263,120 @@ describe('Orchestrator, slash commands at Home', () => {
       ['/config', true],
     ]);
     orchestrator.close();
+  });
+});
+
+describe('Orchestrator in Local mode', () => {
+  const LOCAL = { url: 'http://localhost:1234', model: 'qwen/qwen3.5-2b' };
+  // What accountInfo() reported with the local variables
+  // (scripts/local-model-probe.mjs).
+  const PROBED = {
+    apiProvider: 'firstParty',
+    tokenSource: 'ANTHROPIC_AUTH_TOKEN',
+  };
+  function local() {
+    const base = fakeQuery();
+    const supportedModels = vi.fn(async () => [
+      { value: 'sonnet', displayName: 'Sonnet' },
+    ]);
+    const queryFn: QueryFn = (params) => {
+      const s = base.queryFn(params);
+      s.supportedModels = supportedModels;
+      return s;
+    };
+    const orchestrator = new Orchestrator(
+      queryFn,
+      server,
+      'sonnet',
+      () => undefined,
+      undefined,
+      'high',
+      undefined,
+      undefined,
+      LOCAL,
+    );
+    const errors: string[] = [];
+    const models: unknown[] = [];
+    orchestrator.on('failure', (text) => errors.push(text));
+    orchestrator.on('models', (m) => models.push(m));
+    return {
+      orchestrator,
+      sessions: base.sessions,
+      errors,
+      models,
+      supportedModels,
+    };
+  }
+
+  afterEach(() => {
+    delete process.env.ANTHROPIC_API_KEY;
+  });
+
+  it('runs on the local server with the dummy token, its model and no effort', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-should-not-leak';
+    const { orchestrator, sessions, models, supportedModels } = local();
+    orchestrator.start();
+    sessions[0].account = PROBED;
+    orchestrator.send('hello');
+    await tick();
+    await tick();
+    const { options } = sessions[0];
+    expect(options.model).toBe(LOCAL.model);
+    expect(options.effort).toBeUndefined();
+    // Named here: the local model is never asked to name the session.
+    expect(options.title).toBe('Home');
+    expect(options.env).toMatchObject({
+      ANTHROPIC_BASE_URL: LOCAL.url,
+      ANTHROPIC_AUTH_TOKEN: 'lmstudio',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: LOCAL.model,
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536',
+    });
+    expect(options.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(sessions[0].prompt).toHaveLength(1);
+    expect(orchestrator.getModel()).toBe(LOCAL.model);
+    expect(orchestrator.getEffort()).toBeUndefined();
+    // Claude Code's list is Claude's models: never shown in Local mode.
+    expect(supportedModels).not.toHaveBeenCalled();
+    expect(models).toEqual([]);
+  });
+
+  it('sends nothing when the session would reach the local server with the Max login', async () => {
+    const { orchestrator, sessions, errors } = local();
+    orchestrator.send('hello');
+    // The fake's default: the Max login's own token.
+    await tick();
+    await tick();
+    expect(sessions[0].prompt).toEqual([]);
+    expect(sessions[0].closed).toBe(true);
+    expect(errors.at(-1)).toContain('instead of the local token');
+  });
+
+  it('keeps its model: a Claude one would be sent to the local server', async () => {
+    const { orchestrator, sessions } = local();
+    orchestrator.start();
+    sessions[0].account = PROBED;
+    await tick();
+    const setModel = vi.fn(async () => {});
+    (sessions[0] as unknown as { setModel: typeof setModel }).setModel =
+      setModel;
+    await orchestrator.setModel('opus', 'high');
+    expect(setModel).not.toHaveBeenCalled();
+    expect(orchestrator.getModel()).toBe(LOCAL.model);
+    expect(orchestrator.getEffort()).toBeUndefined();
+  });
+
+  it('asks no plan limits of a local session', async () => {
+    const { orchestrator, sessions } = local();
+    const refresh = vi.fn(async () => {});
+    orchestrator.useLimits({ refresh } as never);
+    orchestrator.start();
+    sessions[0].account = PROBED;
+    orchestrator.send('hello');
+    await tick();
+    sessions[0].emit({ type: 'rate_limit_event' } as never);
+    answered(sessions[0]);
+    await tick();
+    await tick();
+    expect(refresh).not.toHaveBeenCalled();
   });
 });

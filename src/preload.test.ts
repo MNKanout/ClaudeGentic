@@ -86,6 +86,20 @@ describe('preload RendererApi', () => {
       'xhigh',
     );
 
+    api.setBackend('local', 'ibm/granite-4.2-8b');
+    expect(electronMock.invoke).toHaveBeenLastCalledWith(
+      'set-backend',
+      'local',
+      'ibm/granite-4.2-8b',
+    );
+
+    api.setBackend('claude');
+    expect(electronMock.invoke).toHaveBeenLastCalledWith(
+      'set-backend',
+      'claude',
+      null,
+    );
+
     api.saveSettings({
       orchestratorModel: 'opus',
       orchestratorEffort: null,

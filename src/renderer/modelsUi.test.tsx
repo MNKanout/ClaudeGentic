@@ -160,7 +160,6 @@ describe('renderer UI components', () => {
   it('Sidebar shows Home, the added projects folded open with their agents, and Add project', () => {
     const html = renderToStaticMarkup(
       <Sidebar
-        auth={{ status: 'signed-in', plan: 'Max' }}
         projects={[
           { name: 'billing', path: '/Users/me/dev/billing' },
           { name: 'frontend', path: '/Users/me/work/frontend' },
@@ -229,7 +228,6 @@ describe('renderer UI components', () => {
   it('Sidebar at Home with no projects invites adding one', () => {
     const html = renderToStaticMarkup(
       <Sidebar
-        auth={{ status: 'signed-in' }}
         projects={[]}
         agents={[]}
         onTarget={() => {}}
@@ -298,6 +296,65 @@ describe('renderer UI components', () => {
     expect(targetedHtml).toMatch(
       /data-testid="chat-effort-option-xhigh"><span class="dropdown-option-label">Extra high<\/span>/,
     );
+  });
+
+  it('in Local mode, offers only the local model, with no Thinking', () => {
+    // What the app sends in Local mode (state() in main.ts).
+    const LOCAL_ONLY = [
+      {
+        id: 'ibm/granite-4.2-8b',
+        name: 'Local · ibm/granite-4.2-8b',
+        efforts: [],
+      },
+    ];
+    const local = baseAgent({
+      local: 'ibm/granite-4.2-8b',
+      model: 'ibm/granite-4.2-8b',
+    });
+    const bar = renderToStaticMarkup(
+      <Transcript
+        entries={[]}
+        busy={false}
+        target="billing"
+        targetedAgent={local}
+        availableModels={LOCAL_ONLY}
+        orchestratorModel="ibm/granite-4.2-8b"
+        defaultAgentModel="ibm/granite-4.2-8b"
+        onSend={() => {}}
+      />,
+    );
+    const home = renderToStaticMarkup(
+      <Transcript
+        entries={[]}
+        busy={false}
+        availableModels={LOCAL_ONLY}
+        orchestratorModel="ibm/granite-4.2-8b"
+        onSend={() => {}}
+      />,
+    );
+    const card = renderToStaticMarkup(
+      <AgentCard
+        agent={local}
+        targeted={false}
+        availableModels={LOCAL_ONLY}
+        defaultModel="ibm/granite-4.2-8b"
+        defaultShowControls
+      />,
+    );
+    for (const [html, testId] of [
+      [bar, 'chat-model'],
+      [home, 'chat-model'],
+      [card, 'agent-model'],
+    ]) {
+      expect(html).toContain(
+        `data-testid="${testId}-option-ibm/granite-4.2-8b"`,
+      );
+      expect(html).toContain('Local · ibm/granite-4.2-8b');
+      for (const claude of ['sonnet', 'opus', 'haiku'])
+        expect(html).not.toContain(`data-testid="${testId}-option-${claude}"`);
+      expect(html).not.toContain('data-testid="chat-effort"');
+      expect(html).not.toContain('data-testid="agent-effort"');
+    }
   });
 
   it("shows the agent's answer in its conversation, not just that it's done", () => {
@@ -586,7 +643,6 @@ describe('agent names in the window', () => {
   it('lists agents by name under their project in the sidebar', () => {
     const html = renderToStaticMarkup(
       <Sidebar
-        auth={{ status: 'signed-in' }}
         projects={[{ name: 'billing', path: '/dev/billing' }]}
         agents={[baseAgent({ id: 'billing', name: 'Whirly', task: 'Fix it' })]}
         onTarget={() => {}}

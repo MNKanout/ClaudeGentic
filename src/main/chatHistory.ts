@@ -37,6 +37,7 @@ import {
 } from '../shared/types';
 import { chatsRoot, isChatSlug } from './chats';
 import { visible } from './permissions';
+import { LOCAL_MODEL_ID } from './sdk';
 
 export const HISTORY_FOLDER = '.history';
 
@@ -44,6 +45,9 @@ export const HISTORY_FOLDER = '.history';
 export type KeptThread = {
   // The Claude session its conversation is in, to resume.
   sessionId?: string;
+  // The local model that conversation ran on (none: Claude): it is resumed
+  // only on the same one.
+  local?: string;
   // The lead's made-up name and its task's title, as its card showed them.
   name?: string;
   title?: string;
@@ -69,6 +73,8 @@ const SESSION_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isSessionId = (value: unknown): value is string =>
   typeof value === 'string' && SESSION_ID.test(value);
+const isLocalModelId = (value: unknown): value is string =>
+  typeof value === 'string' && LOCAL_MODEL_ID.test(value);
 
 export class ChatHistory {
   // Saves not written yet, by chat.
@@ -199,6 +205,7 @@ function serialize(thread: KeptThread): string {
   const head = {
     version: 1,
     ...(isSessionId(thread.sessionId) ? { sessionId: thread.sessionId } : {}),
+    ...(isLocalModelId(thread.local) ? { local: thread.local } : {}),
     ...(thread.name ? { name: thread.name } : {}),
     ...(thread.title ? { title: thread.title } : {}),
   };
@@ -231,6 +238,7 @@ export function parseThread(raw: unknown): KeptThread | undefined {
   const title = shortText(data.title, MAX_TITLE);
   return {
     ...(isSessionId(data.sessionId) ? { sessionId: data.sessionId } : {}),
+    ...(isLocalModelId(data.local) ? { local: data.local } : {}),
     ...(name ? { name } : {}),
     ...(title ? { title } : {}),
     activity,

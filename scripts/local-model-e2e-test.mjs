@@ -104,24 +104,43 @@ try {
       const q = (sel) => document.querySelector(sel);
       ${script}
     })()`);
-  const switchTo = (backend, pickModel) =>
+  // Tried again if the window reloaded meanwhile (Vite does on a first
+  // start), which loses the evaluation's result.
+  const switchTo = async (backend, pickModel) => {
+    for (let tries = 0; tries < 3; tries++) {
+      const result = await switchOnce(backend, pickModel);
+      if (result) return result;
+      await sleep(3000);
+    }
+    return { error: 'the window kept reloading' };
+  };
+  const switchOnce = (backend, pickModel) =>
     inWindow(`
-      q('[data-testid="backend-${backend}"]')?.click();
-      await wait(1500); // LM Studio's list is asked for when Local shows
+      // Waits up to 15 s for the selector: the window may still be rendering,
+      // and LM Studio's list is asked for only when Local shows.
+      const until = async (sel) => {
+        for (let i = 0; i < 75 && !q(sel); i++) await wait(200);
+        return q(sel);
+      };
+      const button = await until('[data-testid="backend-${backend}"]');
+      if (!button) return { error: 'no ${backend} button' };
+      button.click();
       let options = [];
       if (${pickModel}) {
-        const menu = q('[data-testid="local-model"]');
-        if (!menu) return { error: 'no local model menu' };
+        const menu = await until('[data-testid="local-model"]');
+        if (!menu)
+          return {
+            error: 'no local model menu',
+            html: q('[data-testid="backend-switch"]')?.outerHTML,
+          };
         menu.click();
-        await wait(100);
+        const pick = await until('[data-testid="local-model-option-${MODEL}"]');
         options = [...document.querySelectorAll('[data-testid^="local-model-option-"]')]
           .map((o) => o.getAttribute('data-testid'));
-        const pick = q('[data-testid="local-model-option-${MODEL}"]');
         if (!pick) return { error: 'no local option', options };
         pick.click();
-        await wait(200);
       }
-      const confirm = q('[data-testid="backend-confirm"]');
+      const confirm = await until('[data-testid="backend-confirm"]');
       if (!confirm) return { error: 'no confirm', options };
       const text = confirm.textContent;
       q('[data-testid="backend-yes"]').click();
@@ -285,7 +304,23 @@ try {
 }
 
 console.log(JSON.stringify({ checks, report }, null, 2));
-const ok =
-  Object.keys(checks).length > 0 && Object.values(checks).every(Boolean);
+// Every check must have run: one that never got to run is a failure too.
+const EXPECTED = [
+  'remoteUrlRefused',
+  'startsOnClaude',
+  'menuListsLocalModel',
+  'asksFirst',
+  'choiceSaved',
+  'menusLocalOnly',
+  'homeAnswered',
+  'localLeadAnswered',
+  'standInGotTheTurns',
+  'onlyDummyToken',
+  'everyRequestLocalModel',
+  'settingsEnvRefused',
+  'refusedSentNothing',
+  'backOnClaude',
+];
+const ok = EXPECTED.every((name) => checks[name] === true);
 console.log(ok ? 'PASS' : 'FAIL');
 process.exit(ok ? 0 : 1);

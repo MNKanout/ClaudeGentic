@@ -60,7 +60,44 @@ describe('loadConfig', () => {
       kokoroVoice: 'af_heart',
       speechToText: 'parakeet',
       whisperModel: 'mlx-community/whisper-large-v3-turbo',
+      localModelUrl: 'http://localhost:1234',
     });
+  });
+
+  it('keeps a local model server on this Mac, and refuses any other host', () => {
+    expect(
+      loadConfig(write({ localModelUrl: 'http://127.0.0.1:4321' })).config
+        .localModelUrl,
+    ).toBe('http://127.0.0.1:4321');
+    for (const localModelUrl of [
+      'http://192.168.1.10:1234',
+      'https://api.anthropic.com',
+      'http://localhost.evil.com:1234',
+      'http://localhost@evil.com',
+    ]) {
+      const loaded = loadConfig(write({ localModelUrl }));
+      expect(loaded.error).toContain('localModelUrl');
+      expect(loaded.config).toEqual(DEFAULT_CONFIG);
+    }
+    // Not something the Settings panel can send.
+    expect(
+      SettingsUpdateSchema.safeParse({ localModelUrl: 'http://localhost:1' })
+        .success,
+    ).toBe(false);
+  });
+
+  it("keeps a project's local model as LM Studio lists it, and refuses others", () => {
+    const projects = [
+      { path: '/Users/me/dev/a', localModel: 'ibm/granite-4.2-8b' },
+      { path: '/Users/me/dev/b', localModel: 'qwen3.5-9b@q4_k_m' },
+    ];
+    expect(loadConfig(write({ projects })).config.projects).toEqual(projects);
+    for (const localModel of ['', '-x', '../up', 'a b', 'a;b'])
+      expect(
+        loadConfig(
+          write({ projects: [{ path: '/Users/me/dev/a', localModel }] }),
+        ).error,
+      ).toContain('localModel');
   });
 
   it('keeps the speech-to-text model, Parakeet when a file has none, and refuses others', () => {

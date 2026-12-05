@@ -3,11 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  LOCAL_TOKEN,
   MANAGED_SETTINGS,
   checkAccount,
   cleanEnv,
   commandLine,
   commandMessage,
+  fetchLocalModels,
+  isLoopbackUrl,
+  localModelEnv,
   paidSettings,
   settingsFiles,
   userMessage,
@@ -195,6 +199,154 @@ describe('checkAccount', () => {
     expect(
       await checkAccount({ accountInfo: () => new Promise(() => {}) }, 10),
     ).toContain('did not answer');
+  });
+});
+
+describe('local models: this Mac only, dummy token only', () => {
+  it.each([
+    'http://localhost:1234',
+    'http://localhost',
+    'https://localhost:8443/',
+    'http://127.0.0.1:1234',
+    'http://[::1]:1234',
+    'http://LOCALHOST:1234',
+  ])('allows %s', (url) => {
+    expect(isLoopbackUrl(url)).toBe(true);
+  });
+
+  it.each([
+    'http://localhost.evil.com:1234',
+    'http://127.0.0.1.nip.io:1234',
+    'http://localhost@evil.com',
+    'http://localhost:1234@evil.com',
+    'http://evil.com#@localhost',
+    'http://evil.com\\@localhost',
+    'http://evil.com?localhost',
+    'http://user:pass@localhost:1234',
+    'http://user@127.0.0.1:1234',
+    'http://0.0.0.0:1234',
+    'http://192.168.1.10:1234',
+    'http://10.0.0.2:1234',
+    'https://api.anthropic.com',
+    'http://localhost.:1234',
+    'file:///etc/passwd',
+    'ftp://localhost',
+    'localhost:1234',
+    '',
+  ])('refuses %s', (url) => {
+    expect(isLoopbackUrl(url)).toBe(false);
+  });
+
+  it('adds only the endpoint, the dummy token and the model for every role', () => {
+    const base = cleanEnv({
+      PATH: '/usr/bin',
+      ANTHROPIC_API_KEY: 'sk-ant-real',
+      ANTHROPIC_AUTH_TOKEN: 'real-token',
+      ANTHROPIC_BASE_URL: 'https://gateway.example.com',
+      CLAUDE_CODE_OAUTH_TOKEN: 'oauth',
+    });
+    const env = localModelEnv(base, {
+      url: 'http://localhost:1234',
+      model: 'ibm/granite-4.2-8b',
+    });
+    expect(env).toEqual({
+      PATH: '/usr/bin',
+      ANTHROPIC_BASE_URL: 'http://localhost:1234',
+      ANTHROPIC_AUTH_TOKEN: LOCAL_TOKEN,
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'ibm/granite-4.2-8b',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'ibm/granite-4.2-8b',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'ibm/granite-4.2-8b',
+      ANTHROPIC_SMALL_FAST_MODEL: 'ibm/granite-4.2-8b',
+      CLAUDE_CODE_SUBAGENT_MODEL: 'ibm/granite-4.2-8b',
+    });
+    expect(LOCAL_TOKEN).toBe('lmstudio');
+  });
+
+  it('throws for an endpoint off this Mac or a bad model id', () => {
+    expect(() =>
+      localModelEnv({}, { url: 'http://192.168.1.10:1234', model: 'qwen' }),
+    ).toThrow('this Mac');
+    expect(() =>
+      localModelEnv({}, { url: 'https://api.anthropic.com', model: 'qwen' }),
+    ).toThrow('this Mac');
+    expect(() =>
+      localModelEnv({}, { url: 'http://localhost:1234', model: '-rm -rf' }),
+    ).toThrow('not a local model id');
+  });
+
+  const session = (info: Record<string, unknown>) => ({
+    accountInfo: async () => info as never,
+  });
+  // What accountInfo() reported with localModelEnv's variables
+  // (scripts/local-model-probe.mjs).
+  const probed = {
+    apiProvider: 'firstParty',
+    tokenSource: 'ANTHROPIC_AUTH_TOKEN',
+  };
+
+  it('accepts the dummy token for a local lead only', async () => {
+    expect(
+      await checkAccount(session(probed), 1000, { local: true }),
+    ).toBeUndefined();
+    // Without `local` the same answer has no plan: refused.
+    expect(await checkAccount(session(probed))).toContain('claude auth login');
+  });
+
+  it('still refuses real keys, other providers and the Max token for a local lead', async () => {
+    for (const apiKeySource of ['ANTHROPIC_API_KEY', 'apiKeyHelper', 'user'])
+      expect(
+        await checkAccount(session({ ...probed, apiKeySource }), 1000, {
+          local: true,
+        }),
+      ).toContain('API key');
+    expect(
+      await checkAccount(session({ ...probed, apiProvider: 'bedrock' }), 1000, {
+        local: true,
+      }),
+    ).toContain('bedrock');
+    // The Max login's own token would be sent to the local server.
+    expect(
+      await checkAccount(
+        session({
+          apiProvider: 'firstParty',
+          tokenSource: 'claude.ai',
+          subscriptionType: 'max',
+        }),
+        1000,
+        { local: true },
+      ),
+    ).toContain('instead of the local token');
+    expect(await checkAccount(session({}), 1000, { local: true })).toContain(
+      'instead of the local token',
+    );
+  });
+
+  it('lists the local chat models, from this Mac only', async () => {
+    const calls: [string, RequestInit | undefined][] = [];
+    const fetchFn = (async (url: string, init?: RequestInit) => {
+      calls.push([url, init]);
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: 'ibm/granite-4.2-8b' },
+            { id: 'qwen3.5-9b@q4_k_m' },
+            { id: 'text-embedding-nomic-embed-text-v1.5' },
+            { id: 'bad id' },
+            { nope: 1 },
+          ],
+        }),
+      );
+    }) as typeof fetch;
+    expect(await fetchLocalModels('http://localhost:1234/', fetchFn)).toEqual([
+      'ibm/granite-4.2-8b',
+      'qwen3.5-9b@q4_k_m',
+    ]);
+    expect(calls[0][0]).toBe('http://localhost:1234/v1/models');
+    expect(calls[0][1]?.redirect).toBe('error');
+    await expect(
+      fetchLocalModels('http://192.168.1.10:1234', fetchFn),
+    ).rejects.toThrow('not on this Mac');
+    expect(calls).toHaveLength(1);
   });
 });
 

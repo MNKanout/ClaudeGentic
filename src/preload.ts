@@ -35,6 +35,9 @@ const api: RendererApi = {
     ipcRenderer.send('set-orchestrator-model', model ?? null, effort),
   setAgentModel: (project, model, effort) =>
     ipcRenderer.send('set-agent-model', project, model ?? null, effort),
+  listLocalModels: () => ipcRenderer.invoke('list-local-models'),
+  setLocalModel: (agentId, model, claudeModel) =>
+    ipcRenderer.send('set-local-model', agentId, model, claudeModel ?? null),
   addProject: () => ipcRenderer.invoke('add-project'),
   addChat: (plugin: string | null) => ipcRenderer.invoke('add-chat', plugin),
   removeProject: (name) => ipcRenderer.send('remove-project', name),

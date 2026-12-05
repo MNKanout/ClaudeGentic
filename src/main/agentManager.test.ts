@@ -5113,3 +5113,245 @@ describe('AgentManager: a helper during a switch to Accept edits', () => {
     });
   });
 });
+
+describe('AgentManager, a project on a local model', () => {
+  const LOCAL = { url: 'http://localhost:1234', model: 'ibm/granite-4.2-8b' };
+  // What accountInfo() reported with the local variables
+  // (scripts/local-model-probe.mjs).
+  const PROBED = {
+    apiProvider: 'firstParty',
+    tokenSource: 'ANTHROPIC_AUTH_TOKEN',
+  };
+  const settings = (extra: object = {}) => ({
+    globalMode: 'manual' as const,
+    projectModes: {},
+    rules: () => ({ deny: [], ask: [] }),
+    billing: () => undefined,
+    agentModel: () => 'opus',
+    agentEffort: () => 'high' as const,
+    localModel: (project: string) => (project === 'tiny' ? LOCAL : undefined),
+    ...extra,
+  });
+  const contents = (session: FakeSession) =>
+    session.prompt.map((m) => (m.message as { content: string }).content);
+
+  afterEach(() => {
+    delete process.env.ANTHROPIC_API_KEY;
+  });
+
+  it('runs on the local server with the dummy token, its model and no effort, whatever was asked', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-should-not-leak';
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings());
+    manager.start('tiny', '/dev/tiny', 'task', {
+      model: 'sonnet',
+      effort: 'high',
+    });
+    sessions[0].account = PROBED;
+    await tick();
+
+    const { options } = sessions[0];
+    expect(options.model).toBe(LOCAL.model);
+    expect(options.effort).toBeUndefined();
+    expect(options.env).toMatchObject({
+      ANTHROPIC_BASE_URL: 'http://localhost:1234',
+      ANTHROPIC_AUTH_TOKEN: 'lmstudio',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: LOCAL.model,
+      CLAUDE_CODE_SUBAGENT_MODEL: LOCAL.model,
+    });
+    expect(options.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(manager.get('tiny')).toMatchObject({
+      local: LOCAL.model,
+      model: LOCAL.model,
+    });
+    expect(manager.get('tiny')!.effort).toBeUndefined();
+    // The dummy token is the login it checks for: the task goes out.
+    expect(contents(sessions[0])).toEqual(['task']);
+  });
+
+  it('keeps every other project on the Max plan, with no Anthropic variables', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-should-not-leak';
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings());
+    manager.start('billing', '/dev/billing', 'task');
+    await tick();
+    const env = sessions[0].options.env as Record<string, string>;
+    expect(Object.keys(env).filter((k) => k.startsWith('ANTHROPIC_'))).toEqual(
+      [],
+    );
+    expect(sessions[0].options.model).toBe('opus');
+    expect(manager.get('billing')!.local).toBeUndefined();
+    expect(contents(sessions[0])).toEqual(['task']);
+  });
+
+  it('stops a local agent that would reach the local server with the Max login, unsent', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings());
+    manager.start('tiny', '/dev/tiny', 'task');
+    // The fake's default: the Max login's own token.
+    await tick();
+    await tick();
+    expect(sessions[0].prompt).toEqual([]);
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('tiny')!.error).toContain('instead of the local token');
+  });
+
+  it('never starts on a local server off this Mac', () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(
+      queryFn,
+      settings({
+        localModel: () => ({ url: 'http://192.168.1.10:1234', model: 'qwen' }),
+      }),
+    );
+    expect(() => manager.start('tiny', '/dev/tiny', 'task')).toThrow(
+      'this Mac',
+    );
+    expect(sessions).toHaveLength(0);
+    expect(manager.get('tiny')).toMatchObject({ status: 'error' });
+  });
+
+  it("still refuses a project whose settings could bill a paid backend, or a session's real key", async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const refused = new AgentManager(
+      queryFn,
+      settings({
+        billing: () => 'settings.json sets ANTHROPIC_BASE_URL in "env"',
+      }),
+    );
+    expect(() => refused.start('tiny', '/dev/tiny', 'task')).toThrow(
+      'ANTHROPIC_BASE_URL',
+    );
+    expect(sessions).toHaveLength(0);
+
+    const manager = new AgentManager(queryFn, settings());
+    manager.start('tiny', '/dev/tiny', 'task');
+    sessions[0].account = PROBED;
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'ANTHROPIC_API_KEY',
+    });
+    await tick();
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.get('tiny')!.error).toContain('API key');
+  });
+
+  it('refuses a Claude model switch on a running local agent', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings());
+    manager.start('tiny', '/dev/tiny', 'task');
+    sessions[0].account = PROBED;
+    await tick();
+    expect(() => manager.setAgentModel('tiny', 'haiku')).toThrow('local model');
+    expect(manager.get('tiny')!.model).toBe(LOCAL.model);
+  });
+
+  it('never runs a local agent in Auto: it asks as in Manual', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, settings({ globalMode: 'auto' }));
+    manager.start('tiny', '/dev/tiny', 'task');
+    manager.start('billing', '/dev/billing', 'task');
+    sessions[0].account = PROBED;
+    await tick();
+    expect(sessions[0].options.permissionMode).toBe('default');
+    expect(sessions[1].options.permissionMode).toBe('auto');
+    expect(manager.get('tiny')!.mode).toBe('manual');
+    expect(texts(manager, 'tiny')).toContain(
+      "Auto is off: a local model doesn't decide which calls are safe, so its calls ask as in Manual.",
+    );
+
+    manager.setAgentMode('tiny', 'auto', 'click');
+    manager.setGlobalMode('manual');
+    manager.setGlobalMode('auto');
+    await tick();
+    expect(sessions[0].modes).not.toContain('auto');
+    expect(manager.get('tiny')!.mode).toBe('manual');
+    // Accept edits is still the user's to pick.
+    manager.setAgentMode('tiny', 'acceptEdits', 'click');
+    await tick();
+    expect(sessions[0].modes).toContain('acceptEdits');
+  });
+
+  it('asks no plan limits of a local session', async () => {
+    const { queryFn, sessions } = fakeQuery();
+    const refresh = vi.fn(async () => {});
+    const manager = new AgentManager(
+      queryFn,
+      settings({ limits: { refresh } as never }),
+    );
+    manager.start('tiny', '/dev/tiny', 'task');
+    sessions[0].account = PROBED;
+    sessions[0].emit({ type: 'system', subtype: 'init', apiKeySource: 'none' });
+    sessions[0].emit({ type: 'rate_limit_event' } as never);
+    sessions[0].emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'done',
+    });
+    await tick();
+    await tick();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('switching stops the lead, and its next start is fresh on the new model', async () => {
+    const SESSION = '0b6f6a5e-8a4f-4c1e-9d2a-6f1e2b3c4d5e';
+    const { queryFn, sessions } = fakeQuery();
+    let kept: KeptThread | undefined;
+    const store = {
+      key: 'tiny',
+      load: () => kept,
+      save: (thread: KeptThread) => {
+        kept = thread;
+      },
+      folder: () => '/dev/tiny',
+    };
+    let local: typeof LOCAL | undefined;
+    const manager = new AgentManager(
+      queryFn,
+      settings({ localModel: () => local, history: () => store }),
+    );
+    // On the Max plan first, with a conversation to pick up.
+    manager.start('tiny', '/dev/tiny', 'task');
+    sessions[0].emit({
+      type: 'system',
+      subtype: 'init',
+      apiKeySource: 'none',
+      session_id: SESSION,
+    });
+    await tick();
+    expect(kept?.sessionId).toBe(SESSION);
+
+    // The app saves the project's choice, then switches the agent.
+    local = LOCAL;
+    manager.setLocalModel('tiny', LOCAL.model);
+    expect(sessions[0].closed).toBe(true);
+    expect(manager.isRunning('tiny')).toBe(false);
+    expect(texts(manager, 'tiny').at(-1)).toContain(
+      `Now on the local model ${LOCAL.model}: your next message starts it fresh.`,
+    );
+    expect(kept?.sessionId).toBeUndefined();
+
+    manager.start('tiny', '/dev/tiny', 'next');
+    sessions[1].account = PROBED;
+    await tick();
+    expect(sessions[1].options.resume).toBeUndefined();
+    expect(sessions[1].options.model).toBe(LOCAL.model);
+    expect(sessions[1].options.env).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: 'lmstudio',
+    });
+
+    // And back to a Claude model of the user's choice.
+    local = undefined;
+    manager.setLocalModel('tiny', null, 'sonnet');
+    manager.start('tiny', '/dev/tiny', 'again');
+    await tick();
+    expect(sessions[2].options.model).toBe('sonnet');
+    expect(
+      Object.keys(sessions[2].options.env ?? {}).filter((k) =>
+        k.startsWith('ANTHROPIC_'),
+      ),
+    ).toEqual([]);
+  });
+});

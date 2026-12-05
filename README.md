@@ -88,12 +88,19 @@ The app used to be called Voice Orchestrator. On its first start under the new n
 - `maxAgents`: how many agents may run at once, 1 to 12.
 - `theme`: `system` (follow the Mac), `light` or `dark`.
 - `uiScale`: how big the UI is drawn: `0.9`, `1`, `1.1` or `1.25`.
-- `projects`: the project folders you added (with + in the sidebar), each with an optional mode that wins over the global mode. This is the only place besides a card click where `bypass` is allowed. Files from before keep the projects they gave a mode to, and their `workspace` is dropped.
+- `projects`: the project folders you added (with + in the sidebar), each with an optional mode that wins over the global mode. This is the only place besides a card click where `bypass` is allowed. Files from before keep the projects they gave a mode to, and their `workspace` is dropped. A project can also have a `localModel` (see below).
+- `localModelUrl`: where LM Studio serves its Anthropic-compatible API, `http://localhost:1234` by default. Only an address on this Mac is accepted (`localhost`, `127.0.0.1` or `[::1]`).
 - `kokoroVoice`: an English Kokoro voice, such as `af_heart`, `am_michael` or `bf_emma`.
 - `speechToText`: the speech-to-text model, `parakeet` or `whisper`.
 - `whisperModel`: the Whisper model used when `speechToText` is `whisper`. Only the pinned one is supported.
 
 An agent's mode comes from its own setting (card or voice) first, then its project's entry here, then the global mode.
+
+### Local models
+
+A project's lead can run on a local model served by LM Studio instead of your Max plan. Start LM Studio's server, with the model loaded at a context of 32k or more (Claude Code's instructions and tools don't fit in less). Then pick **Local · <model>** in the lead's Model menu (on its card or in the chat bar). The choice is saved as the project's `localModel`. The lead stops, and your next message starts it fresh on that model; picking a Claude model switches it back the same way.
+
+A local lead gets only `ANTHROPIC_BASE_URL` (the `localModelUrl`) and a dummy `ANTHROPIC_AUTH_TOKEN`, so your Max login is never sent to it. Every role (helpers included) uses the local model. It never runs in Auto: its calls ask as in Manual. The app still refuses a settings file that sets `ANTHROPIC_*` in `"env"`, an API key, and any address off this Mac. The orchestrator and the summaries always stay on your Max plan.
 
 ## Checks
 
@@ -111,6 +118,9 @@ npm run smoke                 # one tiny Haiku query: checks the login, not an A
 npm run test:barge-in         # talking over the app stops its speech in time; about a minute
 npm run test:voice-e2e        # a full spoken run with the real orchestrator; about 2 minutes
 npm run test:permissions-e2e  # spoken approvals and mode changes; about 2 minutes
+npm run test:local-model-e2e  # a lead switched to a local model, against a stand-in LM Studio; about 2 minutes
 ```
+
+`node scripts/local-model-probe.mjs` checks what Claude Code sends to a local model server: only the dummy token, never your login. Add `--url http://localhost:1234 --model <id>` to run it against LM Studio itself.
 
 `docs/live-test.md` is the short checklist for a real microphone and laptop speakers, which a fake microphone can't cover.

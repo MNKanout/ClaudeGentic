@@ -1,7 +1,8 @@
 // The config file, ~/.claudegentic/config.json. It sets the startup
 // permission mode, per-project modes, the orchestrator's model, the workspace
 // (the folder agents work in, and the only one they can reach), how many
-// agents may run at once, and the speech voice. It is
+// agents may run at once, the speech voice, and the local model server
+// (LM Studio, on this Mac only) a project's lead may run on. It is
 // read at startup; the Settings panel saves its own changes back to it. If it
 // is missing it is created with the defaults; if it is invalid, the defaults
 // are used and the error is shown on the dashboard.
@@ -29,6 +30,7 @@ import {
   UI_SCALES,
   type UiScale,
 } from '../shared/types';
+import { DEFAULT_LOCAL_URL, LOCAL_MODEL_ID, isLoopbackUrl } from './sdk';
 
 // The Whisper model used when speechToText is whisper. The voice process
 // pins this exact model (voice/models.py), so it is the only one the config
@@ -90,6 +92,21 @@ export const ModelName = z
     'must be a model name such as "haiku" or "claude-sonnet-4-5"',
   );
 
+// A model id as LM Studio lists it: may hold "/", "@" and ":", which
+// ModelName refuses.
+export const LocalModelId = z
+  .string()
+  .regex(
+    LOCAL_MODEL_ID,
+    'must be a local model id as LM Studio lists it, such as "ibm/granite-4.2-8b"',
+  );
+
+// The local model server: on this Mac only, never another host.
+const LocalModelUrl = z.string().refine(isLoopbackUrl, {
+  message:
+    'must be an http address on this Mac (localhost, 127.0.0.1 or [::1]), such as "http://localhost:1234"',
+});
+
 const Effort = z.enum(EFFORT_LEVELS);
 export const DEFAULT_CLAUDE_ORCHESTRATOR_MODEL = 'haiku';
 
@@ -149,6 +166,9 @@ export const ConfigSchema = z.preprocess(
       orchestratorEffort: Effort.optional(),
       agentModel: ModelName.optional(),
       agentEffort: Effort.optional(),
+      // Where LM Studio serves its Anthropic-compatible API, for projects
+      // that run their lead on a local model.
+      localModelUrl: LocalModelUrl.default(DEFAULT_LOCAL_URL),
       // Bypass is never a global mode: it is set per project or on a card.
       defaultPermissionMode: z
         .enum(['manual', 'acceptEdits', 'auto'], {
@@ -171,6 +191,9 @@ export const ConfigSchema = z.preprocess(
             .object({
               path: z.string().trim().min(1),
               permissionMode: z.enum(MODES).optional(),
+              // Its lead runs on this local model (LM Studio) instead of
+              // the Max plan.
+              localModel: LocalModelId.optional(),
               chat: z.literal(true).optional(),
               name: z.string().trim().min(1).max(80).optional(),
               plugin: z.string().min(1).optional(),

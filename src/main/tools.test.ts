@@ -151,6 +151,38 @@ describe('orchestrator tools', () => {
     expect(reply).toContain('on Opus, high effort');
   });
 
+  it('starts an agent of a local project on its local model, whatever model was asked for', async () => {
+    const fake = fakeQuery();
+    const local = new AgentManager(fake.queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      localModel: (project) =>
+        project === 'billing'
+          ? { url: 'http://localhost:1234', model: 'ibm/granite-4.2-8b' }
+          : undefined,
+    });
+    try {
+      const reply = await createToolHandlers(local, () =>
+        projectList(added),
+      ).startAgent({
+        project: 'billing',
+        task: 'review the code',
+        model: 'Opus',
+        effort: 'high',
+      });
+      expect(fake.sessions[0].options.model).toBe('ibm/granite-4.2-8b');
+      expect(fake.sessions[0].options.effort).toBeUndefined();
+      expect(reply).toContain('on the local model ibm/granite-4.2-8b');
+      expect(reply).toContain(
+        "billing runs on a local model, so the model and effort asked for don't apply.",
+      );
+    } finally {
+      local.closeAll();
+    }
+  });
+
   it("says the user's default model when none was asked for", async () => {
     const reply = await tools.startAgent({ project: 'billing', task: 'x' });
     expect(sessions[0].options.model).toBeUndefined();

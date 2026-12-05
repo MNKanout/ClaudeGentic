@@ -220,11 +220,14 @@ export function paidSettings(
 const ACCOUNT_TIMEOUT_MS = 30_000;
 
 // Ask the session which login it will use, before anything is sent: only
-// first-party subscription login, with no API key. Returns why not, or
-// undefined if it is fine.
+// first-party subscription login, with no API key. With `local` (a lead on
+// a local model, see localModelEnv) only the dummy token instead, still with
+// no API key and no other provider. Returns why not, or undefined if it is
+// fine.
 export async function checkAccount(
   session: { accountInfo(): Promise<AccountInfo> },
   timeoutMs = ACCOUNT_TIMEOUT_MS,
+  options?: { local?: boolean },
 ): Promise<string | undefined> {
   const label = 'Claude';
   const runtime = 'Claude Code';
@@ -249,8 +252,108 @@ export async function checkAccount(
     return `Stopped: ${label} is set up to use ${info.apiProvider}, which bills outside your subscription.`;
   if (info.apiKeySource && info.apiKeySource !== 'none')
     return `Stopped: ${label} would use an API key (${info.apiKeySource}), which bills the paid API.`;
+  if (options?.local) {
+    // Anything else (the Max login's own token) would be sent to the local
+    // server.
+    if (info.tokenSource !== LOCAL_TOKEN_SOURCE)
+      return `Stopped: the local model would be reached with ${info.tokenSource ?? 'no token'} instead of the local token.`;
+    return undefined;
+  }
   if (!info.subscriptionType) {
     return 'Stopped: Claude Code is not signed in with a Claude plan. Sign in again in a terminal with: claude auth login';
   }
   return undefined;
+}
+
+// --- Local models: LM Studio on this Mac, never another host -----------------
+//
+// A project can run its lead on a local model served by LM Studio's
+// Anthropic-compatible API. Its only credential is a dummy token, so the Max
+// login is never sent, and its only endpoint is one on this Mac (loopback).
+// Checked against Claude Code (scripts/local-model-probe.mjs): with these
+// variables every request carries "Bearer lmstudio" and nothing else, init
+// reports apiKeySource "none", and accountInfo() reports firstParty, token
+// source ANTHROPIC_AUTH_TOKEN and no plan. cleanEnv and paidSettings are
+// unchanged: a settings file still may not set ANTHROPIC_* (that would win
+// over these, inside Claude Code).
+
+export const LOCAL_TOKEN = 'lmstudio';
+export const DEFAULT_LOCAL_URL = 'http://localhost:1234';
+// The token source accountInfo() reports for LOCAL_TOKEN.
+const LOCAL_TOKEN_SOURCE = 'ANTHROPIC_AUTH_TOKEN';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+// A model id as LM Studio lists it ("ibm/granite-4.2-8b", "qwen3.5-9b@q4_k_m").
+export const LOCAL_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._\-/@:]{0,199}$/;
+
+export type LocalModel = { url: string; model: string };
+
+// An http(s) URL on this Mac: localhost, 127.0.0.1 or [::1] (any port), with
+// no user name or password. Parsed as a browser would, so "localhost.evil.com",
+// "localhost@evil.com" or "evil.com#@localhost" are other hosts.
+export function isLoopbackUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+    LOOPBACK_HOSTS.has(parsed.hostname) &&
+    !parsed.username &&
+    !parsed.password
+  );
+}
+
+// The environment of a lead on a local model: `base` (cleanEnv's) plus the
+// endpoint, the dummy token, and the model for every role, so helpers and
+// background calls never ask the local server for a Claude model. Throws for
+// an endpoint off this Mac or an id that isn't one.
+export function localModelEnv(
+  base: Record<string, string>,
+  local: LocalModel,
+): Record<string, string> {
+  if (!isLoopbackUrl(local.url))
+    throw new Error(
+      `Stopped: a local model must run on this Mac (localhost), not ${local.url}.`,
+    );
+  if (!LOCAL_MODEL_ID.test(local.model))
+    throw new Error(`Stopped: "${local.model}" is not a local model id.`);
+  return {
+    ...base,
+    ANTHROPIC_BASE_URL: local.url,
+    ANTHROPIC_AUTH_TOKEN: LOCAL_TOKEN,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: local.model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: local.model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: local.model,
+    ANTHROPIC_SMALL_FAST_MODEL: local.model,
+    CLAUDE_CODE_SUBAGENT_MODEL: local.model,
+  };
+}
+
+const LOCAL_LIST_TIMEOUT_MS = 2_000;
+
+// The chat models the local server lists (embedding models left out).
+// Only a server on this Mac is asked, and a redirect elsewhere is refused.
+export async function fetchLocalModels(
+  url: string,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs = LOCAL_LIST_TIMEOUT_MS,
+): Promise<string[]> {
+  if (!isLoopbackUrl(url))
+    throw new Error(`${url} is not on this Mac (localhost).`);
+  const response = await fetchFn(`${url.replace(/\/+$/, '')}/v1/models`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw new Error(`it answered ${response.status}`);
+  const body = (await response.json()) as { data?: unknown };
+  const ids = Array.isArray(body.data)
+    ? body.data.map((m) => (m as { id?: unknown })?.id)
+    : [];
+  return ids.filter(
+    (id): id is string =>
+      typeof id === 'string' && LOCAL_MODEL_ID.test(id) && !/embed/i.test(id),
+  );
 }

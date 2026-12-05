@@ -44,6 +44,7 @@ import { checkClaudeAuth, signInClaude, signOutClaude } from './main/auth';
 import { Commands } from './main/commands';
 import {
   type Config,
+  LocalModelId,
   ModelName,
   SettingsUpdateSchema,
   applyModelUpdate,
@@ -98,7 +99,7 @@ import { commandRequest } from './main/slashCommands';
 import { finishSpeech, summaryLine } from './main/spokenAnswer';
 import { SpokenDetails } from './main/spokenDetails';
 import { Summarizer } from './main/summarizer';
-import { loadSdk } from './main/sdk';
+import { fetchLocalModels, loadSdk } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, contextLine, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
@@ -483,6 +484,11 @@ async function startCore(): Promise<void> {
     },
     // Chats keep their thread and their Claude conversation.
     history: chatThread,
+    // A project the user put on a local model (LM Studio, this Mac only).
+    localModel: (project) => {
+      const model = projectSetting(project)?.localModel;
+      return model ? { url: config.localModelUrl, model } : undefined;
+    },
   });
   // Each chat shows its thread as it was, its lead stopped until the user
   // writes to it again.
@@ -777,6 +783,12 @@ function isEffort(value: unknown): value is EffortLevel {
   );
 }
 
+// A project's entry in the config file, by its shown name.
+function projectSetting(name: string): Config['projects'][number] | undefined {
+  const index = projects().findIndex((p) => p.name === name);
+  return index < 0 ? undefined : config.projects[index];
+}
+
 function isValidModelInput(value: unknown): value is string | null | undefined {
   if (value === null || value === undefined || value === '') return true;
   return ModelName.safeParse(value).success;
@@ -903,6 +915,58 @@ ipcMain.on(
       );
     } catch {
       // The card is gone; nothing to change.
+    }
+  },
+);
+
+// The models the local server (LM Studio, on this Mac only) lists, for the
+// Model menus. An error says LM Studio isn't there.
+ipcMain.handle('list-local-models', async (event) => {
+  if (!fromApp(event)) return { error: 'Not allowed.' };
+  try {
+    return { models: await fetchLocalModels(config.localModelUrl) };
+  } catch (err) {
+    return {
+      error: `LM Studio isn't answering at ${config.localModelUrl} (${err instanceof Error ? err.message : String(err)}).`,
+    };
+  }
+});
+
+// Put an agent's project on a local model (`model`), or back on the Max
+// plan (null), on `claudeModel` if given. Saved for the project; the
+// agent stops and its next message starts it fresh on that model.
+ipcMain.on(
+  'set-local-model',
+  (event, agentId: unknown, model: unknown, claudeModel: unknown) => {
+    if (!fromApp(event) || typeof agentId !== 'string') return;
+    if (model !== null && !LocalModelId.safeParse(model).success) return;
+    if (!isValidModelInput(claudeModel)) return;
+    const view = manager?.get(agentId);
+    if (!view) return;
+    const index = projects().findIndex((p) => p.name === view.project);
+    if (index < 0) return;
+    const { localModel: _, ...rest } = config.projects[index];
+    const saved = updateConfig({
+      projects: config.projects.map((p, i) =>
+        i === index
+          ? {
+              ...rest,
+              ...(typeof model === 'string' ? { localModel: model } : {}),
+            }
+          : p,
+      ),
+    });
+    if (!saved) return;
+    try {
+      manager?.setLocalModel(
+        agentId,
+        typeof model === 'string' ? model : null,
+        typeof claudeModel === 'string' && claudeModel
+          ? claudeModel
+          : undefined,
+      );
+    } catch {
+      // The card is gone; the project's choice is saved for its next agent.
     }
   },
 );

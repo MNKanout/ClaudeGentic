@@ -13,6 +13,8 @@ import { LINES, checkWorkspace } from './permissions';
 export type ProjectSetting = {
   path: string;
   permissionMode?: string;
+  // Its lead runs on this local model (LM Studio) instead of the Max plan.
+  localModel?: string;
   // A chat (chats.ts): a folder the app made, its name and its plugin.
   chat?: true;
   name?: string;

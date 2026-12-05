@@ -129,6 +129,9 @@ export type AgentView = {
   // default Claude Code chose).
   activeModel?: string;
   effort?: EffortLevel;
+  // Its session runs on this local model (LM Studio, on this Mac) instead of
+  // the Max plan. Fixed for the session: switching starts it fresh.
+  local?: string;
   approvals: ApprovalView[];
   // The helpers it started, newest last (finished ones are kept for a while).
   helpers?: HelperView[];
@@ -425,6 +428,17 @@ export type RendererApi = {
     project: string,
     model: string | undefined,
     effort?: EffortLevel | null,
+  ): void;
+  // The models the local server (LM Studio, on this Mac) lists, or why
+  // there are none.
+  listLocalModels(): Promise<{ models: string[] } | { error: string }>;
+  // Put an agent's project on a local model, or back on the Max plan
+  // (null), on `claudeModel` if given. The agent stops; its next message
+  // starts it fresh on that model.
+  setLocalModel(
+    agentId: string,
+    model: string | null,
+    claudeModel?: string,
   ): void;
   // Opens the folder dialog to add a project. Resolves to why the folder was
   // refused, if it was.

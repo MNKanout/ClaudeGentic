@@ -1329,7 +1329,7 @@ describe('Orchestrator in Local mode', () => {
       ANTHROPIC_BASE_URL: LOCAL.url,
       ANTHROPIC_AUTH_TOKEN: 'lmstudio',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: LOCAL.model,
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '32768',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536',
     });
     expect(options.env).not.toHaveProperty('ANTHROPIC_API_KEY');
     expect(sessions[0].prompt).toHaveLength(1);

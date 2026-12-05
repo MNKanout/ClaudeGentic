@@ -287,13 +287,15 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 // A model id as LM Studio lists it ("ibm/granite-4.2-8b", "qwen3.5-9b@q4_k_m").
 export const LOCAL_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._\-/@:]{0,199}$/;
 
-// The smallest context a local model may be loaded with: Claude Code's own
-// prompt and tools take about 12k tokens of it.
-export const LOCAL_MIN_CONTEXT = 32_768;
-// The longest reply a local model is asked for. Claude Code keeps this much
-// (and a margin) free when it decides to compact, so with the default 32k
-// it would compact before anything was said (checked with getContextUsage:
-// 32k and 4k compact at about 15.7k).
+// The smallest context a local model may be loaded with. Claude Code
+// compacts at the context less the longest reply less about 13k, and an
+// agent starts at about 25k (its prompt and every tool, none deferred on a
+// local server). At 32k it compacts at about 15.7k, so every turn: Claude
+// Code gives up ("autocompact is thrashing"), as seen on LM Studio. At 64k
+// it compacts at about 48k, leaving an agent about 23k to work in.
+export const LOCAL_MIN_CONTEXT = 65_536;
+// The longest reply a local model is asked for: Claude Code keeps this much
+// free too, so its default (32k) would leave nothing to work in.
 export const LOCAL_MAX_OUTPUT = 4_096;
 const LOCAL_MAX_CONTEXT = 1_000_000;
 
@@ -303,8 +305,9 @@ export type LocalModel = { url: string; model: string; context?: number };
 // An http(s) URL on this Mac: localhost, 127.0.0.1 or [::1] (any port), with
 // no user name or password. Not another device on the home network either:
 // LM Studio serves plain http, so prompts and code would cross the Wi-Fi
-// unencrypted, readable by anything else on it. Parsed as a browser would, so "localhost.evil.com",
-// "localhost@evil.com" or "evil.com#@localhost" are other hosts.
+// unencrypted, readable by anything else on it. Parsed as a browser would,
+// so "localhost.evil.com", "localhost@evil.com" or "evil.com#@localhost"
+// are other hosts.
 export function isLoopbackUrl(url: string): boolean {
   let parsed: URL;
   try {

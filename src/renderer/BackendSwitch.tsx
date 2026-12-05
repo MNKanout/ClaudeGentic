@@ -8,7 +8,7 @@ import { Dropdown } from './Dropdown';
 import { Segmented } from './Segmented';
 
 // The smallest context Claude Code fits in (LOCAL_MIN_CONTEXT in sdk.ts).
-const MIN_CONTEXT = 32_768;
+const MIN_CONTEXT = 65_536;
 
 const BACKEND_OPTIONS = [
   { value: 'claude', label: 'Claude' },
@@ -148,7 +148,7 @@ export function BackendSwitch({
   );
 }
 
-// "qwen/qwen3.5-2b · loaded, 32k" in the menu.
+// "qwen/qwen3.5-2b · loaded, 64k" in the menu.
 function modelLabel(model: LocalModelInfo): string {
   if (model.loaded === undefined) return model.id;
   if (!model.loaded) return `${model.id} · not loaded`;

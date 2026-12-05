@@ -260,22 +260,22 @@ describe('local models: this Mac only, dummy token only', () => {
       CLAUDE_CODE_SUBAGENT_MODEL: 'ibm/granite-4.2-8b',
       // Claude Code doesn't know the model: without these it assumes a
       // million tokens and never compacts before LM Studio refuses.
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '32768',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096',
     });
     expect(LOCAL_TOKEN).toBe('lmstudio');
   });
 
-  it('tells Claude Code the context the model is loaded with, never under 32k', () => {
+  it('tells Claude Code the context the model is loaded with, never under 64k', () => {
     const context = (loaded?: number) =>
       localModelEnv(
         {},
         { url: 'http://localhost:1234', model: 'qwen', context: loaded },
       ).CLAUDE_CODE_MAX_CONTEXT_TOKENS;
-    expect(context(65_536)).toBe('65536');
-    expect(context(8_192)).toBe('32768');
-    expect(context(undefined)).toBe('32768');
-    expect(context(1.5)).toBe('32768');
+    expect(context(131_072)).toBe('131072');
+    expect(context(32_768)).toBe('65536');
+    expect(context(undefined)).toBe('65536');
+    expect(context(70_000.5)).toBe('65536');
     expect(context(50_000_000)).toBe('1000000');
   });
 

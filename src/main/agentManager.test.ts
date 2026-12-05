@@ -5153,6 +5153,8 @@ describe('AgentManager, a project on a local model', () => {
     const { options } = sessions[0];
     expect(options.model).toBe(LOCAL.model);
     expect(options.effort).toBeUndefined();
+    // Named here: the local model is never asked to name the session.
+    expect(options.title).toBe('task');
     expect(options.env).toMatchObject({
       ANTHROPIC_BASE_URL: 'http://localhost:1234',
       ANTHROPIC_AUTH_TOKEN: 'lmstudio',
@@ -5180,6 +5182,7 @@ describe('AgentManager, a project on a local model', () => {
       [],
     );
     expect(sessions[0].options.model).toBe('opus');
+    expect(sessions[0].options.title).toBeUndefined();
     expect(manager.get('billing')!.local).toBeUndefined();
     expect(contents(sessions[0])).toEqual(['task']);
   });

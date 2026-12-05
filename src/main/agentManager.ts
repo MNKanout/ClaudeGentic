@@ -872,6 +872,13 @@ export class AgentManager extends EventEmitter {
         // Code's saved session. Only the conversation: everything else
         // here applies anew.
         ...(agent.resuming ? { resume: agent.resuming } : {}),
+        // A lead on a local model gets its session's name from here, so
+        // Claude Code doesn't ask the model to make one up: that request
+        // goes ahead of the task, and on a small local model (one request
+        // at a time) it held the task back for 5 minutes.
+        ...(agent.local
+          ? { title: agent.view.task || agent.view.project }
+          : {}),
         // A lead on a local model gets the local server and a dummy token
         // on top: never another host, never the Max login (localModelEnv).
         env: (() => {

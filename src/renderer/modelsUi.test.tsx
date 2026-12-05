@@ -300,6 +300,50 @@ describe('renderer UI components', () => {
     );
   });
 
+  it('shows a local agent on its local model, apart from Claude, with no Thinking', () => {
+    const local = baseAgent({
+      local: 'ibm/granite-4.2-8b',
+      model: 'ibm/granite-4.2-8b',
+    });
+    const bar = renderToStaticMarkup(
+      <Transcript
+        entries={[]}
+        busy={false}
+        target="billing"
+        targetedAgent={local}
+        availableModels={WITH_FIXED}
+        orchestratorModel="haiku"
+        defaultAgentModel="sonnet"
+        defaultAgentEffort="low"
+        onSend={() => {}}
+      />,
+    );
+    const card = renderToStaticMarkup(
+      <AgentCard
+        agent={local}
+        targeted={false}
+        availableModels={WITH_FIXED}
+        defaultShowControls
+      />,
+    );
+    for (const [html, testId] of [
+      [bar, 'chat-model'],
+      [card, 'agent-model'],
+    ]) {
+      // Listed as a local model even while LM Studio isn't answering.
+      expect(html).toContain(
+        `data-testid="${testId}-option-local:ibm/granite-4.2-8b"`,
+      );
+      expect(html).toContain('Local · ibm/granite-4.2-8b');
+      // Not as a Claude model, and no thinking effort.
+      expect(html).not.toContain(
+        `data-testid="${testId}-option-ibm/granite-4.2-8b"`,
+      );
+      expect(html).not.toContain('data-testid="chat-effort"');
+      expect(html).not.toContain('data-testid="agent-effort"');
+    }
+  });
+
   it("shows the agent's answer in its conversation, not just that it's done", () => {
     expect(
       threadLine({ time: 1, kind: 'result', text: 'Finished: pong' }),

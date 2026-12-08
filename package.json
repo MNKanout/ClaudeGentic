@@ -3,9 +3,9 @@
   "productName": "ClaudeGentic",
   "version": "1.0.0",
   "private": true,
-  "description": "Personal voice app for Claude Code agents",
+  "description": "Voice app for Claude Code agents",
   "keywords": [],
-  "license": "UNLICENSED",
+  "license": "MIT",
   "author": {
     "name": "Nour Kanout",
     "email": "mnkanout@gmail.com"

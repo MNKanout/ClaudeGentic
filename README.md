@@ -1,6 +1,6 @@
 # ClaudeGentic
 
-A personal Mac app for talking to an orchestrator that starts and checks Claude Code agents in your projects. You speak, it answers out loud, and you can talk over it at any time: it stops at once. Speech runs locally on the Mac; only Claude runs in the cloud, through your Claude Max login. Personal use only.
+A Mac app for talking to an orchestrator that starts and checks Claude Code agents in your projects. You speak, it answers out loud, and you can talk over it at any time: it stops at once. Speech runs locally on the Mac; only Claude runs in the cloud, through your Claude Max login. Open source under the MIT license.
 
 ## What you need
 
@@ -126,3 +126,7 @@ npm run test:local-model-e2e  # the Claude | Local switch, against a stand-in LM
 `node scripts/local-model-probe.mjs` checks what Claude Code sends to a local model server: only the dummy token, never your login. Add `--url http://localhost:1234 --model <id>` to run it against LM Studio itself.
 
 `docs/live-test.md` is the short checklist for a real microphone and laptop speakers, which a fake microphone can't cover.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

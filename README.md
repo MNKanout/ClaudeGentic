@@ -2,6 +2,9 @@
 
 A Mac app for talking to an orchestrator that starts and checks Claude Code agents in your projects. You speak, it answers out loud, and you can talk over it at any time: it stops at once. Speech runs locally on the Mac; only Claude runs in the cloud, through your Claude Max login. Open source under the MIT license.
 
+> [!WARNING]
+> **This is a prototype.** I built it for my own use, and I may not have the time to keep testing it or to fix all of its quirks. Please be advised: things may break, and updates may be slow or stop. You're welcome to use it as you like, fork it, or build on top of it.
+
 ## Quick start
 
 You need a Mac with Apple Silicon, Node 24 and a Claude Pro or Max subscription. The first setup downloads about 3 GB of speech models, once.

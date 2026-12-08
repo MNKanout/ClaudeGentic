@@ -2,6 +2,42 @@
 
 A personal Mac app for talking to an orchestrator that starts and checks Claude Code agents in your projects. You speak, it answers out loud, and you can talk over it at any time: it stops at once. Speech runs locally on the Mac; only Claude runs in the cloud, through your Claude Max login. Personal use only.
 
+## Quick start
+
+You need a Mac with Apple Silicon, Node 24 and a Claude Pro or Max subscription. The first setup downloads about 3 GB of speech models, once.
+
+1. Install [uv](https://docs.astral.sh/uv/), which runs the voice process:
+
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+
+2. Get the code and install its packages:
+
+   ```bash
+   git clone https://github.com/MNKanout/claude-orchestrator.git
+   cd claude-orchestrator
+   npm install
+   ```
+
+3. Set up the voice process and download its speech models:
+
+   ```bash
+   cd voice && uv sync && uv run python models.py && cd ..
+   ```
+
+4. Start the app:
+
+   ```bash
+   npm start
+   ```
+
+5. Sign in with your Claude account when the app asks. The app keeps its own login, separate from your Claude Code one.
+6. Click **+** next to **Projects** and pick a folder.
+7. Type to the main boss, or click the waveform next to Send to talk to it (macOS asks for the microphone the first time). Try "start an agent in my-project to explain what it does".
+
+The sections below explain each step, Local mode, plugins and every setting.
+
 ## What you need
 
 - A Mac with Apple Silicon (built on a MacBook Air M4, 16 GB) and Node 24.

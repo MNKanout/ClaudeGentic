@@ -7,8 +7,7 @@
   "keywords": [],
   "license": "UNLICENSED",
   "author": {
-    "name": "Nour Kanout",
-    "email": "mnkanout@gmail.com"
+    "name": "Nour Kanout"
   },
   "main": ".vite/build/main.cjs",
   "scripts": {

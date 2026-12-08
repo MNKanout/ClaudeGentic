@@ -15,8 +15,8 @@ You need a Mac with Apple Silicon, Node 24 and a Claude Pro or Max subscription.
 2. Get the code and install its packages:
 
    ```bash
-   git clone https://github.com/MNKanout/claude-orchestrator.git
-   cd claude-orchestrator
+   git clone https://github.com/MNKanout/ClaudeGentic.git
+   cd ClaudeGentic
    npm install
    ```
 

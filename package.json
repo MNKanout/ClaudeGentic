@@ -1,11 +1,30 @@
 {
   "name": "claudegentic",
   "productName": "ClaudeGentic",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": true,
-  "description": "Voice app for Claude Code agents",
-  "keywords": [],
+  "description": "Voice-first orchestrator for Claude Code agents on macOS",
+  "keywords": [
+    "claude",
+    "claude-code",
+    "ai-agents",
+    "agent-orchestration",
+    "voice-assistant",
+    "speech-to-text",
+    "text-to-speech",
+    "mlx",
+    "apple-silicon",
+    "electron"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/MNKanout/ClaudeGentic#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MNKanout/ClaudeGentic.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MNKanout/ClaudeGentic/issues"
+  },
   "author": {
     "name": "Nour Kanout"
   },

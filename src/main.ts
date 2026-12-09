@@ -13,7 +13,6 @@ import {
 import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import started from 'electron-squirrel-startup';
 import {
   type AppState,
   type AuthState,
@@ -117,11 +116,6 @@ import {
   windowButtonsAt,
   windowChrome,
 } from './main/windowChrome';
-
-// Handle creating/removing shortcuts on Windows when installing/uninstalling.
-if (started) {
-  app.quit();
-}
 
 // WebRTC media to the voice process stays on 127.0.0.1 (it offers only a
 // loopback candidate), so let the window use loopback candidates too. Hiding

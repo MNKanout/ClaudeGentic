@@ -437,9 +437,9 @@ export function withoutReadDirs(command: string, dirs: string[]): string {
 }
 
 // True if a file tool's path (file_path, notebook_path or path) leads outside
-// `dir`, however it is spelled (~, .., symlinks). When `exemptDir` is passed
-// (defaulting to ~/.claude for legacy calls; pass null for standalone/Antigravity),
-// paths inside it are left to the runtime's own checks.
+// `dir`, however it is spelled (~, .., symlinks). Paths inside `exemptDir`
+// (~/.claude by default) are left to the runtime's own checks; pass null to
+// exempt nothing.
 export function leavesDir(
   input: Record<string, unknown>,
   dir: string,
@@ -1355,7 +1355,7 @@ const LEAD_IN =
 const TRAIL = /( |^)(now|right now|for me)$/;
 
 function withoutPoliteWords(words: string): string {
-  for (let text = words; ; ) {
+  for (let text = words; ;) {
     const next = text.replace(LEAD_IN, '').replace(TRAIL, '').trim();
     if (next === text) return text;
     text = next;

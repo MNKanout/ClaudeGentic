@@ -1,5 +1,5 @@
 [project]
-name = "voice-orchestrator-voice"
+name = "claudegentic-voice"
 version = "0.1.0"
 description = "Local voice process for ClaudeGentic: Pipecat pipeline with Parakeet or Whisper and Kokoro, all on MLX"
 requires-python = ">=3.12,<3.13"

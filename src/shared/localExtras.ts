@@ -7,6 +7,7 @@ export type LocalExtras = {
   claudeMd: boolean;
   skills: boolean;
   plugins: boolean;
+  browser: boolean;
 };
 
 export const DEFAULT_LOCAL_EXTRAS: Readonly<LocalExtras> = Object.freeze({
@@ -15,6 +16,7 @@ export const DEFAULT_LOCAL_EXTRAS: Readonly<LocalExtras> = Object.freeze({
   claudeMd: false,
   skills: false,
   plugins: false,
+  browser: false,
 });
 
 export const LOCAL_EXTRAS: {
@@ -54,5 +56,12 @@ export const LOCAL_EXTRAS: {
     description:
       'Plugins you allowed, such as their tools. Size depends on the plugin.',
     size: 'varies',
+  },
+  {
+    key: 'browser',
+    label: 'Browser',
+    description:
+      'See and use the built-in browser. Reading and screenshots are free; opening, clicking and typing ask first (unless the project runs in Bypass).',
+    size: '+0.6k tokens',
   },
 ];

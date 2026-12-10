@@ -104,7 +104,7 @@ import {
   targetAgent,
   userClaudeMd,
 } from './main/projects';
-import { LINES } from './main/permissions';
+import { LINES, protectedFolders } from './main/permissions';
 import { Reports } from './main/reports';
 import { commandRequest } from './main/slashCommands';
 import { finishSpeech, summaryLine } from './main/spokenAnswer';
@@ -120,6 +120,9 @@ import {
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, contextLine, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
+import { BrowserPanel } from './main/browserView';
+import { createBrowserTools } from './main/browserTools';
+import { parseAddress, parseRect } from './main/browserInput';
 import { VoiceBridge } from './main/voiceBridge';
 import { addLoginPath } from './main/loginPath';
 import { voiceLocations } from './main/packagedPaths';
@@ -269,6 +272,8 @@ function openChat(plugin?: string): ProjectInfo {
 const MAX_TRANSCRIPT = 200;
 
 let mainWindow: BrowserWindow | undefined;
+// The built-in browser's panel in that window.
+let browserPanel: BrowserPanel | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
 // The plan's 5-hour and weekly usage, for the meters under Settings.
@@ -385,6 +390,7 @@ function state(): AppState {
   const commandList = commandMenu();
   const local = localBackend(config);
   const models = modelChoices();
+  const browser = browserPanel?.snapshot();
   const settingsModels = local
     ? { orchestratorModel: local.model, agentModel: local.model }
     : {
@@ -437,6 +443,7 @@ function state(): AppState {
       : {}),
     planUsage: planLimits.current(),
     ...(configError ? { configError } : {}),
+    ...(browser ? { browser } : {}),
     ...(blendsTitleBar(process.platform)
       ? { blendedBar: true, fullScreen: mainWindow?.isFullScreen() ?? false }
       : {}),
@@ -449,6 +456,9 @@ function state(): AppState {
 function applyLook(): void {
   nativeTheme.themeSource = config.theme;
   mainWindow?.webContents.setZoomFactor(config.uiScale);
+  // The browser's native view is placed in the window's points, which the
+  // zoom changes.
+  browserPanel?.layout();
   // The zoom changes the top bar's height but not the window buttons', so
   // they are centred in it again.
   if (blendsTitleBar(process.platform))
@@ -457,6 +467,25 @@ function applyLook(): void {
 
 function broadcast(): void {
   mainWindow?.webContents.send('state', state());
+}
+
+// The orchestrator's session starts again (its tools changed), now or when
+// the turn in progress ends.
+let orchestratorRestart = false;
+function restartOrchestrator(): void {
+  if (orchestrator?.isBusy()) {
+    // A restart left over after the backend switched is harmless: it only
+    // starts the new session again.
+    orchestratorRestart = true;
+    return;
+  }
+  orchestratorRestart = false;
+  orchestrator?.close();
+}
+
+// A browser tool opened or moved the page: show the user the Browser tab.
+function revealBrowser(): void {
+  mainWindow?.webContents.send('browser-reveal');
 }
 
 function addTranscript(
@@ -592,9 +621,13 @@ async function startCore(): Promise<void> {
     // Agents may not touch the app folder (config and the Claude login), nor
     // its folder from before the rename while that is still there: one that
     // couldn't be moved may still hold the old config, login and sign-ins.
-    protectedDir: existsSync(oldConfigDir())
-      ? [APP_DIR, oldConfigDir()]
-      : APP_DIR,
+    // Nor Electron's data folder: the built-in browser's logins (cookies)
+    // are in it.
+    protectedDir: protectedFolders(
+      APP_DIR,
+      app.getPath('userData'),
+      existsSync(oldConfigDir()) ? oldConfigDir() : undefined,
+    ),
     claudeConfigDir: RUN_CLAUDE_DIR,
     maxAgents: () => config.maxAgents,
     agentModel,
@@ -615,6 +648,13 @@ async function startCore(): Promise<void> {
     localModel: () => local,
     // What local agents get on top of their lean start, read at every start.
     localExtras: () => config.localExtras,
+    // The browser tools a local agent gets with the Browser extra.
+    browser: () =>
+      createBrowserTools(sdk, {
+        getPanel: () => browserPanel,
+        reveal: revealBrowser,
+        acting: true,
+      }),
   });
   // Each chat shows its thread as it was, its lead stopped until the user
   // writes to it again.
@@ -641,6 +681,15 @@ async function startCore(): Promise<void> {
     // Claude Code; tests keep it out.
     TEST_MODE ? undefined : userClaudeMd,
     local,
+    // Local mode with the Browser extra: it may read pages, not click.
+    () =>
+      config.localExtras.browser
+        ? createBrowserTools(sdk, {
+            getPanel: () => browserPanel,
+            reveal: revealBrowser,
+            acting: false,
+          })
+        : undefined,
   );
 
   manager.on('change', broadcast);
@@ -772,7 +821,10 @@ async function startCore(): Promise<void> {
   orchestrator.on('failure', (text: string) =>
     addTranscript('system', text, undefined, 'error'),
   );
-  orchestrator.on('busy', broadcast);
+  orchestrator.on('busy', (busy: boolean) => {
+    broadcast();
+    if (!busy && orchestratorRestart) setTimeout(restartOrchestrator, 0);
+  });
   // A command's result line at Home ("Compacted the conversation.").
   orchestrator.on('notice', (text: string) => addTranscript('system', text));
   orchestrator.on('commands', broadcast);
@@ -1027,6 +1079,7 @@ ipcMain.on('save-settings', (event, change: unknown) => {
     delete parsed.data.agentEffort;
   }
   const sttBefore = config.speechToText;
+  const browserBefore = config.localExtras.browser;
   const patch = applyModelUpdate(parsed.data, config.localExtras);
   if (!updateConfig(patch)) return;
   if (config.speechToText !== sttBefore) {
@@ -1052,6 +1105,14 @@ ipcMain.on('save-settings', (event, change: unknown) => {
       });
     }
   }
+  // The main agent's tools are set when its session starts: it starts
+  // again, at once if idle, otherwise when its turn ends.
+  if (
+    config.backend === 'local' &&
+    config.localExtras.browser !== browserBefore &&
+    orchestrator
+  )
+    restartOrchestrator();
   if (parsed.data.theme !== undefined || parsed.data.uiScale !== undefined)
     applyLook();
   if (
@@ -1535,6 +1596,29 @@ function allowMicrophoneOnly(): void {
   );
 }
 
+// The built-in browser's panel: show or hide, where it is, and what it does.
+ipcMain.on('browser-show', (event, visible) => {
+  if (!fromApp(event) || typeof visible !== 'boolean') return;
+  browserPanel?.show(visible);
+});
+ipcMain.on('browser-bounds', (event, rect) => {
+  const bounds = parseRect(rect);
+  if (fromApp(event) && bounds) browserPanel?.setBounds(bounds);
+});
+ipcMain.on('browser-navigate', (event, input) => {
+  const text = parseAddress(input);
+  if (fromApp(event) && text !== undefined) browserPanel?.navigate(text);
+});
+ipcMain.on('browser-back', (event) => {
+  if (fromApp(event)) browserPanel?.back();
+});
+ipcMain.on('browser-forward', (event) => {
+  if (fromApp(event)) browserPanel?.forward();
+});
+ipcMain.on('browser-reload', (event) => {
+  if (fromApp(event)) browserPanel?.reload();
+});
+
 // The voice process, made once and then started and stopped.
 function voiceProcess(): VoiceProcess {
   if (voice) return voice;
@@ -1655,6 +1739,12 @@ const createWindow = () => {
   // The theme and UI size from Settings, again after every reload (Cmd+R
   // or Cmd+0 reset the zoom).
   mainWindow.webContents.on('did-finish-load', applyLook);
+  // A reloading window has no panel to sit over: the native browser view is
+  // hidden until the panel mounts again and shows it.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument)
+      browserPanel?.show(false);
+  });
   // A window that stays blank (a first load cut short) is loaded again.
   watchWindowDraws(mainWindow.webContents);
 
@@ -1668,7 +1758,10 @@ const createWindow = () => {
   } else {
     mainWindow.loadFile(appPage.indexFile);
   }
+  browserPanel = new BrowserPanel(mainWindow, broadcast, !app.isPackaged);
   mainWindow.on('closed', () => {
+    browserPanel?.destroy();
+    browserPanel = undefined;
     mainWindow = undefined;
   });
   // In full screen macOS hides the window buttons, so the page stops

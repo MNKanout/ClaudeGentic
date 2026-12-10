@@ -45,6 +45,7 @@ import {
   approvalPurpose,
   describeRequest,
   headAndTail,
+  oneLine,
   visible,
   isLooser,
   projectKey,
@@ -52,7 +53,10 @@ import {
   sdkRank,
   boundaryOptions,
   editsInside,
+  isInside,
   isOwnToolOutput,
+  osRealPath,
+  realPath,
   leavesDir,
   readAllowRules,
   readsInside,
@@ -61,6 +65,13 @@ import {
   withoutReadDirs,
 } from './permissions';
 import { type KeptThread, isSessionId } from './chatHistory';
+import {
+  BROWSER_FREE_TOOLS,
+  BROWSER_SERVER,
+  type ApprovalLabel,
+  type BrowserTools,
+  browserToolId,
+} from './browserTools';
 import { NO_PLUGINS, type PluginRun } from './pluginAccess';
 import {
   type LocalModel,
@@ -178,6 +189,8 @@ type Agent = {
   readDirs: string[];
   // Its plugins' tool servers' readable names by key, for approvals.
   serverLabels: Record<string, string>;
+  // What its click or type is about, for the card (the Browser extra).
+  toolLabel?: BrowserTools['label'];
   // A chat's lead: where its thread is kept, and the Claude session its
   // conversation is in (picked up again at its next start).
   history?: ThreadStore;
@@ -249,6 +262,10 @@ export type ModeSettings = {
   // What a local agent gets on top of its lean start (Settings). Read at
   // every start. Missing: none of it.
   localExtras?: () => LocalExtras;
+  // The browser tools of one local agent's session (a new set each time,
+  // so each agent numbers the page's elements on its own). Used only with
+  // the Browser extra.
+  browser?: () => BrowserTools;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -316,6 +333,9 @@ const OUTSIDE_MESSAGE =
 const retryMessage = (mode: Mode) =>
   `Not run yet: the user just switched you to ${MODE_LABEL[mode]} mode. Do the same step again now.`;
 // A local model doesn't decide which calls are safe (Auto): its calls ask.
+// How long a card waits to learn what a browser click is about.
+const LABEL_WAIT_MS = 2000;
+
 const LOCAL_NO_AUTO =
   "Auto is off: a local model doesn't decide which calls are safe, so its calls ask as in Manual.";
 const SKILL_MESSAGE =
@@ -350,6 +370,7 @@ export class AgentManager extends EventEmitter {
   private history: (project: string) => ThreadStore | undefined;
   private localModel: (project: string) => LocalModel | undefined;
   private localExtras: () => LocalExtras;
+  private browser?: () => BrowserTools;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -394,6 +415,7 @@ export class AgentManager extends EventEmitter {
     this.history = settings.history ?? (() => undefined);
     this.localModel = settings.localModel ?? (() => undefined);
     this.localExtras = settings.localExtras ?? (() => DEFAULT_LOCAL_EXTRAS);
+    this.browser = settings.browser;
     this.limits = settings.limits;
     this.nameCursor =
       settings.nameStart ?? Math.floor(Math.random() * NAMES.length);
@@ -865,6 +887,13 @@ export class AgentManager extends EventEmitter {
     // Never start a session whose settings could bill a paid backend.
     const risk = this.billing(cwd, Boolean(agent.local));
     if (risk) throw new Error(risk);
+    // A folder that holds one of the app's protected folders (the home
+    // folder, say) would let the shell sandbox read it: the folder's own
+    // read allowance takes precedence over a deny inside it.
+    if (this.holdsProtected(cwd))
+      throw new Error(
+        "This folder holds ClaudeGentic's own data. Pick a project folder elsewhere.",
+      );
     const { deny, ask } = this.rules(cwd);
     // The user's allowed plugins: their skills, agents, hooks and tool
     // servers, and read-only access to their own folders (a local agent
@@ -875,7 +904,18 @@ export class AgentManager extends EventEmitter {
     agent.readDirs = run.readDirs;
     // So a shell command may name those folders without the read block
     // asking in every mode (readAllowRules). None without a plugin.
-    const allow = readAllowRules(run.readDirs);
+    // Reading, a screenshot and back need no card; open, search, click and
+    // type ask.
+    const browser = extras?.browser ? this.browser?.() : undefined;
+    agent.toolLabel = browser?.label;
+    const allow = [
+      ...readAllowRules(run.readDirs),
+      ...(browser ? BROWSER_FREE_TOOLS.map(browserToolId) : []),
+    ];
+    const servers = {
+      ...run.mcpServers,
+      ...(browser ? { [BROWSER_SERVER]: browser.server } : {}),
+    };
     agent.serverLabels = run.labels ?? {};
     const session = this.queryFn({
       prompt: queue,
@@ -957,9 +997,9 @@ export class AgentManager extends EventEmitter {
         // can't start one outside the sandbox.
         strictMcpConfig: true,
         ...(run.plugins.length ? { plugins: run.plugins } : {}),
-        ...(Object.keys(run.mcpServers).length
+        ...(Object.keys(servers).length
           ? {
-              mcpServers: run.mcpServers,
+              mcpServers: servers,
               // Their settings (keys included) over stdin, never on the
               // command line.
               mcpServersDelivery: 'initialize' as const,
@@ -1419,11 +1459,51 @@ export class AgentManager extends EventEmitter {
     // Why it asks (outside its folder, the classifier, a rule…): the
     // only way to tell later why a call waited.
     const reason = askReason(request?.decisionReason);
+    // A browser click or type says what it is about (read from the page
+    // now, so it is what will be clicked), which takes a moment.
+    const about = agent.toolLabel?.(toolName, input);
+    if (!about)
+      return this.request(agent, toolName, input, signal, reason, undefined);
+    // Never held back for long, nor once the call is cancelled.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort = () => {};
+    const gone = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), LABEL_WAIT_MS);
+      onAbort = () => resolve(undefined);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return Promise.race([about.catch(() => undefined), gone])
+      .finally(() => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+      })
+      .then((label) =>
+        this.request(agent, toolName, input, signal, reason, label),
+      );
+  }
+
+  // The card for a request, waiting for the user's answer.
+  private request(
+    agent: Agent,
+    toolName: string,
+    input: Record<string, unknown>,
+    signal: AbortSignal,
+    reason: string | undefined,
+    label: ApprovalLabel,
+  ): Promise<PermissionResult> {
+    if (
+      signal.aborted ||
+      agent.view.status === 'stopped' ||
+      agent.view.status === 'error'
+    )
+      return Promise.resolve({ behavior: 'deny', message: CANCELLED_MESSAGE });
+    const about = label ? oneLine(label.action, 120) : undefined;
+    const detail = label ? visible(label.detail ?? label.action) : undefined;
     return new Promise((resolve) => {
       const view: ApprovalView = {
         id: randomUUID(),
-        action: describeRequest(toolName, input, agent.cwd),
-        detail: visible(describeTool(toolName, input)),
+        action: about ?? describeRequest(toolName, input, agent.cwd),
+        detail: detail ?? visible(describeTool(toolName, input)),
         full: fullInput(input, toolName),
         extras: inputExtras(input, toolName),
         ...(reason ? { reason } : {}),
@@ -1496,6 +1576,18 @@ export class AgentManager extends EventEmitter {
       toolName === 'Read' &&
       Boolean(this.claudeConfigDir && agent.sessionId) &&
       isOwnToolOutput(input, this.claudeConfigDir!, agent.sessionId!, agent.cwd)
+    );
+  }
+
+  // Whether `cwd` is, is above, or is inside a folder agents may not touch
+  // (a folder above one would let the sandbox's read allowance outrank the
+  // deny inside it).
+  private holdsProtected(cwd: string): boolean {
+    const folder = [realPath(cwd, '/'), osRealPath(cwd, '/')];
+    return this.protectedDirs.some((dir) =>
+      [realPath(dir, '/'), osRealPath(dir, '/')].some((spelling) =>
+        folder.some((f) => isInside(spelling, f) || isInside(f, spelling)),
+      ),
     );
   }
 

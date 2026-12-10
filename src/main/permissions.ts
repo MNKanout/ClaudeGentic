@@ -193,6 +193,19 @@ export function osRealPath(
   }
 }
 
+// The folders agents may not touch: the app's own folder (config and the
+// Claude login), its folder from before the rename while that is still there
+// (`oldDir`, given when it exists: one that couldn't be moved may still hold
+// the old config, login and sign-ins), and Electron's data folder, which
+// holds the built-in browser's logins.
+export function protectedFolders(
+  appDir: string,
+  userData: string,
+  oldDir?: string,
+): string[] {
+  return [appDir, ...(oldDir ? [oldDir] : []), userData];
+}
+
 export function touchesDir(
   input: Record<string, unknown>,
   dir: string,
@@ -214,10 +227,19 @@ export function touchesDir(
   const command = input.command;
   if (typeof command !== 'string') return false;
   const lower = command.toLowerCase();
-  return (
-    lower.includes(path.basename(dir).toLowerCase()) ||
-    /\.voice-orch/.test(lower)
-  );
+  const base = path.basename(dir).toLowerCase();
+  // A hidden folder (.claudegentic) is named by its own name. Any other
+  // (the app's data folder, ClaudeGentic) is also a repository's, a
+  // program's and a project's name, so only its path counts: the sandbox
+  // keeps shell reads out of it either way.
+  const named = base.startsWith('.')
+    ? lower.includes(base)
+    : [dir, path.relative(home, dir)].some(
+        (spelling) =>
+          spelling !== '' &&
+          lower.replace(/[\\'"]/g, '').includes(spelling.toLowerCase()),
+      );
+  return named || /\.voice-orch/.test(lower);
 }
 
 // --- Keeping agents inside their folder ----------------------------------------

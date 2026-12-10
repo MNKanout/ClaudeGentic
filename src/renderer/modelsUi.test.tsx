@@ -760,6 +760,7 @@ describe('Settings, Local models', () => {
                   claudeMd: false,
                   skills: false,
                   plugins: false,
+                  browser: false,
                 },
               }
             : {}),

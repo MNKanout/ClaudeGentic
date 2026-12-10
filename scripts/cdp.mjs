@@ -1,9 +1,10 @@
 // Evaluate a JS expression in the ClaudeGentic window over the Chrome
 // DevTools Protocol. Usage: node scripts/cdp.mjs '<expression>'
+import { findAppTarget } from './appTarget.mjs';
+
 const port = 9333;
-const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-const page = targets.find((t) => t.type === 'page' && t.url.startsWith('http://localhost'));
-if (!page) throw new Error('No app page found: ' + JSON.stringify(targets.map((t) => t.url)));
+const page = await findAppTarget(port);
+if (!page) throw new Error('No app page found');
 
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((resolve) => ws.addEventListener('open', resolve));

@@ -1340,6 +1340,65 @@ describe('Orchestrator in Local mode', () => {
     expect(models).toEqual([]);
   });
 
+  describe('with the browser', () => {
+    const browser = {
+      server: { type: 'sdk', name: 'browser' } as never,
+      label: () => undefined,
+    };
+    const start = async (local: typeof LOCAL | undefined, on: boolean) => {
+      const { queryFn, sessions } = fakeQuery();
+      const made = vi.fn(() => (on ? browser : undefined));
+      const orchestrator = new Orchestrator(
+        queryFn,
+        server,
+        'sonnet',
+        () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        local,
+        made,
+      );
+      orchestrator.send('hello');
+      await tick();
+      return { options: sessions[0].options, made };
+    };
+
+    it('gets only read and screenshot, and a line about them, in Local mode', async () => {
+      const { options } = await start(LOCAL, true);
+      expect(Object.keys(options.mcpServers!)).toEqual([
+        'orchestrator',
+        'browser',
+      ]);
+      expect(options.allowedTools).toEqual([
+        'mcp__orchestrator__list_projects',
+        'mcp__orchestrator__start_agent',
+        'mcp__orchestrator__start_chat',
+        'mcp__orchestrator__send_to_agent',
+        'mcp__orchestrator__stop_agent',
+        'mcp__orchestrator__get_status',
+        'mcp__browser__browser_read',
+        'mcp__browser__browser_screenshot',
+      ]);
+      expect(options.systemPrompt).toContain('browser_read');
+      expect(options.systemPrompt).not.toContain('browser_open');
+      expect(options.strictMcpConfig).toBe(true);
+      expect(options.tools).toEqual([]);
+    });
+
+    it('is left exactly as before without the extra, and on Claude', async () => {
+      const off = await start(LOCAL, false);
+      expect(Object.keys(off.options.mcpServers!)).toEqual(['orchestrator']);
+      expect(off.options.systemPrompt).not.toContain('browser');
+      const claude = await start(undefined, true);
+      expect(claude.made).not.toHaveBeenCalled();
+      expect(claude.options.mcpServers).toEqual({ orchestrator: server });
+      expect(claude.options.allowedTools).toHaveLength(6);
+      expect(claude.options.systemPrompt).not.toContain('browser');
+    });
+  });
+
   it('sends nothing when the session would reach the local server with the Max login', async () => {
     const { orchestrator, sessions, errors } = local();
     orchestrator.send('hello');

@@ -285,6 +285,18 @@ export type AppState = {
   // The window fills the screen. macOS hides the window buttons then, so
   // the top bar needn't leave room for them.
   fullScreen?: boolean;
+  // The built-in browser, once a page has been opened in it.
+  browser?: BrowserState;
+};
+
+// What the browser panel shows: the page's address and title, and which of
+// the buttons work.
+export type BrowserState = {
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
 };
 
 // One usage limit: how much is used (0 to 100), and when it starts over.
@@ -514,6 +526,21 @@ export type RendererApi = {
   // The app's own Claude login.
   signIn(): Promise<void>;
   signOut(): Promise<void>;
+  // The built-in browser (Browser view). The native view sits where the
+  // panel's rectangle (in CSS pixels, from getBoundingClientRect) is, and is
+  // hidden whenever the panel is not on screen. navigate takes what the user
+  // typed: an address or a search.
+  browserShow(visible: boolean): void;
+  browserBounds(rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }): void;
+  browserNavigate(input: string): void;
+  browserBack(): void;
+  browserForward(): void;
+  browserReload(): void;
   // True only when the app was started for an automated test.
   testMode: boolean;
   // True only when an automated test of the voice setup screen asked for it

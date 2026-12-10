@@ -120,6 +120,8 @@ import {
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, contextLine, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
+import { BrowserPanel } from './main/browserView';
+import { parseAddress, parseRect } from './main/browserInput';
 import { VoiceBridge } from './main/voiceBridge';
 import { addLoginPath } from './main/loginPath';
 import { voiceLocations } from './main/packagedPaths';
@@ -269,6 +271,8 @@ function openChat(plugin?: string): ProjectInfo {
 const MAX_TRANSCRIPT = 200;
 
 let mainWindow: BrowserWindow | undefined;
+// The built-in browser's panel in that window.
+let browserPanel: BrowserPanel | undefined;
 let manager: AgentManager | undefined;
 let orchestrator: Orchestrator | undefined;
 // The plan's 5-hour and weekly usage, for the meters under Settings.
@@ -385,6 +389,7 @@ function state(): AppState {
   const commandList = commandMenu();
   const local = localBackend(config);
   const models = modelChoices();
+  const browser = browserPanel?.snapshot();
   const settingsModels = local
     ? { orchestratorModel: local.model, agentModel: local.model }
     : {
@@ -437,6 +442,7 @@ function state(): AppState {
       : {}),
     planUsage: planLimits.current(),
     ...(configError ? { configError } : {}),
+    ...(browser ? { browser } : {}),
     ...(blendsTitleBar(process.platform)
       ? { blendedBar: true, fullScreen: mainWindow?.isFullScreen() ?? false }
       : {}),
@@ -449,6 +455,9 @@ function state(): AppState {
 function applyLook(): void {
   nativeTheme.themeSource = config.theme;
   mainWindow?.webContents.setZoomFactor(config.uiScale);
+  // The browser's native view is placed in the window's points, which the
+  // zoom changes.
+  browserPanel?.layout();
   // The zoom changes the top bar's height but not the window buttons', so
   // they are centred in it again.
   if (blendsTitleBar(process.platform))
@@ -1535,6 +1544,29 @@ function allowMicrophoneOnly(): void {
   );
 }
 
+// The built-in browser's panel: show or hide, where it is, and what it does.
+ipcMain.on('browser-show', (event, visible) => {
+  if (!fromApp(event) || typeof visible !== 'boolean') return;
+  browserPanel?.show(visible);
+});
+ipcMain.on('browser-bounds', (event, rect) => {
+  const bounds = parseRect(rect);
+  if (fromApp(event) && bounds) browserPanel?.setBounds(bounds);
+});
+ipcMain.on('browser-navigate', (event, input) => {
+  const text = parseAddress(input);
+  if (fromApp(event) && text !== undefined) browserPanel?.navigate(text);
+});
+ipcMain.on('browser-back', (event) => {
+  if (fromApp(event)) browserPanel?.back();
+});
+ipcMain.on('browser-forward', (event) => {
+  if (fromApp(event)) browserPanel?.forward();
+});
+ipcMain.on('browser-reload', (event) => {
+  if (fromApp(event)) browserPanel?.reload();
+});
+
 // The voice process, made once and then started and stopped.
 function voiceProcess(): VoiceProcess {
   if (voice) return voice;
@@ -1655,6 +1687,12 @@ const createWindow = () => {
   // The theme and UI size from Settings, again after every reload (Cmd+R
   // or Cmd+0 reset the zoom).
   mainWindow.webContents.on('did-finish-load', applyLook);
+  // A reloading window has no panel to sit over: the native browser view is
+  // hidden until the panel mounts again and shows it.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument)
+      browserPanel?.show(false);
+  });
   // A window that stays blank (a first load cut short) is loaded again.
   watchWindowDraws(mainWindow.webContents);
 
@@ -1668,7 +1706,10 @@ const createWindow = () => {
   } else {
     mainWindow.loadFile(appPage.indexFile);
   }
+  browserPanel = new BrowserPanel(mainWindow, broadcast, !app.isPackaged);
   mainWindow.on('closed', () => {
+    browserPanel?.destroy();
+    browserPanel = undefined;
     mainWindow = undefined;
   });
   // In full screen macOS hides the window buttons, so the page stops

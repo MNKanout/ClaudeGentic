@@ -66,6 +66,12 @@ const api: RendererApi = {
   cancelVoiceSetup: () => ipcRenderer.invoke('cancel-voice-setup'),
   signIn: () => ipcRenderer.invoke('sign-in'),
   signOut: () => ipcRenderer.invoke('sign-out'),
+  browserShow: (visible) => ipcRenderer.send('browser-show', visible),
+  browserBounds: (rect) => ipcRenderer.send('browser-bounds', rect),
+  browserNavigate: (input) => ipcRenderer.send('browser-navigate', input),
+  browserBack: () => ipcRenderer.send('browser-back'),
+  browserForward: () => ipcRenderer.send('browser-forward'),
+  browserReload: () => ipcRenderer.send('browser-reload'),
   testMode: ipcRenderer.sendSync('test-mode') === true,
   testVoiceSetup: ipcRenderer.sendSync('test-voice-setup') === true,
 };

@@ -10,6 +10,7 @@ import {
 import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { FlowView, agentForTarget } from './FlowView';
+import { BrowserPanel } from './BrowserPanel';
 import { Login } from './Login';
 import { VoiceSetup } from './VoiceSetup';
 import { Segmented } from './Segmented';
@@ -80,7 +81,7 @@ function sortAgents(agents: AgentView[]): AgentView[] {
   });
 }
 
-type View = 'projects' | 'agents';
+type View = 'projects' | 'agents' | 'browser';
 
 // The meters' readings: the context of whom the chat talks to (the main
 // boss at Home), and the plan's limits.
@@ -130,9 +131,8 @@ export function App() {
   // it's doing). Remembered in this window only; it's a view preference.
   const [view, setView] = useState<View>(() => {
     try {
-      return localStorage.getItem('vo-view') === 'agents'
-        ? 'agents'
-        : 'projects';
+      const saved = localStorage.getItem('vo-view');
+      return saved === 'agents' || saved === 'browser' ? saved : 'projects';
     } catch {
       return 'projects';
     }
@@ -267,6 +267,9 @@ export function App() {
   const codeProject =
     view === 'projects' && !!targetProjectInfo && !targetProjectInfo.missing;
   const showCode = codeProject && !showSettings;
+  // The browser is a native view drawn over everything, so it is only
+  // mounted (and shown) when nothing else takes the middle.
+  const showBrowser = view === 'browser' && !pluginsOpen && !showSettings;
 
   const filteredAgents = targetProject
     ? state.agents.filter((a) => a.project === targetProject)
@@ -372,7 +375,7 @@ export function App() {
           </div>
           {!pluginsOpen && (
             <div className="view-switch" role="tablist" aria-label="View">
-              {(['projects', 'agents'] as const).map((v) => (
+              {(['projects', 'agents', 'browser'] as const).map((v) => (
                 <button
                   key={v}
                   type="button"
@@ -382,7 +385,11 @@ export function App() {
                   onClick={() => pickView(v)}
                   data-testid={`view-${v}`}
                 >
-                  {v === 'projects' ? 'Projects' : 'Agents'}
+                  {v === 'projects'
+                    ? 'Projects'
+                    : v === 'agents'
+                      ? 'Agents'
+                      : 'Browser'}
                 </button>
               ))}
             </div>
@@ -402,7 +409,7 @@ export function App() {
 
         <div
           className={`workspace-body${
-            (pluginsOpen || showCode) && !showSettings
+            (pluginsOpen || showCode || showBrowser) && !showSettings
               ? ' workspace-body--code'
               : ''
           }`}
@@ -455,6 +462,10 @@ export function App() {
             showSettings ? null : (
               <PluginsPage />
             )
+          ) : view === 'browser' ? (
+            showBrowser ? (
+              <BrowserPanel browser={state.browser} />
+            ) : null
           ) : codeProject && showSettings ? null : showCode && targetProject ? (
             <Suspense fallback={<p className="code-empty">Loading…</p>}>
               <CodeView

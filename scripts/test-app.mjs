@@ -5,6 +5,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { findAppTarget } from './appTarget.mjs';
 
 export const CDP_PORT = 9333;
 const RATE = 16000;
@@ -105,12 +106,7 @@ export function startApp(work, wav, env = {}) {
 
 // Evaluates a JS expression in the app window and returns its value.
 export async function evaluate(expression) {
-  const targets = await (
-    await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)
-  ).json();
-  const page = targets.find(
-    (t) => t.type === 'page' && t.url.startsWith('http://localhost'),
-  );
+  const page = await findAppTarget(CDP_PORT);
   if (!page) throw new Error('No app page yet');
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {

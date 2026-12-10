@@ -10,7 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  BUNDLE_ID,
   copyRuntimePackages,
+  dmgName,
+  hdiutilArgs,
+  signArgs,
   dependencyClosure,
   isVoiceFile,
   stageResources,
@@ -167,6 +171,42 @@ describe('stageResources', () => {
       'uv',
       'uv-LICENSE-APACHE',
       'uv-LICENSE-MIT',
+    ]);
+  });
+});
+
+describe('dmg and signing arguments', () => {
+  it('names the dmg after version and arch', () => {
+    expect(dmgName('0.1.0', 'arm64')).toBe('ClaudeGentic-0.1.0-arm64.dmg');
+  });
+  it('makes a compressed ClaudeGentic volume from the staged folder', () => {
+    const args = hdiutilArgs('/s', '/o.dmg');
+    expect(args.slice(0, 4)).toEqual([
+      'create',
+      '-volname',
+      'ClaudeGentic',
+      '-srcfolder',
+    ]);
+    expect(args).toContain('ULFO');
+    expect(args.at(-1)).toBe('/o.dmg');
+  });
+  it('signs ad hoc, deep and with our identifier only when asked', () => {
+    expect(signArgs({ path: '/a/uv' })).toEqual([
+      '--force',
+      '--sign',
+      '-',
+      '/a/uv',
+    ]);
+    expect(
+      signArgs({ path: '/a.app', identifier: BUNDLE_ID, deep: true }),
+    ).toEqual([
+      '--force',
+      '--sign',
+      '-',
+      '--identifier',
+      BUNDLE_ID,
+      '--deep',
+      '/a.app',
     ]);
   });
 });

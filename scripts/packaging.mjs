@@ -3,11 +3,16 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
 } from 'node:fs';
+import { execFile } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { fetchUv } from './fetch-uv.mjs';
 
 // What the main process loads from node_modules at runtime (they are marked
@@ -125,4 +130,77 @@ export async function stageResources(projectRoot, stageDir, fetch = fetchUv) {
     path.join(uvDir, 'LICENSE-APACHE'),
     path.join(bin, 'uv-LICENSE-APACHE'),
   );
+}
+
+const run = promisify(execFile);
+
+export const BUNDLE_ID = 'io.github.mnkanout.claudegentic';
+
+// Signs the whole .app ad hoc (no developer certificate) under our own
+// bundle id. Electron's own ad-hoc signature goes invalid when the Info.plist
+// is edited afterwards, and macOS then calls a downloaded copy "damaged"
+// instead of offering Open Anyway. uv is signed first because --deep does
+// not reach a loose binary in Resources.
+export function signArgs(target) {
+  return [
+    '--force',
+    '--sign',
+    '-',
+    ...(target.identifier ? ['--identifier', target.identifier] : []),
+    ...(target.deep ? ['--deep'] : []),
+    target.path,
+  ];
+}
+
+export async function signAdHoc(appPath) {
+  const codesign = '/usr/bin/codesign';
+  const uv = path.join(appPath, 'Contents', 'Resources', 'bin', 'uv');
+  await run(codesign, signArgs({ path: uv }));
+  await run(
+    codesign,
+    signArgs({ path: appPath, identifier: BUNDLE_ID, deep: true }),
+  );
+  await run(codesign, ['--verify', '--deep', '--strict', appPath]);
+}
+
+// ClaudeGentic-<version>-<arch>.dmg
+export function dmgName(version, arch) {
+  return `ClaudeGentic-${version}-${arch}.dmg`;
+}
+
+// hdiutil arguments: the staged folder becomes a compressed (ULFO) volume.
+export function hdiutilArgs(stageDir, outFile) {
+  return [
+    'create',
+    '-volname',
+    'ClaudeGentic',
+    '-srcfolder',
+    stageDir,
+    '-fs',
+    'HFS+',
+    '-format',
+    'ULFO',
+    '-ov',
+    outFile,
+  ];
+}
+
+// Builds the drag-to-Applications DMG with macOS's own tools: the app and a
+// link to /Applications in a temporary folder. ditto keeps the signature
+// (symlinks, extended attributes) intact. Returns the DMG path.
+export async function makeDmg(appPath, outDir, version, arch) {
+  mkdirSync(outDir, { recursive: true });
+  const stage = mkdtempSync(path.join(os.tmpdir(), 'claudegentic-dmg-'));
+  const outFile = path.join(outDir, dmgName(version, arch));
+  try {
+    await run('/usr/bin/ditto', [
+      appPath,
+      path.join(stage, path.basename(appPath)),
+    ]);
+    symlinkSync('/Applications', path.join(stage, 'Applications'));
+    await run('/usr/bin/hdiutil', hdiutilArgs(stage, outFile));
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+  return outFile;
 }

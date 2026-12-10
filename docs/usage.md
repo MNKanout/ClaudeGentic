@@ -122,6 +122,16 @@ At the top of Settings, you can see your Claude plan, or sign out.
 
 The transcript on the right shows what you said (marked "spoken") or typed, the orchestrator's replies, and the app's own lines (approvals, confirmations, announcements). Errors are red.
 
+## Build the Mac app
+
+`npm run make` builds the app into `out/make/`: `ClaudeGentic-<version>-arm64.dmg` and a zip. Open the DMG and drag ClaudeGentic onto Applications. It needs an Apple Silicon Mac with macOS 13.5 or later, and no Node, uv or terminal.
+
+The app is not notarized yet. The first time you open it, macOS says Apple couldn't verify it. Then open System Settings, go to Privacy & Security, and choose Open Anyway, which appears there after that first attempt.
+
+The app runs the Claude Code program you already installed (`claude`), but signs in with its own login, kept apart in `~/.claudegentic/claude`, so your own Claude Code login is never touched. Install Claude Code first, and update it if the app says it is too old.
+
+It sets up voice itself on first launch: it asks first, then downloads about 4 GB.
+
 ## The config file
 
 `~/.claudegentic/config.json` is created with the defaults on first start, and read at startup: restart the app after changing it by hand. The Settings panel saves its own changes to it (`maxAgents`, `theme`, `uiScale`, `speechToText`, `projects`, the models, and `defaultPermissionMode` whenever the global mode changes), so leave it alone while the app is running. If it is invalid, the app uses the defaults and shows the problem on the dashboard. Agents are not allowed to touch this folder.

@@ -4,7 +4,12 @@ import { VitePlugin } from '@electron-forge/plugin-vite';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { FuseV1Options, FuseVersion } from '@electron/fuses';
 import path from 'node:path';
-import { copyRuntimePackages, stageResources } from './scripts/packaging.mjs';
+import {
+  copyRuntimePackages,
+  makeDmg,
+  signAdHoc,
+  stageResources,
+} from './scripts/packaging.mjs';
 
 const root = import.meta.dirname;
 // voice/ and uv, collected here before packaging (see stageResources).
@@ -31,6 +36,32 @@ const config: ForgeConfig = {
     prePackage: async () => {
       await stageResources(root, resources);
     },
+    // Last step of packaging: sign the finished bundle ad hoc, so the
+    // signature matches the edited Info.plist (see signAdHoc).
+    postPackage: async (_config, { outputPaths }) => {
+      for (const dir of outputPaths)
+        await signAdHoc(path.join(dir, 'ClaudeGentic.app'));
+    },
+    // The DMG is built from the packaged app with macOS's own hdiutil.
+    postMake: async (_config, results) => {
+      for (const result of results) {
+        if (result.platform !== 'darwin') continue;
+        const app = path.join(
+          root,
+          'out',
+          `ClaudeGentic-darwin-${result.arch}`,
+          'ClaudeGentic.app',
+        );
+        const dmg = await makeDmg(
+          app,
+          path.join(root, 'out', 'make'),
+          result.packageJSON.version,
+          result.arch,
+        );
+        result.artifacts.push(dmg);
+      }
+      return results;
+    },
     // The Vite plugin copies only the build output, so the packages the main
     // process loads at runtime are added here.
     packageAfterCopy: async (_config, buildPath) => {
@@ -38,8 +69,8 @@ const config: ForgeConfig = {
     },
   },
   rebuildConfig: {},
-  // The app runs on macOS only (MLX needs Apple Silicon), so it is packaged
-  // as a zip of the .app.
+  // The app runs on macOS only (MLX needs Apple Silicon), so it is made as a
+  // zip of the .app, plus a DMG built in the postMake hook.
   makers: [new MakerZIP({}, ['darwin'])],
   plugins: [
     new VitePlugin({

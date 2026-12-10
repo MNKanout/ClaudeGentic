@@ -20,6 +20,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { DEFAULT_LOCAL_EXTRAS, type LocalExtras } from '../shared/localExtras';
 import {
   BACKENDS,
   EFFORT_LEVELS,
@@ -177,6 +178,29 @@ function upgrade(raw: unknown): unknown {
   return rest;
 }
 
+// Every key defaults, so a config from before a key was added still loads.
+const LocalExtrasSchema = z
+  .object({
+    web: z.boolean().default(false),
+    helpers: z.boolean().default(false),
+    claudeMd: z.boolean().default(false),
+    skills: z.boolean().default(false),
+    plugins: z.boolean().default(false),
+  })
+  .strict();
+
+// What a save sends: only the switches that changed (no defaults, or the
+// others would be reset).
+const LocalExtrasChangeSchema = z
+  .object({
+    web: z.boolean().optional(),
+    helpers: z.boolean().optional(),
+    claudeMd: z.boolean().optional(),
+    skills: z.boolean().optional(),
+    plugins: z.boolean().optional(),
+  })
+  .strict();
+
 export const ConfigSchema = z.preprocess(
   upgrade,
   z
@@ -194,6 +218,8 @@ export const ConfigSchema = z.preprocess(
       localModel: LocalModelId.optional(),
       // Where LM Studio serves its Anthropic-compatible API, for Local.
       localModelUrl: LocalModelUrl.default(DEFAULT_LOCAL_URL),
+      // What local agents get on top of their lean start (Settings).
+      localExtras: LocalExtrasSchema.default(DEFAULT_LOCAL_EXTRAS),
       // Bypass is never a global mode: it is set per project or on a card.
       defaultPermissionMode: z
         .enum(['manual', 'acceptEdits', 'auto'], {
@@ -263,6 +289,8 @@ export const SettingsUpdateSchema = z
     orchestratorEffort: NullableEffort,
     agentModel: NullableModel,
     agentEffort: NullableEffort,
+    // Only the switches that changed (merged in applyModelUpdate).
+    localExtras: LocalExtrasChangeSchema.optional(),
   })
   .strict();
 
@@ -288,7 +316,10 @@ export function modelConfig(config: Config): ModelSettings {
 }
 
 // Map a validated SettingsUpdate onto the config fields.
-export function applyModelUpdate(update: SettingsUpdate): Partial<Config> {
+export function applyModelUpdate(
+  update: SettingsUpdate,
+  current: LocalExtras = DEFAULT_LOCAL_EXTRAS,
+): Partial<Config> {
   const patch: Partial<Config> = {};
   if (update.maxAgents !== undefined) patch.maxAgents = update.maxAgents;
   if (update.theme !== undefined) patch.theme = update.theme;
@@ -308,6 +339,8 @@ export function applyModelUpdate(update: SettingsUpdate): Partial<Config> {
   if (update.agentEffort !== undefined) {
     patch.agentEffort = update.agentEffort ?? undefined;
   }
+  if (update.localExtras !== undefined)
+    patch.localExtras = { ...current, ...update.localExtras };
   return patch;
 }
 

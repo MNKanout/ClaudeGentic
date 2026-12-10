@@ -741,3 +741,52 @@ describe('the default mode setting', () => {
     expect(html).not.toContain('Global mode');
   });
 });
+
+describe('Settings, Local models', () => {
+  const html = (localExtras?: { web: boolean }) =>
+    renderToStaticMarkup(
+      <Settings
+        auth={{ status: 'signed-in' }}
+        settings={{
+          maxAgents: 4,
+          theme: 'system',
+          uiScale: 1,
+          speechToText: 'parakeet',
+          ...(localExtras
+            ? {
+                localExtras: {
+                  web: localExtras.web,
+                  helpers: false,
+                  claudeMd: false,
+                  skills: false,
+                  plugins: false,
+                },
+              }
+            : {}),
+        }}
+        globalMode="manual"
+        availableModels={CLAUDE_FALLBACK_MODELS}
+        voiceSetup={{ status: 'ready' }}
+      />,
+    );
+
+  it('has one switch per extra, all off by default, with the base size', () => {
+    const out = html();
+    expect(out).toContain('Local models');
+    expect(out).toContain('about 5k tokens (Claude mode: about 14k)');
+    for (const key of ['web', 'helpers', 'claudeMd', 'skills', 'plugins'])
+      expect(out).toMatch(
+        new RegExp(
+          `role="switch" aria-checked="false"[^>]*data-testid="local-extra-${key}"`,
+        ),
+      );
+    expect(out).toContain('+0.3k tokens');
+    expect(out).toContain('varies');
+  });
+
+  it('shows a saved extra as on', () => {
+    expect(html({ web: true })).toMatch(
+      /role="switch" aria-checked="true"[^>]*data-testid="local-extra-web"/,
+    );
+  });
+});

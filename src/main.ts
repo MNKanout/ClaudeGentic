@@ -422,6 +422,7 @@ function state(): AppState {
       theme: config.theme,
       uiScale: config.uiScale as UiScale,
       speechToText: config.speechToText,
+      localExtras: config.localExtras,
       ...settingsModels,
     },
     backend: config.backend,
@@ -612,6 +613,8 @@ async function startCore(): Promise<void> {
     history: chatThread,
     // Local mode: every agent on the local model (LM Studio, this Mac only).
     localModel: () => local,
+    // What local agents get on top of their lean start, read at every start.
+    localExtras: () => config.localExtras,
   });
   // Each chat shows its thread as it was, its lead stopped until the user
   // writes to it again.
@@ -1024,7 +1027,7 @@ ipcMain.on('save-settings', (event, change: unknown) => {
     delete parsed.data.agentEffort;
   }
   const sttBefore = config.speechToText;
-  const patch = applyModelUpdate(parsed.data);
+  const patch = applyModelUpdate(parsed.data, config.localExtras);
   if (!updateConfig(patch)) return;
   if (config.speechToText !== sttBefore) {
     // The other engine's model may not be downloaded: ask, never fetch it

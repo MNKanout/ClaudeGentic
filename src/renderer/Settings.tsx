@@ -17,6 +17,11 @@ import {
   UI_SCALES,
   type VoiceSetupState,
 } from '../shared/types';
+import {
+  DEFAULT_LOCAL_EXTRAS,
+  LOCAL_EXTRAS,
+  type LocalExtras,
+} from '../shared/localExtras';
 import { MODE_NAME } from './AgentCard';
 import { Dropdown } from './Dropdown';
 import { Segmented } from './Segmented';
@@ -143,6 +148,8 @@ export function Settings({
         : {}),
     });
   };
+
+  const localExtras: LocalExtras = settings.localExtras ?? DEFAULT_LOCAL_EXTRAS;
 
   const changeAgentModel = (raw: string) => {
     const model = raw || null;
@@ -424,6 +431,46 @@ export function Settings({
             </p>
           </div>
         </div>
+      </div>
+
+      <div className="settings-group">
+        <h3 className="settings-group-title">Local models</h3>
+        <p className="setting-help" data-testid="local-extras-intro">
+          Local agents start lean to keep their prompt small. Turn on extras
+          they should have. Applies to agents started after the change. A lean
+          local agent starts at about 5k tokens (Claude mode: about 14k).
+        </p>
+        {LOCAL_EXTRAS.map((extra) => {
+          const on = localExtras[extra.key];
+          return (
+            <div className="setting-row" key={extra.key}>
+              <span className="setting-name">{extra.label}</span>
+              <div className="setting-control-stack">
+                <div className="provider-summary-row">
+                  <p className="setting-help">
+                    {extra.description}{' '}
+                    <span className="muted">{extra.size}</span>
+                  </p>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    aria-label={extra.label}
+                    className={`switch${on ? ' switch--on' : ''}`}
+                    onClick={() =>
+                      window.api.saveSettings({
+                        localExtras: { [extra.key]: !on },
+                      })
+                    }
+                    data-testid={`local-extra-${extra.key}`}
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </section>
   );

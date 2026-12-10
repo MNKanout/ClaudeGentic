@@ -64,6 +64,70 @@ describe('loadConfig', () => {
       voiceSetupDeclined: false,
       backend: 'claude',
       localModelUrl: 'http://localhost:1234',
+      localExtras: {
+        web: false,
+        helpers: false,
+        claudeMd: false,
+        skills: false,
+        plugins: false,
+      },
+    });
+  });
+
+  it('loads an old config without localExtras with every extra off, and keeps saved ones', () => {
+    expect(loadConfig(write({ theme: 'dark' })).config.localExtras).toEqual({
+      web: false,
+      helpers: false,
+      claudeMd: false,
+      skills: false,
+      plugins: false,
+    });
+    const extras = {
+      web: true,
+      helpers: false,
+      claudeMd: true,
+      skills: false,
+      plugins: true,
+    };
+    expect(
+      loadConfig(write({ localExtras: extras })).config.localExtras,
+    ).toEqual(extras);
+    expect(
+      loadConfig(write({ localExtras: { ...extras, browser: true } })).error,
+    ).toContain('localExtras');
+  });
+
+  it('lets Settings save changed localExtras switches, merged into the saved ones, and nothing unknown', () => {
+    const saved = {
+      web: false,
+      helpers: true,
+      claudeMd: false,
+      skills: false,
+      plugins: false,
+    };
+    const ok = SettingsUpdateSchema.safeParse({ localExtras: { web: true } });
+    expect(ok.success).toBe(true);
+    expect(ok.success && applyModelUpdate(ok.data, saved)).toEqual({
+      localExtras: { ...saved, web: true },
+    });
+    expect(
+      SettingsUpdateSchema.safeParse({ localExtras: { browser: true } })
+        .success,
+    ).toBe(false);
+    expect(
+      SettingsUpdateSchema.safeParse({ localExtras: { web: 'yes' } }).success,
+    ).toBe(false);
+  });
+
+  it('loads a config whose localExtras lacks a key, with that key off', () => {
+    expect(
+      loadConfig(write({ localExtras: { web: true } })).config.localExtras,
+    ).toEqual({
+      web: true,
+      helpers: false,
+      claudeMd: false,
+      skills: false,
+      plugins: false,
     });
   });
 

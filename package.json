@@ -1,7 +1,7 @@
 {
   "name": "claudegentic",
   "productName": "ClaudeGentic",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Voice-first orchestrator for Claude Code agents on macOS",
   "keywords": [

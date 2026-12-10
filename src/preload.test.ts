@@ -174,4 +174,18 @@ describe('preload RendererApi', () => {
       listener,
     );
   });
+
+  it('asks main whether a test wants the voice setup screen, and says no by default', () => {
+    expect(electronMock.sendSync).toHaveBeenCalledWith('test-voice-setup');
+    expect(api.testVoiceSetup).toBe(false);
+  });
+
+  it('starts, declines and cancels the voice setup on their own channels, without arguments', () => {
+    api.startVoiceSetup();
+    expect(electronMock.invoke).toHaveBeenLastCalledWith('start-voice-setup');
+    api.declineVoiceSetup();
+    expect(electronMock.invoke).toHaveBeenLastCalledWith('decline-voice-setup');
+    api.cancelVoiceSetup();
+    expect(electronMock.invoke).toHaveBeenLastCalledWith('cancel-voice-setup');
+  });
 });

@@ -13,15 +13,19 @@ disk.
 """
 
 import hashlib
+import json
 import os
 import sys
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 # No usage telemetry from huggingface_hub (it only sends some on downloads).
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 
-from huggingface_hub import hf_hub_download, snapshot_download
+from huggingface_hub import constants, hf_hub_download, snapshot_download
+from huggingface_hub.utils import tqdm as hf_tqdm
 
 PARAKEET_REPO = "mlx-community/parakeet-tdt-0.6b-v3"
 PARAKEET_REVISION = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
@@ -71,6 +75,13 @@ KOKORO_FILES = {
     "voices/bm_george.safetensors": "a3d9b8995cbbe5536f954b6be2a0f1f312f077118ba0d4d2178fc41dc8306672",
     "voices/bm_lewis.safetensors": "e1e68013c21a141efe527aaec561e1174c2f5a6951b3bcecc8396adab315b247",
 }
+# Bytes of each pinned download, measured from the snapshots above: what the
+# app's progress bar counts against. Kokoro is the listed files only.
+DOWNLOAD_BYTES = {
+    "parakeet": 2_509_044_141,
+    "whisper": 1_613_979_758,
+    "kokoro": 341_742_463,
+}
 # The voices downloaded, as named in the app's Settings (af_heart, bf_emma...).
 KOKORO_VOICES = frozenset(
     Path(name).stem for name in KOKORO_FILES if name.startswith("voices/")
@@ -97,18 +108,30 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def ensure_models(download: bool = True, stt: str = DEFAULT_STT) -> ModelPaths:
+def ensure_models(
+    download: bool = True,
+    stt: str = DEFAULT_STT,
+    tqdm_class: type | None = None,
+    repair: bool = False,
+) -> ModelPaths:
     """Return local paths to the chosen speech-to-text model and Kokoro,
     downloading them first if allowed.
 
     With download=False only the local cache is used, and a missing model
-    raises ModelError instead of touching the network.
+    raises ModelError instead of touching the network. tqdm_class, if given,
+    receives the downloads' progress (see ProgressReporter). repair re-fetches
+    a Kokoro file that fails its checksum, once; only the model downloader
+    asks for it (the voice process never heals by itself).
     """
     if stt not in STT_MODELS:
         raise ModelError(f"Unknown speech-to-text engine: {stt!r}")
     repo, revision, weights = STT_MODELS[stt]
+    # Left out when not given: the hub's own bars stay as they were.
+    extra = {"tqdm_class": tqdm_class} if tqdm_class else {}
     try:
-        stt_dir = Path(snapshot_download(repo, revision=revision, local_files_only=not download))
+        stt_dir = Path(
+            snapshot_download(repo, revision=revision, local_files_only=not download, **extra)
+        )
         kokoro = {
             name: Path(
                 hf_hub_download(
@@ -116,6 +139,7 @@ def ensure_models(download: bool = True, stt: str = DEFAULT_STT) -> ModelPaths:
                     name,
                     revision=KOKORO_REVISION,
                     local_files_only=not download,
+                    **extra,
                 )
             )
             for name in KOKORO_FILES
@@ -123,8 +147,28 @@ def ensure_models(download: bool = True, stt: str = DEFAULT_STT) -> ModelPaths:
     except Exception as e:  # network errors, missing cache entries
         raise ModelError(f"Speech models are not available: {e}") from e
 
+    # Only Kokoro's files have pinned hashes; the speech-to-text weights are
+    # checked for existence only, so a damaged one can't be told apart.
     for name, path in kokoro.items():
-        check_file(path, KOKORO_FILES[name])
+        try:
+            check_file(path, KOKORO_FILES[name])
+        except ModelError:
+            if not (repair and download):
+                raise
+            try:
+                path = Path(
+                    hf_hub_download(
+                        KOKORO_REPO,
+                        name,
+                        revision=KOKORO_REVISION,
+                        force_download=True,
+                        **extra,
+                    )
+                )
+            except Exception as e:
+                raise ModelError(f"Speech models are not available: {e}") from e
+            kokoro[name] = path
+            check_file(path, KOKORO_FILES[name])
     if not (stt_dir / weights).is_file():
         raise ModelError(f"{stt.capitalize()} weights missing in {stt_dir}")
 
@@ -147,11 +191,140 @@ def check_file(path: Path, expected_sha256: str) -> None:
         raise ModelError(f"Model file is damaged (checksum mismatch): {path}")
 
 
-if __name__ == "__main__":
-    # Downloads the models ahead of the first run: `uv run python models.py`
-    # downloads Parakeet + Kokoro; `uv run python models.py whisper`
-    # downloads Whisper + Kokoro.
-    stt = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_STT
-    paths = ensure_models(download=True, stt=stt)
+def emit(event: str, **data) -> None:
+    """Send one event line on stdout, in the format the app reads."""
+    print("VO " + json.dumps({"event": event, **data}), flush=True)
+
+
+def _repo_dir(cache: Path, repo: str) -> Path:
+    return cache / ("models--" + repo.replace("/", "--"))
+
+
+def downloaded_bytes(cache: Path, stt: str) -> int:
+    """Bytes of the chosen engine's and Kokoro's pinned files already on disk:
+    finished files by their size in the pinned snapshot, and a download that
+    was stopped by what it left behind (*.incomplete)."""
+    repo, revision, _ = STT_MODELS[stt]
+    total = 0
+    for name, rev in ((repo, revision), (KOKORO_REPO, KOKORO_REVISION)):
+        repo_dir = _repo_dir(cache, name)
+        for root, _dirs, files in os.walk(repo_dir / "snapshots" / rev):
+            for f in files:
+                try:
+                    total += (Path(root) / f).stat().st_size  # follows the link
+                except OSError:  # not linked yet, or just replaced
+                    pass
+        for part in (repo_dir / "blobs").glob("*.incomplete"):
+            try:
+                total += part.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+class ProgressReporter:
+    """While active, prints a progress line whenever the downloaded bytes
+    change, at most 1/interval times a second.
+
+    The bytes come from the downloader's own progress bars (tqdm_class): the
+    cache folder can't show them, because hf_xet, which downloads the big
+    files, leaves the .incomplete file empty until it is done (measured with
+    huggingface_hub 2.4 and hf_xet 1.8, the locked versions). Only the
+    network-bytes bars count, not the "reconstructing" ones that count the
+    same bytes again as they are written. Bytes already on disk when the
+    download starts are added, so a resumed download starts where it was.
+    Never goes backwards or past the total.
+    """
+
+    def __init__(
+        self,
+        stt: str,
+        cache: Path | None = None,
+        interval: float = 0.25,
+        send: Callable[..., None] = emit,
+    ):
+        self.stt, self.interval, self.send = stt, interval, send
+        cache = cache if cache is not None else Path(constants.HF_HUB_CACHE)
+        self.total = DOWNLOAD_BYTES[stt] + DOWNLOAD_BYTES["kokoro"]
+        self._base = downloaded_bytes(cache, stt)
+        self._received = 0
+        self._last = -1
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self.tqdm_class = self._make_tqdm_class()
+
+    def _make_tqdm_class(self) -> type:
+        reporter = self
+        quiet = open(os.devnull, "w")  # the bars draw nowhere
+
+        class CountingTqdm(hf_tqdm):
+            def __init__(self, *args, **kwargs):
+                desc = str(kwargs.get("desc") or "").lower()
+                self._counts = kwargs.get("unit") == "B" and "reconstruct" not in desc
+                kwargs["file"] = quiet
+                super().__init__(*args, **kwargs)
+
+            def update(self, n=1):
+                if self._counts and n:
+                    reporter.add(n)
+                return super().update(n)
+
+        return CountingTqdm
+
+    def add(self, received: int) -> None:
+        with self._lock:
+            self._received = max(0, self._received + int(received))
+
+    def poll(self) -> None:
+        with self._lock:
+            done = min(self._base + self._received, self.total)
+        if done > self._last:
+            self._last = done
+            self.send("progress", bytes=done, total=self.total)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.poll()
+
+    def __enter__(self) -> "ProgressReporter":
+        self.poll()
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        self._thread.join()
+
+
+def main(argv: list[str]) -> int:
+    # `uv run python models.py` downloads Parakeet + Kokoro ahead of the first
+    # run; `... models.py whisper` downloads Whisper + Kokoro. The app adds
+    # --progress to get the progress and result as "VO {...}" lines.
+    progress = "--progress" in argv
+    args = [a for a in argv if a != "--progress"]
+    stt = args[0] if args else DEFAULT_STT
+    try:
+        if stt not in STT_MODELS:
+            raise ModelError(f"Unknown speech-to-text engine: {stt!r}")
+        if progress:
+            with ProgressReporter(stt) as reporter:
+                ensure_models(
+                    download=True, stt=stt, tqdm_class=reporter.tqdm_class, repair=True
+                )
+            reporter.send("progress", bytes=reporter.total, total=reporter.total)
+            emit("done")
+            return 0
+        paths = ensure_models(download=True, stt=stt, repair=True)
+    except ModelError as e:
+        if not progress:
+            raise
+        emit("error", text=str(e))
+        return 1
     print(f"{stt.capitalize()}: {paths.parakeet_dir or paths.whisper_dir}")
     print(f"Kokoro:  {paths.kokoro_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

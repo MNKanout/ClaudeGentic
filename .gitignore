@@ -152,3 +152,6 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# Packaging: downloaded uv and staged resources
+build-cache/

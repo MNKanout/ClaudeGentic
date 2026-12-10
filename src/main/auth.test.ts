@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +12,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkClaudeAuth,
   findBinary,
+  isExecutableFile,
+  isOlderVersion,
   signInClaude,
   signOutClaude,
 } from './auth';
@@ -29,6 +32,26 @@ afterEach(() => {
 });
 
 describe('findBinary', () => {
+  it('ignores relative PATH entries', () => {
+    expect(findBinary('claude', [], () => true, '.:bin:/ok', '/h')).toBe(
+      '/opt/homebrew/bin/claude',
+    );
+    expect(
+      findBinary('claude', [], (p) => !p.startsWith('/'), '.:bin', '/h'),
+    ).toBeUndefined();
+  });
+
+  it('accepts only executable regular files by default', () => {
+    const dir = tempDir();
+    const file = path.join(dir, 'claude');
+    writeFileSync(file, '#!/bin/sh\n');
+    expect(isExecutableFile(file)).toBe(false);
+    chmodSync(file, 0o755);
+    expect(isExecutableFile(file)).toBe(true);
+    expect(isExecutableFile(dir)).toBe(false);
+    expect(isExecutableFile(path.join(dir, 'missing'))).toBe(false);
+  });
+
   it('finds binaries in extraPaths, homebrew, local bin and PATH', () => {
     expect(
       findBinary(
@@ -228,5 +251,56 @@ describe('Claude standalone auth', () => {
     expect(calls[2]).toEqual(['auth', 'logout']);
     expect(existsSync(path.join(claudeConfigDir, 'session.json'))).toBe(false);
     expect(existsSync(path.join(parent, 'config.json'))).toBe(true);
+  });
+});
+
+describe('Claude Code version', () => {
+  it('compares versions', () => {
+    expect(isOlderVersion('2.1.325', '2.1.326')).toBe(true);
+    expect(isOlderVersion('2.1.326', '2.1.326')).toBe(false);
+    expect(isOlderVersion('2.2.0', '2.1.326')).toBe(false);
+    expect(isOlderVersion('1.9.9', '2.0.0')).toBe(true);
+  });
+
+  const claude = (version: string) => async (_b: string, args: string[]) =>
+    args[0] === '--version'
+      ? { code: 0, stdout: `${version} (Claude Code)\n`, stderr: '' }
+      : {
+          code: 0,
+          stdout: JSON.stringify({
+            loggedIn: true,
+            authMethod: 'claude.ai',
+            apiProvider: 'firstParty',
+            subscriptionType: 'max',
+          }),
+          stderr: '',
+        };
+
+  it('tells the user to update a Claude Code older than the SDK needs', async () => {
+    const state = await checkClaudeAuth({
+      claudeConfigDir: path.join(tempDir(), 'claude'),
+      binaryPath: '/bin/claude',
+      minClaudeVersion: '2.1.326',
+      execFn: claude('2.1.300'),
+    });
+    expect(state.status).toBe('error');
+    expect(state.error).toContain('claude update');
+  });
+
+  it('accepts a current Claude Code, and skips the check without a minimum', async () => {
+    const claudeConfigDir = path.join(tempDir(), 'claude');
+    const current = await checkClaudeAuth({
+      claudeConfigDir,
+      binaryPath: '/bin/claude',
+      minClaudeVersion: '2.1.326',
+      execFn: claude('2.1.332'),
+    });
+    expect(current.status).toBe('signed-in');
+    const unchecked = await checkClaudeAuth({
+      claudeConfigDir,
+      binaryPath: '/bin/claude',
+      execFn: claude('1.0.0'),
+    });
+    expect(unchecked.status).toBe('signed-in');
   });
 });

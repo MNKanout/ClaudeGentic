@@ -422,6 +422,7 @@ describe('renderer UI components', () => {
         }}
         globalMode="manual"
         availableModels={CLAUDE_FALLBACK_MODELS}
+        voiceSetup={{ status: 'ready' }}
         onClose={() => {}}
       />,
     );
@@ -447,6 +448,7 @@ describe('renderer UI components', () => {
         }}
         globalMode="manual"
         availableModels={WITH_FIXED}
+        voiceSetup={{ status: 'ready' }}
       />,
     );
     expect(effortHtml).toContain('data-testid="orchestrator-effort"');
@@ -671,6 +673,7 @@ describe('appearance settings', () => {
         }}
         globalMode="manual"
         availableModels={CLAUDE_FALLBACK_MODELS}
+        voiceSetup={{ status: 'ready' }}
       />,
     );
     expect(html).toContain('role="radiogroup" aria-label="Theme"');
@@ -698,6 +701,7 @@ describe('appearance settings', () => {
         }}
         globalMode="manual"
         availableModels={CLAUDE_FALLBACK_MODELS}
+        voiceSetup={{ status: 'ready' }}
       />,
     );
     expect(html).toContain('role="radiogroup" aria-label="Speech recognition"');
@@ -724,6 +728,7 @@ describe('the default mode setting', () => {
         }}
         globalMode="auto"
         availableModels={CLAUDE_FALLBACK_MODELS}
+        voiceSetup={{ status: 'ready' }}
       />,
     );
     expect(html).toContain(

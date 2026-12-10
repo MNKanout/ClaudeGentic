@@ -27,6 +27,15 @@ export type VoiceProcessOptions = {
   speechToText?: () => string;
   spawnFn?: SpawnFn;
   locateUv?: () => string | undefined;
+  // Added to the voice process's environment: where a packaged app lets uv
+  // keep the Python environment (the app bundle is read-only).
+  extraEnv?: Record<string, string>;
+  // The uv a packaged app ships. Set, a missing uv means a damaged install.
+  bundledUv?: string;
+  // Leave out the dev dependency group (pytest). Voice setup installs the
+  // packages without it, and --exact would otherwise add it back at every
+  // start, which needs the network.
+  noDev?: boolean;
   // Waits before each restart after a crash; its length is how many.
   restartDelaysMs?: number[];
   // Ready this long, it counts as working again: crashes count from zero.
@@ -39,10 +48,14 @@ const RESTART_DELAYS_MS = [1000, 2000, 4000];
 const STABLE_MS = 60_000;
 
 // Apps started from Finder get a minimal PATH, so look in the usual places.
+// A packaged app (`bundled` given) uses its own uv and nothing else.
 export function findUv(
   exists: (p: string) => boolean = existsSync,
   envPath = process.env.PATH ?? '',
+  bundled?: string,
 ): string | undefined {
+  // A packaged app runs only the uv it ships, never one found on this Mac.
+  if (bundled) return exists(bundled) ? bundled : undefined;
   const candidates = [
     path.join(os.homedir(), '.local', 'bin', 'uv'),
     '/opt/homebrew/bin/uv',
@@ -61,8 +74,18 @@ export function findUv(
 // (TOKENIZERS_PARALLELISM).
 const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
 
-// The environment for the voice process: the app's own, minus Anthropic and
-// Claude variables and other credentials (it needs none), plus the launch
+// The app's environment for a Python child, minus Anthropic and Claude
+// variables and other credentials (it needs none).
+export function scrubbedEnv(
+  source: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const env = cleanEnv(source);
+  for (const name of Object.keys(env))
+    if (SECRET_NAME.test(name)) delete env[name];
+  return env;
+}
+
+// The environment for the voice process: the scrubbed one plus the launch
 // settings.
 export function voiceEnv(
   secret: string,
@@ -70,11 +93,8 @@ export function voiceEnv(
   kokoroVoice?: string,
   source: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  const env = cleanEnv(source);
-  for (const name of Object.keys(env))
-    if (SECRET_NAME.test(name)) delete env[name];
   return {
-    ...env,
+    ...scrubbedEnv(source),
     VO_SECRET: secret,
     VO_ALLOWED_ORIGIN: allowedOrigin,
     VO_PORT: '0',
@@ -88,7 +108,11 @@ export function voiceEnv(
 }
 
 // SIGKILL on uv alone would leave Python running, so kill the whole group.
-function killGroup(child: ChildProcess): void {
+// A child that already exited is left alone unless `reap` is set (right at its
+// exit, to catch what it left in its group): later its pid may be someone
+// else's.
+export function killGroup(child: ChildProcess, reap = false): void {
+  if (!reap && (child.exitCode != null || child.signalCode != null)) return;
   try {
     if (child.pid === undefined) throw new Error('no pid');
     process.kill(-child.pid, 'SIGKILL');
@@ -135,7 +159,9 @@ export class VoiceProcess extends EventEmitter {
     if (!uv) {
       this.setState({
         status: 'error',
-        text: 'uv was not found. Install it (see the README), then restart the app.',
+        text: this.opts.bundledUv
+          ? "ClaudeGentic's installation is damaged (its uv is missing). Reinstall the app."
+          : 'uv was not found. Install it (see the README), then restart the app.',
       });
       return;
     }
@@ -147,7 +173,14 @@ export class VoiceProcess extends EventEmitter {
     // would be loaded at every start (spaCy uses it whenever it is there).
     const child = spawnFn(
       uv,
-      ['run', '--frozen', '--exact', 'python', 'bot.py'],
+      [
+        'run',
+        '--frozen',
+        '--exact',
+        ...(this.opts.noDev ? ['--no-dev'] : []),
+        'python',
+        'bot.py',
+      ],
       {
         cwd: this.opts.voiceDir,
         env: {
@@ -156,6 +189,7 @@ export class VoiceProcess extends EventEmitter {
             this.opts.allowedOrigin,
             this.opts.kokoroVoice,
           ),
+          ...this.opts.extraEnv,
           ...(stt ? { VO_STT: stt } : {}),
         },
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -189,7 +223,7 @@ export class VoiceProcess extends EventEmitter {
       } else {
         // uv may have died alone: make sure no Python is left of it
         // before another one starts.
-        killGroup(child);
+        killGroup(child, true);
         if (this._state.status !== 'error')
           this.crashed(signal ?? `exit code ${code}`);
       }

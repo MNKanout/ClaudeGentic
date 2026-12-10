@@ -61,9 +61,13 @@ const api: RendererApi = {
   setTarget: (target) => ipcRenderer.send('set-target', target ?? null),
   stopAgent: (agentId) => ipcRenderer.send('stop-agent', agentId),
   restartAgent: (agentId) => ipcRenderer.send('restart-agent', agentId),
+  startVoiceSetup: () => ipcRenderer.invoke('start-voice-setup'),
+  declineVoiceSetup: () => ipcRenderer.invoke('decline-voice-setup'),
+  cancelVoiceSetup: () => ipcRenderer.invoke('cancel-voice-setup'),
   signIn: () => ipcRenderer.invoke('sign-in'),
   signOut: () => ipcRenderer.invoke('sign-out'),
   testMode: ipcRenderer.sendSync('test-mode') === true,
+  testVoiceSetup: ipcRenderer.sendSync('test-voice-setup') === true,
 };
 
 contextBridge.exposeInMainWorld('api', api);

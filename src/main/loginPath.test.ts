@@ -33,7 +33,8 @@ describe('readLoginPath', () => {
       return { stdout: '' };
     };
     await readLoginPath('zsh; rm -rf /', run);
-    await readLoginPath(undefined, run);
+    // Not undefined: that would fall back to this machine's own $SHELL.
+    await readLoginPath('', run);
     expect(files).toEqual(['/bin/zsh', '/bin/zsh']);
   });
 

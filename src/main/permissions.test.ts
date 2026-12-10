@@ -33,6 +33,7 @@ import {
   sdkRank,
   settingsRules,
   visible,
+  protectedFolders,
   touchesDir,
   readsInside,
   withoutReadDirs,
@@ -548,6 +549,35 @@ describe('the protected folder guard, round 2', () => {
     // Through a symlink to home, then down into the folder.
     fs.symlinkSync(home, path.join(project, 'up'));
     expect(writes('up/.claudegentic/config.json')).toBe(true);
+  });
+
+  it("finds the app's data folder in a shell command by its path, not by its name alone", () => {
+    const dir = '/Users/me/Library/Application Support/ClaudeGentic';
+    const home = '/Users/me';
+    const touches = (command: string) =>
+      touchesDir({ command }, dir, '/Users/me/dev/p', home);
+    for (const command of [
+      `cat "${dir}/Partitions/browser/Cookies"`,
+      `cat ${dir.replace(' ', '\\ ')}/x`,
+      "cat '~/Library/Application Support/claudegentic/x'",
+      'ls ~/Library/Application\\ Support/ClaudeGentic',
+    ])
+      expect(touches(command), command).toBe(true);
+    for (const command of [
+      'git clone https://github.com/MNKanout/ClaudeGentic',
+      'ls ~/dev/ClaudeGentic',
+      'open out/ClaudeGentic.app',
+    ])
+      expect(touches(command), command).toBe(false);
+    // A hidden folder is still found by its name.
+    expect(
+      touchesDir(
+        { command: 'ls ~/.claudegentic' },
+        '/Users/me/.claudegentic',
+        '/p',
+        home,
+      ),
+    ).toBe(true);
   });
 
   it('checks every path field, and shell commands by name in any case', async () => {
@@ -1892,5 +1922,26 @@ describe('the short approval card', () => {
       }),
     ).toBe(undefined);
     expect(approvalPurpose('Write', { description: 'x' })).toBe(undefined);
+  });
+});
+
+describe('protectedFolders', () => {
+  it("lists the app's folder and Electron's data folder, and the old folder only while it exists", () => {
+    const data = '/Users/me/Library/Application Support/ClaudeGentic';
+    expect(protectedFolders('/Users/me/.claudegentic', data)).toEqual([
+      '/Users/me/.claudegentic',
+      data,
+    ]);
+    expect(
+      protectedFolders(
+        '/Users/me/.claudegentic',
+        data,
+        '/Users/me/.voice-orchestrator',
+      ),
+    ).toEqual([
+      '/Users/me/.claudegentic',
+      '/Users/me/.voice-orchestrator',
+      data,
+    ]);
   });
 });

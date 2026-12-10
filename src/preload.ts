@@ -58,6 +58,11 @@ const api: RendererApi = {
     ipcRenderer.on('request-chime', listener);
     return () => ipcRenderer.removeListener('request-chime', listener);
   },
+  onBrowserReveal: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('browser-reveal', listener);
+    return () => ipcRenderer.removeListener('browser-reveal', listener);
+  },
   setTarget: (target) => ipcRenderer.send('set-target', target ?? null),
   stopAgent: (agentId) => ipcRenderer.send('stop-agent', agentId),
   restartAgent: (agentId) => ipcRenderer.send('restart-agent', agentId),

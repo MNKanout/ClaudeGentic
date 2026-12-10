@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  blocksLocalNavigation,
   blocksLocalRequest,
   chromeUserAgent,
   isLocalHost,
@@ -255,5 +256,30 @@ describe('blocksLocalRequest', () => {
         'script',
       ),
     ).toBe(false);
+  });
+});
+
+describe('blocksLocalNavigation', () => {
+  const web = 'https://example.com/';
+  it('stops a page on the web from going to this Mac or its network', () => {
+    for (const target of [
+      'http://localhost:3000/',
+      'http://127.0.0.1:1234/v1',
+      'http://10.0.0.5/',
+      'http://100.64.1.1/',
+      'http://nas.local/',
+      'http://[::1]/',
+    ])
+      expect(blocksLocalNavigation(target, web), target).toBe(true);
+  });
+
+  it('leaves the web, non-web addresses and local pages alone', () => {
+    expect(blocksLocalNavigation('https://other.org/', web)).toBe(false);
+    expect(blocksLocalNavigation('javascript:alert(1)', web)).toBe(false);
+    expect(
+      blocksLocalNavigation('http://localhost:2/', 'http://localhost:1/'),
+    ).toBe(false);
+    // A first page, or a blank one, is not a page on the web either way.
+    expect(blocksLocalNavigation('https://example.com/', '')).toBe(false);
   });
 });

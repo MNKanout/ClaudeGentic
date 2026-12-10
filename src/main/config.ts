@@ -186,6 +186,7 @@ const LocalExtrasSchema = z
     claudeMd: z.boolean().default(false),
     skills: z.boolean().default(false),
     plugins: z.boolean().default(false),
+    browser: z.boolean().default(false),
   })
   .strict();
 
@@ -198,6 +199,7 @@ const LocalExtrasChangeSchema = z
     claudeMd: z.boolean().optional(),
     skills: z.boolean().optional(),
     plugins: z.boolean().optional(),
+    browser: z.boolean().optional(),
   })
   .strict();
 

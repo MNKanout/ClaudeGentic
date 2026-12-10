@@ -180,6 +180,19 @@ export function App() {
   // voice on or off (main sends at most one every few seconds).
   useEffect(() => window.api.onRequestChime(() => playCue('request')), []);
 
+  // An agent opened or moved the browser's page: show it, unless Settings or
+  // Plugins is open (the user is busy there). Read through a ref so the
+  // listener is set once.
+  const middleTaken = useRef(false);
+  middleTaken.current = showSettings || pluginsOpen;
+  useEffect(
+    () =>
+      window.api.onBrowserReveal(() => {
+        if (!middleTaken.current) setView('browser');
+      }),
+    [],
+  );
+
   useEffect(() => {
     voice.current ??= new VoiceClient(
       { onStatus: (status, detail) => setMic({ status, detail }) },

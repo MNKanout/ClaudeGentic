@@ -104,7 +104,7 @@ import {
   targetAgent,
   userClaudeMd,
 } from './main/projects';
-import { LINES } from './main/permissions';
+import { LINES, protectedFolders } from './main/permissions';
 import { Reports } from './main/reports';
 import { commandRequest } from './main/slashCommands';
 import { finishSpeech, summaryLine } from './main/spokenAnswer';
@@ -121,6 +121,7 @@ import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, contextLine, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
 import { BrowserPanel } from './main/browserView';
+import { createBrowserTools } from './main/browserTools';
 import { parseAddress, parseRect } from './main/browserInput';
 import { VoiceBridge } from './main/voiceBridge';
 import { addLoginPath } from './main/loginPath';
@@ -468,6 +469,25 @@ function broadcast(): void {
   mainWindow?.webContents.send('state', state());
 }
 
+// The orchestrator's session starts again (its tools changed), now or when
+// the turn in progress ends.
+let orchestratorRestart = false;
+function restartOrchestrator(): void {
+  if (orchestrator?.isBusy()) {
+    // A restart left over after the backend switched is harmless: it only
+    // starts the new session again.
+    orchestratorRestart = true;
+    return;
+  }
+  orchestratorRestart = false;
+  orchestrator?.close();
+}
+
+// A browser tool opened or moved the page: show the user the Browser tab.
+function revealBrowser(): void {
+  mainWindow?.webContents.send('browser-reveal');
+}
+
 function addTranscript(
   speaker: TranscriptEntry['speaker'],
   text: string,
@@ -601,9 +621,13 @@ async function startCore(): Promise<void> {
     // Agents may not touch the app folder (config and the Claude login), nor
     // its folder from before the rename while that is still there: one that
     // couldn't be moved may still hold the old config, login and sign-ins.
-    protectedDir: existsSync(oldConfigDir())
-      ? [APP_DIR, oldConfigDir()]
-      : APP_DIR,
+    // Nor Electron's data folder: the built-in browser's logins (cookies)
+    // are in it.
+    protectedDir: protectedFolders(
+      APP_DIR,
+      app.getPath('userData'),
+      existsSync(oldConfigDir()) ? oldConfigDir() : undefined,
+    ),
     claudeConfigDir: RUN_CLAUDE_DIR,
     maxAgents: () => config.maxAgents,
     agentModel,
@@ -624,6 +648,13 @@ async function startCore(): Promise<void> {
     localModel: () => local,
     // What local agents get on top of their lean start, read at every start.
     localExtras: () => config.localExtras,
+    // The browser tools a local agent gets with the Browser extra.
+    browser: () =>
+      createBrowserTools(sdk, {
+        getPanel: () => browserPanel,
+        reveal: revealBrowser,
+        acting: true,
+      }),
   });
   // Each chat shows its thread as it was, its lead stopped until the user
   // writes to it again.
@@ -650,6 +681,15 @@ async function startCore(): Promise<void> {
     // Claude Code; tests keep it out.
     TEST_MODE ? undefined : userClaudeMd,
     local,
+    // Local mode with the Browser extra: it may read pages, not click.
+    () =>
+      config.localExtras.browser
+        ? createBrowserTools(sdk, {
+            getPanel: () => browserPanel,
+            reveal: revealBrowser,
+            acting: false,
+          })
+        : undefined,
   );
 
   manager.on('change', broadcast);
@@ -781,7 +821,10 @@ async function startCore(): Promise<void> {
   orchestrator.on('failure', (text: string) =>
     addTranscript('system', text, undefined, 'error'),
   );
-  orchestrator.on('busy', broadcast);
+  orchestrator.on('busy', (busy: boolean) => {
+    broadcast();
+    if (!busy && orchestratorRestart) setTimeout(restartOrchestrator, 0);
+  });
   // A command's result line at Home ("Compacted the conversation.").
   orchestrator.on('notice', (text: string) => addTranscript('system', text));
   orchestrator.on('commands', broadcast);
@@ -1036,6 +1079,7 @@ ipcMain.on('save-settings', (event, change: unknown) => {
     delete parsed.data.agentEffort;
   }
   const sttBefore = config.speechToText;
+  const browserBefore = config.localExtras.browser;
   const patch = applyModelUpdate(parsed.data, config.localExtras);
   if (!updateConfig(patch)) return;
   if (config.speechToText !== sttBefore) {
@@ -1061,6 +1105,14 @@ ipcMain.on('save-settings', (event, change: unknown) => {
       });
     }
   }
+  // The main agent's tools are set when its session starts: it starts
+  // again, at once if idle, otherwise when its turn ends.
+  if (
+    config.backend === 'local' &&
+    config.localExtras.browser !== browserBefore &&
+    orchestrator
+  )
+    restartOrchestrator();
   if (parsed.data.theme !== undefined || parsed.data.uiScale !== undefined)
     applyLook();
   if (

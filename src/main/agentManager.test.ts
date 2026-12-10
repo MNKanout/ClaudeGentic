@@ -18,6 +18,7 @@ import { DEFAULT_LOCAL_EXTRAS, type LocalExtras } from '../shared/localExtras';
 import type { EffortLevel } from '../shared/types';
 import { NAMES } from '../shared/agentLook';
 import type { KeptThread } from './chatHistory';
+import type { BrowserTools } from './browserTools';
 import { FakeSession, fakeQuery, tick } from './testing';
 
 const texts = (manager: AgentManager, project: string) =>
@@ -1046,7 +1047,7 @@ describe('AgentManager, approvals', () => {
       abort.signal,
     );
     abort.abort();
-    expect((await decision).behavior).toBe('deny');
+    expect((await decision)?.behavior).toBe('deny');
     expect(manager.get('billing')!.approvals).toEqual([]);
   });
 
@@ -1268,7 +1269,7 @@ describe('AgentManager, review: approvals', () => {
       { command: 'make' },
       AbortSignal.abort(),
     );
-    expect((await decision).behavior).toBe('deny');
+    expect((await decision)?.behavior).toBe('deny');
     expect(manager.get('billing')!.approvals).toEqual([]);
     expect(announced).toEqual([]);
   });
@@ -1286,7 +1287,7 @@ describe('AgentManager, review: approvals', () => {
     await tick();
     expect(manager.isRunning('billing')).toBe(false);
     const decision = askWith(sessions[0], 'Bash', { command: 'make' });
-    expect((await decision).behavior).toBe('deny');
+    expect((await decision)?.behavior).toBe('deny');
     expect(manager.get('billing')!.approvals).toEqual([]);
   });
 
@@ -1648,6 +1649,91 @@ describe('AgentManager, review: the protected folder', () => {
         ),
         file,
       ).toContain("ClaudeGentic's own settings");
+  });
+
+  // Electron's data folder holds the built-in browser's logins.
+  it("refuses the app's data folder (the browser's logins) to file tools, and shell commands that name it", async () => {
+    const home = os.homedir();
+    const data = path.join(
+      home,
+      'Library',
+      'Application Support',
+      'ClaudeGentic',
+    );
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: [path.join(home, '.claudegentic'), data],
+    }).start('billing', path.join(home, 'dev', 'billing'), 'task');
+    const options = sessions[0].options;
+    expect(options.sandbox?.filesystem?.denyRead).toContain(data);
+    expect(options.sandbox?.filesystem?.denyWrite).toContain(data);
+    const hook = options.hooks!.PreToolUse![0].hooks[0];
+    const decide = async (tool_name: string, tool_input: object) =>
+      JSON.stringify(
+        await hook(
+          { hook_event_name: 'PreToolUse', tool_name, tool_input } as never,
+          't',
+          { signal: new AbortController().signal },
+        ),
+      );
+    for (const [tool, input] of [
+      ['Read', { file_path: `${data}/Partitions/browser/Cookies` }],
+      ['Read', { file_path: '~/Library/Application Support/ClaudeGentic/x' }],
+      ['Bash', { command: `sqlite3 "${data}/Partitions/browser/Cookies"` }],
+      ['Bash', { command: 'ls ~/Library/Application\\ Support/ClaudeGentic' }],
+    ] as const)
+      expect(await decide(tool, input), JSON.stringify(input)).toContain(
+        "ClaudeGentic's own settings",
+      );
+    // The name alone is also a repository, a program and a project.
+    for (const command of [
+      'git clone https://github.com/MNKanout/ClaudeGentic',
+      'grep -r ClaudeGentic README.md',
+      'ls ~/dev/ClaudeGentic',
+    ])
+      expect(await decide('Bash', { command }), command).not.toContain('deny');
+  });
+
+  // A folder's own read allowance would outrank the deny of a protected
+  // folder inside it (the sandbox's allowRead takes precedence over denyRead).
+  it('does not start an agent in a folder that holds a protected folder', () => {
+    const home = os.homedir();
+    const data = path.join(
+      home,
+      'Library',
+      'Application Support',
+      'ClaudeGentic',
+    );
+    for (const cwd of [
+      home,
+      path.join(home, 'Library'),
+      path.join(home, 'Library', 'Application Support'),
+      data,
+      path.join(data, 'Partitions', 'browser'),
+      path.join(home, '.claudegentic'),
+      path.join(home, '.claudegentic', 'claude'),
+    ]) {
+      const { queryFn, sessions } = fakeQuery();
+      const manager = new AgentManager(queryFn, {
+        globalMode: 'manual',
+        projectModes: {},
+        protectedDir: [path.join(home, '.claudegentic'), data],
+      });
+      expect(() => manager.start('p', cwd, 'task'), cwd).toThrow(
+        /holds ClaudeGentic's own data/,
+      );
+      expect(sessions).toHaveLength(0);
+    }
+    // Next to them, or inside another folder, is fine.
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      protectedDir: [path.join(home, '.claudegentic'), data],
+    }).start('p', path.join(home, 'dev', 'billing'), 'task');
+    expect(sessions).toHaveLength(1);
   });
 
   // With the app's own Claude folder (as in the real app), an allowed
@@ -5537,6 +5623,185 @@ describe('AgentManager: lean local agents', () => {
     expect(leadBrief('x', false)).toContain('Findings:');
   });
 
+  describe('the Browser extra', () => {
+    const tools = (label?: BrowserTools['label']): BrowserTools => ({
+      server: { type: 'sdk', name: 'browser', instance: {} } as never,
+      label: label ?? (() => undefined),
+    });
+    const lead = (
+      extras: Partial<LocalExtras>,
+      project = 'tiny',
+      browser: () => BrowserTools = () => tools(),
+    ) => {
+      const { queryFn, sessions } = fakeQuery();
+      const manager = new AgentManager(queryFn, {
+        globalMode: 'manual',
+        projectModes: {},
+        rules: () => ({ deny: [], ask: [] }),
+        billing: () => undefined,
+        plugins: () => run,
+        localModel: (name) => (name === 'tiny' ? LOCAL : undefined),
+        localExtras: () => ({ ...DEFAULT_LOCAL_EXTRAS, ...extras }),
+        browser,
+      });
+      manager.start(project, `/dev/${project}`, 'task');
+      // The local login a local lead's session confirms.
+      sessions[0].account = {
+        apiProvider: 'firstParty',
+        tokenSource: 'ANTHROPIC_AUTH_TOKEN',
+      };
+      return { manager, session: sessions[0] };
+    };
+
+    it('gives a local lead its own browser server, next to the plugins', () => {
+      const { session } = lead({ browser: true });
+      expect(Object.keys(session.options.mcpServers!)).toEqual(['browser']);
+      expect(session.options.strictMcpConfig).toBe(true);
+      expect(session.options.mcpServersDelivery).toBe('initialize');
+      const both = lead({ browser: true, plugins: true }).session.options;
+      expect(Object.keys(both.mcpServers!)).toEqual(['plugin_x', 'browser']);
+      expect(both.plugins).toEqual(run.plugins);
+    });
+
+    it('gives each lead a new set, so each numbers the page on its own', () => {
+      const made = vi.fn(() => tools());
+      lead({ browser: true }, 'tiny', made);
+      lead({ browser: true }, 'tiny', made);
+      expect(made).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives nothing without the extra, or to a Claude agent', () => {
+      const made = vi.fn(() => tools());
+      expect(lead({}, 'tiny', made).session.options.mcpServers).toBeUndefined();
+      const claude = lead({ browser: true }, 'billing', made).session.options;
+      expect(Object.keys(claude.mcpServers ?? {})).not.toContain('browser');
+      expect(made).not.toHaveBeenCalled();
+      const rules = lead({}).session.options.managedSettings?.permissions;
+      expect(rules ?? {}).not.toHaveProperty('allow');
+    });
+
+    it('lets read and screenshot run without a card, and asks for open, search, back, click and type', () => {
+      const { session } = lead({ browser: true });
+      const allow = (
+        session.options.managedSettings?.permissions as
+          | { allow?: string[] }
+          | undefined
+      )?.allow;
+      expect(allow).toEqual([
+        'mcp__browser__browser_read',
+        'mcp__browser__browser_screenshot',
+      ]);
+      // Open, search and back ask, as WebFetch does.
+      for (const asks of ['open', 'search', 'back'])
+        expect(allow).not.toContain(`mcp__browser__browser_${asks}`);
+      expect(allow).not.toContain('mcp__browser__browser_click');
+      expect(allow).not.toContain('mcp__browser__browser_type');
+      // No tool of the lean list is added: they are tool servers' tools.
+      expect(session.options.tools).toEqual(LEAN);
+    });
+
+    it('shows what a click is about on its card, read when it asks', async () => {
+      const label = vi.fn(async (name: string) =>
+        name === 'mcp__browser__browser_click'
+          ? { action: "Browser: click 'Sign in' on github.com" }
+          : undefined,
+      );
+      const { manager, session } = lead({ browser: true }, 'tiny', () =>
+        tools(label),
+      );
+      const decision = session.options.canUseTool!(
+        'mcp__browser__browser_click',
+        { n: 7 },
+        { signal: new AbortController().signal, toolUseID: 't1' } as never,
+      );
+      await tick();
+      const [card] = manager.get('tiny')!.approvals;
+      expect(card.action).toBe("Browser: click 'Sign in' on github.com");
+      expect(card.detail).toBe("Browser: click 'Sign in' on github.com");
+      expect(card.full).toContain('"n": 7');
+      expect(manager.answer('tiny', card.id, false)).toBe(true);
+      expect((await decision)?.behavior).toBe('deny');
+    });
+
+    it('shows the whole address of an open on its card detail', async () => {
+      const url = 'https://example.com/a/very/long/path?q=1';
+      const { manager, session } = lead({ browser: true }, 'tiny', () =>
+        tools(async () => ({
+          action: 'Browser: open example.com/a/very/long/path…',
+          detail: `Browser: open ${url}`,
+        })),
+      );
+      void session.options.canUseTool!('mcp__browser__browser_open', { url }, {
+        signal: new AbortController().signal,
+        toolUseID: 't0',
+      } as never);
+      await tick();
+      const [card] = manager.get('tiny')!.approvals;
+      expect(card.action).toBe('Browser: open example.com/a/very/long/path…');
+      expect(card.detail).toBe(`Browser: open ${url}`);
+    });
+
+    it('asks with the generic card when the label takes too long, and stops waiting when cancelled', async () => {
+      vi.useFakeTimers();
+      try {
+        const slow = lead({ browser: true }, 'tiny', () =>
+          tools(() => new Promise(() => {})),
+        );
+        void slow.session.options.canUseTool!(
+          'mcp__browser__browser_click',
+          { n: 1 },
+          { signal: new AbortController().signal, toolUseID: 't4' } as never,
+        );
+        await vi.advanceTimersByTimeAsync(1900);
+        expect(slow.manager.get('tiny')!.approvals).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(200);
+        const [card] = slow.manager.get('tiny')!.approvals;
+        expect(card.action).not.toContain('Browser:');
+        expect(card.full).toContain('"n": 1');
+
+        const cancel = new AbortController();
+        const aborted = lead({ browser: true }, 'tiny', () =>
+          tools(() => new Promise(() => {})),
+        );
+        const decision = aborted.session.options.canUseTool!(
+          'mcp__browser__browser_click',
+          { n: 1 },
+          { signal: cancel.signal, toolUseID: 't5' } as never,
+        );
+        cancel.abort();
+        expect((await decision)?.behavior).toBe('deny');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('asks as usual when the label cannot be read, and denies a cancelled one', async () => {
+      const failing = lead({ browser: true }, 'tiny', () =>
+        tools(() => Promise.reject(new Error('gone'))),
+      );
+      void failing.session.options.canUseTool!(
+        'mcp__browser__browser_type',
+        { n: 1, text: 'x' },
+        { signal: new AbortController().signal, toolUseID: 't2' } as never,
+      );
+      await tick();
+      expect(failing.manager.get('tiny')!.approvals).toHaveLength(1);
+
+      const cancelled = lead({ browser: true }, 'tiny', () =>
+        tools(async () => ({ action: 'Browser: click something' })),
+      );
+      const abort = new AbortController();
+      const decision = cancelled.session.options.canUseTool!(
+        'mcp__browser__browser_click',
+        { n: 1 },
+        { signal: abort.signal, toolUseID: 't3' } as never,
+      );
+      abort.abort();
+      expect((await decision)?.behavior).toBe('deny');
+      expect(cancelled.manager.get('tiny')!.approvals).toHaveLength(0);
+    });
+  });
+
   it('decides tools and settings in localAgentOptions', () => {
     expect(localAgentOptions(DEFAULT_LOCAL_EXTRAS)).toEqual({
       tools: LEAN,
@@ -5549,6 +5814,7 @@ describe('AgentManager: lean local agents', () => {
         claudeMd: true,
         skills: true,
         plugins: true,
+        browser: true,
       }),
     ).toEqual({ tools: [...LEAN, 'WebFetch', 'Agent', 'Skill'] });
   });

@@ -149,6 +149,20 @@ function hostOf(url: string): string {
   }
 }
 
+// Whether a navigation (not one the user typed) goes from a page out on the
+// web to this Mac or its network. A page that is itself local may go where
+// it likes.
+export function blocksLocalNavigation(
+  target: string,
+  pageUrl: string,
+): boolean {
+  return (
+    isWebUrl(target) &&
+    isLocalHost(hostOf(target)) &&
+    !isLocalHost(hostOf(pageUrl))
+  );
+}
+
 // A page out on the web may not reach into this Mac or its network (its
 // scripts, images and frames); one that is itself local may. The page the
 // user opens is never blocked: they typed the address.

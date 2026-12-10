@@ -510,6 +510,8 @@ export type RendererApi = {
   // A new approval request is waiting: the window plays a short chime
   // (main sends at most one every few seconds). Returns the unsubscribe.
   onRequestChime(callback: () => void): () => void;
+  // An agent opened or moved the browser's page: show the Browser tab.
+  onBrowserReveal(callback: () => void): () => void;
   // Talk to this project or agent instead of the orchestrator; undefined:
   // back to Home.
   setTarget(target: ChatTarget | undefined): void;

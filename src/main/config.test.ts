@@ -70,6 +70,7 @@ describe('loadConfig', () => {
         claudeMd: false,
         skills: false,
         plugins: false,
+        browser: false,
       },
     });
   });
@@ -81,6 +82,7 @@ describe('loadConfig', () => {
       claudeMd: false,
       skills: false,
       plugins: false,
+      browser: false,
     });
     const extras = {
       web: true,
@@ -88,12 +90,13 @@ describe('loadConfig', () => {
       claudeMd: true,
       skills: false,
       plugins: true,
+      browser: true,
     };
     expect(
       loadConfig(write({ localExtras: extras })).config.localExtras,
     ).toEqual(extras);
     expect(
-      loadConfig(write({ localExtras: { ...extras, browser: true } })).error,
+      loadConfig(write({ localExtras: { ...extras, other: true } })).error,
     ).toContain('localExtras');
   });
 
@@ -104,6 +107,7 @@ describe('loadConfig', () => {
       claudeMd: false,
       skills: false,
       plugins: false,
+      browser: false,
     };
     const ok = SettingsUpdateSchema.safeParse({ localExtras: { web: true } });
     expect(ok.success).toBe(true);
@@ -111,8 +115,7 @@ describe('loadConfig', () => {
       localExtras: { ...saved, web: true },
     });
     expect(
-      SettingsUpdateSchema.safeParse({ localExtras: { browser: true } })
-        .success,
+      SettingsUpdateSchema.safeParse({ localExtras: { other: true } }).success,
     ).toBe(false);
     expect(
       SettingsUpdateSchema.safeParse({ localExtras: { web: 'yes' } }).success,
@@ -128,6 +131,7 @@ describe('loadConfig', () => {
       claudeMd: false,
       skills: false,
       plugins: false,
+      browser: false,
     });
   });
 

@@ -4,7 +4,7 @@
 // preload, no Node, no permissions, no downloads, and web pages only.
 //
 // The small API (open, back, forward, reload, url, title, webContents) is
-// what an agent will use later to drive the same page.
+// what the agents' browser tools (browserTools.ts) use to drive the same page.
 import {
   type BrowserWindow,
   type Session,
@@ -16,6 +16,7 @@ import {
 import type { BrowserState } from '../shared/types';
 import {
   type Rect,
+  blocksLocalNavigation,
   blocksLocalRequest,
   chromeUserAgent,
   isWebUrl,
@@ -24,6 +25,11 @@ import {
 } from './browserInput';
 
 const PARTITION = 'persist:browser';
+
+// Until the panel has been on screen the view has no rectangle of its own:
+// it is laid out at this size, hidden, so a page opened by an agent has a
+// width to lay out in and can be captured.
+const HIDDEN_SIZE: Rect = { x: 0, y: 0, width: 1280, height: 800 };
 
 const configured = new WeakSet<Session>();
 
@@ -116,16 +122,42 @@ export class BrowserPanel {
     if (address) this.open(address);
   }
 
+  // The page's contents, made first if there are none yet (the view stays
+  // hidden until the panel shows it).
+  prepare(): WebContents {
+    const { webContents } = this.ensure();
+    this.layout();
+    return webContents;
+  }
+
   // Opens a web address (http or https only).
   open(url: string): void {
-    if (!isWebUrl(url)) return;
+    void this.start(url);
+  }
+
+  // Opens a web address and waits until it has loaded, failed, or `ms` have
+  // passed (the page may go on loading).
+  async openAndWait(url: string, ms: number): Promise<void> {
+    const loading = this.start(url);
+    if (!loading) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      loading,
+      new Promise((resolve) => (timer = setTimeout(resolve, ms))),
+    ]);
+    clearTimeout(timer);
+  }
+
+  private start(url: string): Promise<void> | undefined {
+    if (!isWebUrl(url)) return undefined;
     this.asked = url;
-    this.ensure()
+    const loading = this.ensure()
       .webContents.loadURL(url)
       // A navigation cut short by the next one rejects; nothing to do.
       .catch(() => {});
     this.layout();
     this.changed();
+    return loading;
   }
 
   back(): void {
@@ -171,15 +203,28 @@ export class BrowserPanel {
     const contents = view.webContents;
     // Web pages only; a link that opens a new window opens here instead.
     // (will-frame-navigate covers the main frame and every frame in it.)
+    // And a page on the web is never sent to this Mac or its network (a
+    // link, a script or a redirect): only an address the user types, which
+    // loadURL opens without these events, goes there.
     contents.on('will-frame-navigate', (event) => {
-      if (!isWebUrl(event.url)) event.preventDefault();
+      if (
+        !isWebUrl(event.url) ||
+        (event.isMainFrame &&
+          blocksLocalNavigation(event.url, contents.getURL()))
+      )
+        event.preventDefault();
     });
     contents.on('will-redirect', (event) => {
-      if (!isWebUrl(event.url)) event.preventDefault();
+      if (
+        !isWebUrl(event.url) ||
+        blocksLocalNavigation(event.url, contents.getURL())
+      )
+        event.preventDefault();
     });
     contents.on('will-attach-webview', (event) => event.preventDefault());
     contents.setWindowOpenHandler(({ url }) => {
-      if (isWebUrl(url)) this.open(url);
+      if (isWebUrl(url) && !blocksLocalNavigation(url, contents.getURL()))
+        this.open(url);
       return { action: 'deny' };
     });
     const changed = () => this.changed();
@@ -214,10 +259,11 @@ export class BrowserPanel {
     const view = this.view;
     if (!view) return;
     const show = this.wanted && !!this.rect;
-    if (this.rect)
-      view.setBounds(
-        toWindowBounds(this.rect, this.window.webContents.getZoomFactor()),
-      );
+    view.setBounds(
+      this.rect
+        ? toWindowBounds(this.rect, this.window.webContents.getZoomFactor())
+        : HIDDEN_SIZE,
+    );
     view.setVisible(show);
   }
 }

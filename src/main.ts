@@ -10,7 +10,13 @@ import {
   shell,
   systemPreferences,
 } from 'electron';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -39,7 +45,12 @@ import {
   type ThreadStore,
 } from './main/agentManager';
 import { moveToNewName } from './main/appRename';
-import { checkClaudeAuth, signInClaude, signOutClaude } from './main/auth';
+import {
+  checkClaudeAuth,
+  findBinary,
+  signInClaude,
+  signOutClaude,
+} from './main/auth';
 import { Commands } from './main/commands';
 import {
   type Config,
@@ -104,12 +115,15 @@ import {
   type LocalModel,
   fetchLocalModels,
   loadSdk,
+  withClaudeCodePath,
 } from './main/sdk';
 import { type AppPage, appOrigin, isAppOrigin, isAppUrl } from './main/appUrl';
 import { buildToolServer, contextLine, createToolHandlers } from './main/tools';
 import { Conversation } from './main/conversation';
 import { VoiceBridge } from './main/voiceBridge';
-import { VoiceProcess } from './main/voiceProcess';
+import { addLoginPath } from './main/loginPath';
+import { voiceLocations } from './main/packagedPaths';
+import { VoiceProcess, findUv } from './main/voiceProcess';
 import { watchWindowDraws } from './main/windowWatch';
 import {
   blendsTitleBar,
@@ -519,7 +533,19 @@ async function startCore(): Promise<void> {
     // Not fatal: agents still run, just without those instructions.
   }
   const sdk = await loadSdk();
-  const queryFn = sdk.query as unknown as QueryFn;
+  // Packaged, sessions run the user's installed Claude Code (see sdk.ts).
+  const base = sdk.query as unknown as QueryFn;
+  const queryFn = app.isPackaged
+    ? withClaudeCodePath(base, () => {
+        const claude = findBinary('claude');
+        // Never fall back to the SDK's own binary: it is not shipped.
+        if (!claude)
+          throw new Error(
+            'Claude Code was not found. Install Claude Code, then restart ClaudeGentic.',
+          );
+        return claude;
+      })
+    : base;
   manager = new AgentManager(queryFn, {
     limits: planLimits,
     globalMode: config.defaultPermissionMode,
@@ -785,6 +811,28 @@ function enqueueAuthTransition(
   return next;
 }
 
+// A packaged app is opened from Finder with a minimal PATH: read the login
+// shell's once, before anything looks for `claude`, git or npm.
+const loginPath = app.isPackaged ? addLoginPath() : Promise.resolve();
+
+// A packaged app runs the user's Claude Code, which must be at least the
+// version the bundled SDK was built for. Left out in dev (own binary).
+const MIN_CLAUDE_VERSION = app.isPackaged ? sdkClaudeVersion() : undefined;
+function sdkClaudeVersion(): string | undefined {
+  try {
+    const file = path.join(
+      app.getAppPath(),
+      'node_modules/@anthropic-ai/claude-agent-sdk/package.json',
+    );
+    const { claudeCodeVersion } = JSON.parse(readFileSync(file, 'utf8'));
+    return typeof claudeCodeVersion === 'string'
+      ? claudeCodeVersion
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function initAuthAndCore(): Promise<void> {
   return enqueueAuthTransition(async (epoch) => {
     try {
@@ -796,7 +844,11 @@ function initAuthAndCore(): Promise<void> {
       }
       auth = { status: 'checking' };
       broadcast();
-      const checked = await checkClaudeAuth({ claudeConfigDir: CLAUDE_DIR });
+      await loginPath;
+      const checked = await checkClaudeAuth({
+        claudeConfigDir: CLAUDE_DIR,
+        minClaudeVersion: MIN_CLAUDE_VERSION,
+      });
       if (epoch !== authEpoch) return;
       auth = checked;
       if (checked.status === 'signed-in') {
@@ -870,7 +922,10 @@ ipcMain.handle('sign-in', async (event) => {
     auth = { status: 'signing-in' };
     broadcast();
     try {
-      const res = await signInClaude({ claudeConfigDir: CLAUDE_DIR });
+      const res = await signInClaude({
+        claudeConfigDir: CLAUDE_DIR,
+        minClaudeVersion: MIN_CLAUDE_VERSION,
+      });
       if (epoch !== authEpoch) return;
       auth = res;
       if (res.status === 'signed-in') await startCore();
@@ -1422,8 +1477,17 @@ function allowMicrophoneOnly(): void {
 // The voice process, made once and then started and stopped.
 function voiceProcess(): VoiceProcess {
   if (voice) return voice;
+  const where = voiceLocations({
+    packaged: app.isPackaged,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+    userData: app.getPath('userData'),
+  });
   const made = new VoiceProcess({
-    voiceDir: path.join(app.getAppPath(), 'voice'),
+    voiceDir: where.voiceDir,
+    locateUv: () => findUv(existsSync, process.env.PATH, where.bundledUv),
+    extraEnv: where.voiceEnv,
+    bundledUv: where.bundledUv,
     allowedOrigin: appOrigin(appPage),
     kokoroVoice: config.kokoroVoice,
     speechToText: () => config.speechToText,

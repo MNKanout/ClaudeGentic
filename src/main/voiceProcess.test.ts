@@ -186,6 +186,15 @@ describe('findUv', () => {
     expect(findUv(() => false, '/x')).toBeUndefined();
   });
 
+  it('uses only the uv shipped with the app, when there is one', () => {
+    expect(findUv(() => true, '/x', '/App/Resources/bin/uv')).toBe(
+      '/App/Resources/bin/uv',
+    );
+    expect(
+      findUv((p) => p === '/opt/homebrew/bin/uv', '', '/missing'),
+    ).toBeUndefined();
+  });
+
   it('checks the user install before Homebrew', () => {
     expect(findUv(() => true, '/x')).toBe(
       path.join(os.homedir(), '.local', 'bin', 'uv'),
@@ -194,6 +203,33 @@ describe('findUv', () => {
 });
 
 describe('VoiceProcess', () => {
+  it('calls a missing bundled uv a damaged installation', () => {
+    const voice = new VoiceProcess({
+      voiceDir: '/app/voice',
+      allowedOrigin: 'null',
+      spawnFn: fakeSpawn().spawnFn,
+      locateUv: () => undefined,
+      bundledUv: '/App/Resources/bin/uv',
+    });
+    voice.start();
+    expect(voice.state.text).toContain('installation is damaged');
+  });
+
+  it('adds extraEnv to the environment, never over the launch settings', () => {
+    const fake = fakeSpawn();
+    const voice = new VoiceProcess({
+      voiceDir: '/app/voice',
+      allowedOrigin: 'null',
+      spawnFn: fake.spawnFn,
+      locateUv: () => '/bin/uv',
+      extraEnv: { UV_PROJECT_ENVIRONMENT: '/data/voice-env' },
+    });
+    voice.start();
+    const env = fake.calls[0].options.env;
+    expect(env.UV_PROJECT_ENVIRONMENT).toBe('/data/voice-env');
+    expect(env.VO_SECRET).toBe(voice.secret);
+  });
+
   // A forced stop signals the child's process group with process.kill. The
   // fake children have made-up pids, so the real call must never run here:
   // it could SIGKILL some unrelated process group on this machine.

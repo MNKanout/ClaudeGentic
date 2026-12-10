@@ -27,6 +27,11 @@ export type VoiceProcessOptions = {
   speechToText?: () => string;
   spawnFn?: SpawnFn;
   locateUv?: () => string | undefined;
+  // Added to the voice process's environment: where a packaged app lets uv
+  // keep the Python environment (the app bundle is read-only).
+  extraEnv?: Record<string, string>;
+  // The uv a packaged app ships. Set, a missing uv means a damaged install.
+  bundledUv?: string;
   // Waits before each restart after a crash; its length is how many.
   restartDelaysMs?: number[];
   // Ready this long, it counts as working again: crashes count from zero.
@@ -39,10 +44,14 @@ const RESTART_DELAYS_MS = [1000, 2000, 4000];
 const STABLE_MS = 60_000;
 
 // Apps started from Finder get a minimal PATH, so look in the usual places.
+// A packaged app (`bundled` given) uses its own uv and nothing else.
 export function findUv(
   exists: (p: string) => boolean = existsSync,
   envPath = process.env.PATH ?? '',
+  bundled?: string,
 ): string | undefined {
+  // A packaged app runs only the uv it ships, never one found on this Mac.
+  if (bundled) return exists(bundled) ? bundled : undefined;
   const candidates = [
     path.join(os.homedir(), '.local', 'bin', 'uv'),
     '/opt/homebrew/bin/uv',
@@ -135,7 +144,9 @@ export class VoiceProcess extends EventEmitter {
     if (!uv) {
       this.setState({
         status: 'error',
-        text: 'uv was not found. Install it (see the README), then restart the app.',
+        text: this.opts.bundledUv
+          ? "ClaudeGentic's installation is damaged (its uv is missing). Reinstall the app."
+          : 'uv was not found. Install it (see the README), then restart the app.',
       });
       return;
     }
@@ -156,6 +167,7 @@ export class VoiceProcess extends EventEmitter {
             this.opts.allowedOrigin,
             this.opts.kokoroVoice,
           ),
+          ...this.opts.extraEnv,
           ...(stt ? { VO_STT: stt } : {}),
         },
         stdio: ['pipe', 'pipe', 'pipe'],

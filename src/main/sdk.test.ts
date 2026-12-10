@@ -15,6 +15,7 @@ import {
   paidSettings,
   settingsFiles,
   userMessage,
+  withClaudeCodePath,
 } from './sdk';
 
 // Settings files as text, by name; the rest don't exist.
@@ -469,5 +470,24 @@ describe('userMessage never runs a slash command', () => {
       origin: { kind: 'human' },
     });
     expect(message).not.toHaveProperty('client_composed');
+  });
+});
+
+describe('withClaudeCodePath', () => {
+  const echo = (params: { options: object }) => params;
+
+  it('adds the located executable to the options', () => {
+    const run = withClaudeCodePath(echo, () => '/opt/homebrew/bin/claude');
+    expect(run({ options: { model: 'x' } })).toEqual({
+      options: {
+        model: 'x',
+        pathToClaudeCodeExecutable: '/opt/homebrew/bin/claude',
+      },
+    });
+  });
+
+  it('leaves the options alone when nothing is found', () => {
+    const params = { options: { model: 'x' } };
+    expect(withClaudeCodePath(echo, () => undefined)(params)).toBe(params);
   });
 });

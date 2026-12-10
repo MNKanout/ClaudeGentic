@@ -2,7 +2,15 @@
 // strictly inside ~/.claudegentic/claude, so the user's global
 // ~/.claude login is never touched.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AuthState } from '../shared/types';
@@ -24,11 +32,22 @@ export type ExecFn = (
   timeoutMs?: number,
 ) => Promise<ExecResult>;
 
+// A regular file the user may run.
+export function isExecutableFile(p: string): boolean {
+  try {
+    if (!statSync(p).isFile()) return false;
+    accessSync(p, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Apps started from Finder get a minimal PATH, so search standard locations.
 export function findBinary(
   name: string,
   extraPaths: string[] = [],
-  exists: (p: string) => boolean = existsSync,
+  exists: (p: string) => boolean = isExecutableFile,
   envPath = process.env.PATH ?? '',
   home = os.homedir(),
 ): string | undefined {
@@ -42,7 +61,8 @@ export function findBinary(
       .filter(Boolean)
       .map((dir) => path.join(dir, name)),
   ];
-  return candidates.find(exists);
+  // A relative PATH entry (".") would run whatever is in the current folder.
+  return candidates.filter((c) => path.isAbsolute(c)).find(exists);
 }
 
 function defaultExec(
@@ -84,8 +104,21 @@ function defaultExec(
   });
 }
 
+// True if version `a` is older than `b` (both "major.minor.patch").
+export function isOlderVersion(a: string, b: string): boolean {
+  const parts = (v: string) => v.split('.').map((n) => Number.parseInt(n, 10));
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  }
+  return false;
+}
+
 export type ClaudeAuthOptions = {
   claudeConfigDir: string;
+  // The oldest Claude Code the app can run its sessions on. Checked only
+  // when set (a packaged app runs the installed one, see withClaudeCodePath).
+  minClaudeVersion?: string;
   binaryPath?: string;
   execFn?: ExecFn;
   read?: (file: string) => string;
@@ -112,7 +145,8 @@ export async function checkClaudeAuth(
     return { status: 'error', error: risk };
   }
   const binary =
-    opts.binaryPath ?? findBinary('claude', [], opts.exists ?? existsSync);
+    opts.binaryPath ??
+    findBinary('claude', [], opts.exists ?? isExecutableFile);
   if (!binary) {
     return {
       status: 'error',
@@ -121,6 +155,8 @@ export async function checkClaudeAuth(
     };
   }
   const exec = opts.execFn ?? defaultExec;
+  const tooOld = await oldClaudeCode(binary, exec, opts.minClaudeVersion);
+  if (tooOld) return { status: 'error', error: tooOld };
   let result: ExecResult;
   try {
     result = await exec(
@@ -177,6 +213,25 @@ export async function checkClaudeAuth(
   };
 }
 
+// An error text if the installed Claude Code is older than `min`. A version
+// that can't be read is let through: sign-in would show the real problem.
+async function oldClaudeCode(
+  binary: string,
+  exec: ExecFn,
+  min: string | undefined,
+): Promise<string | undefined> {
+  if (!min) return undefined;
+  try {
+    const res = await exec(binary, ['--version'], cleanEnv());
+    const found = /\d+\.\d+\.\d+/.exec(res.stdout)?.[0];
+    if (found && isOlderVersion(found, min))
+      return `Claude Code ${found} is older than this app needs (${min}). Update it with "claude update", then try again.`;
+  } catch {
+    // Not readable: carry on.
+  }
+  return undefined;
+}
+
 export async function signInClaude(
   opts: ClaudeAuthOptions,
 ): Promise<AuthState> {
@@ -189,7 +244,8 @@ export async function signInClaude(
     return { status: 'error', error: risk };
   }
   const binary =
-    opts.binaryPath ?? findBinary('claude', [], opts.exists ?? existsSync);
+    opts.binaryPath ??
+    findBinary('claude', [], opts.exists ?? isExecutableFile);
   if (!binary) {
     return {
       status: 'error',
@@ -232,7 +288,8 @@ export async function signOutClaude(
   opts: ClaudeAuthOptions,
 ): Promise<AuthState> {
   const binary =
-    opts.binaryPath ?? findBinary('claude', [], opts.exists ?? existsSync);
+    opts.binaryPath ??
+    findBinary('claude', [], opts.exists ?? isExecutableFile);
   if (binary && existsSync(opts.claudeConfigDir)) {
     const exec = opts.execFn ?? defaultExec;
     try {

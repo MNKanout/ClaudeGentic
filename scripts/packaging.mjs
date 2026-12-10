@@ -69,11 +69,7 @@ export function copyRuntimePackages(buildPath, projectRoot) {
   const copied = path.join(buildPath, 'node_modules');
   const modulesRoot = path.join(projectRoot, 'node_modules');
   for (const dir of dependencyClosure(RUNTIME_PACKAGES, projectRoot)) {
-    const target = path.join(
-      buildPath,
-      'node_modules',
-      path.relative(modulesRoot, dir),
-    );
+    const target = path.join(copied, path.relative(modulesRoot, dir));
     cpSync(dir, target, {
       recursive: true,
       // No nested node_modules (copied as their own members) and no

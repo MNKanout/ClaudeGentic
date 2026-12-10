@@ -163,6 +163,21 @@ export type VoiceState = {
   port?: number;
 };
 
+// Whether the voice models and the Python environment they run in are on
+// this Mac, and the download that puts them there.
+export type VoiceSetupState = {
+  status: 'checking' | 'needed' | 'running' | 'ready' | 'error';
+  // While running: installing the Python packages, or the speech models.
+  step?: 'packages' | 'models';
+  // The model download so far, and its whole size (bytes).
+  bytes?: number;
+  total?: number;
+  // What to show: the step's name while running, or what went wrong.
+  text?: string;
+  // Free space on the disk the app keeps its data on (bytes), if known.
+  freeBytes?: number;
+};
+
 // A project the user added: a folder anywhere, which its agents are locked
 // inside. name is the folder's name (with its parent's when two clash).
 export type ProjectInfo = {
@@ -223,6 +238,10 @@ export type AppState = {
   // What it's answering: the user's words, or a lead's report.
   orchestratorTurn?: 'user' | 'report';
   voice: VoiceState;
+  // The voice models' download, and whether the user said "Not now" to its
+  // first-run question (it is asked again when they turn voice on).
+  voiceSetup: VoiceSetupState;
+  voiceSetupDeclined: boolean;
   // Whether the user turned voice on (it starts off). Off: no microphone, no
   // speech, no voice process.
   voiceOn: boolean;
@@ -480,9 +499,18 @@ export type RendererApi = {
   stopAgent(agentId: string): void;
   // Start a stopped agent again (same id, its first task).
   restartAgent(agentId: string): void;
+  // The voice setup: download the voice models and their Python packages,
+  // say "Not now" (asked once; Settings can still start it), or stop it
+  // (a later start picks up where it was).
+  startVoiceSetup(): Promise<void>;
+  declineVoiceSetup(): Promise<void>;
+  cancelVoiceSetup(): Promise<void>;
   // The app's own Claude login.
   signIn(): Promise<void>;
   signOut(): Promise<void>;
   // True only when the app was started for an automated test.
   testMode: boolean;
+  // True only when an automated test of the voice setup screen asked for it
+  // to show (test mode hides it otherwise).
+  testVoiceSetup: boolean;
 };

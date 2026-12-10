@@ -91,6 +91,25 @@ def test_reports_missing_models_and_exits(monkeypatch, capsys, quiet_logger):
     assert calls == [(True, "parakeet")]
 
 
+@pytest.mark.parametrize("stt", ["parakeet", "whisper"])
+def test_packaged_app_points_to_settings_not_the_terminal(
+    monkeypatch, capsys, quiet_logger, stt
+):
+    monkeypatch.setenv("VO_SECRET", SECRET)
+    monkeypatch.setenv("VO_ALLOWED_ORIGIN", ORIGIN)
+    monkeypatch.setenv("VO_STT", stt)
+    monkeypatch.setenv("VO_PACKAGED", "1")
+
+    def missing(_download, _stt):
+        raise ModelError("Speech models are not available: offline")
+
+    monkeypatch.setattr(bot, "ensure_models", missing)
+    assert asyncio.run(bot.main()) == 1
+    error = events(capsys.readouterr().out)[-1]
+    assert error["text"].endswith("In Settings, under Voice setup, choose Repair.")
+    assert "uv run" not in error["text"]
+
+
 @pytest.mark.parametrize(
     "stt, asked, size, advice",
     [

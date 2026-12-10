@@ -22,6 +22,7 @@ describe('voiceLocations', () => {
       voiceEnv: {
         UV_PROJECT_ENVIRONMENT: `${base.userData}/voice-env`,
         PYTHONPYCACHEPREFIX: `${base.userData}/pycache`,
+        VO_PACKAGED: '1',
       },
     });
   });

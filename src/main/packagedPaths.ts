@@ -24,6 +24,8 @@ export function voiceLocations(opts: {
     voiceEnv: {
       UV_PROJECT_ENVIRONMENT: path.join(opts.userData, 'voice-env'),
       PYTHONPYCACHEPREFIX: path.join(opts.userData, 'pycache'),
+      // Tells the voice process there is no terminal to point the user at.
+      VO_PACKAGED: '1',
     },
   };
 }

@@ -61,6 +61,7 @@ describe('loadConfig', () => {
       kokoroVoice: 'af_heart',
       speechToText: 'parakeet',
       whisperModel: 'mlx-community/whisper-large-v3-turbo',
+      voiceSetupDeclined: false,
       backend: 'claude',
       localModelUrl: 'http://localhost:1234',
     });

@@ -240,6 +240,9 @@ export const ConfigSchema = z.preprocess(
       whisperModel: z
         .literal(WHISPER_MODEL, { error: `must be "${WHISPER_MODEL}"` })
         .default(WHISPER_MODEL),
+      // The user answered "Not now" to the first-run question about
+      // downloading the voice models: it is not asked again.
+      voiceSetupDeclined: z.boolean().default(false),
     })
     .strict(),
 );

@@ -11,6 +11,7 @@ import type { AgentStatus, AgentView, AppState } from '../shared/types';
 import { AgentCard } from './AgentCard';
 import { FlowView, agentForTarget } from './FlowView';
 import { Login } from './Login';
+import { VoiceSetup } from './VoiceSetup';
 import { Segmented } from './Segmented';
 import PluginsPage from './PluginsView';
 import { ProjectTiles } from './ProjectsView';
@@ -36,6 +37,8 @@ const EMPTY: AppState = {
   transcript: [],
   orchestratorBusy: false,
   voice: { status: 'stopped' },
+  voiceSetup: { status: 'checking' },
+  voiceSetupDeclined: false,
   voiceOn: false,
   dictating: false,
   globalMode: 'manual',
@@ -244,6 +247,19 @@ export function App() {
     return <Login auth={state.auth} blendedBar={state.blendedBar === true} />;
   }
 
+  // Right after sign-in: the voice models aren't on this Mac yet, and the user
+  // hasn't said "Not now". A download in progress, or one that failed, is
+  // shown whoever started it. Never in automated tests (unless one asks).
+  const setup = state.voiceSetup;
+  if (
+    (!window.api.testMode || window.api.testVoiceSetup) &&
+    (setup.status === 'running' ||
+      setup.status === 'error' ||
+      (setup.status === 'needed' && !state.voiceSetupDeclined))
+  ) {
+    return <VoiceSetup setup={setup} blendedBar={state.blendedBar === true} />;
+  }
+
   // Projects view with a project picked: its code and changes.
   const targetProjectInfo = state.projects.find(
     (p) => p.name === targetProject,
@@ -397,6 +413,7 @@ export function App() {
               settings={state.settings}
               globalMode={state.globalMode}
               availableModels={state.availableModels}
+              voiceSetup={state.voiceSetup}
               onClose={() => setShowSettings(false)}
             />
           )}

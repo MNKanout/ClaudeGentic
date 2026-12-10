@@ -2446,6 +2446,80 @@ button.danger:hover:not(:disabled) {
   color: var(--text-muted);
 }
 
+/* Voice setup (shares the sign-in screen's card) */
+
+.login-callout.voice-setup-low {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
+
+.voice-setup-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.voice-setup-actions .secondary-button,
+.voice-setup-primary {
+  padding: 9px 16px;
+  font-size: 13.5px;
+}
+
+.voice-setup-primary {
+  background: var(--gradient-accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+
+.voice-setup-primary:hover:not(:disabled) {
+  box-shadow: var(--glow);
+}
+
+.voice-setup-bar {
+  height: 6px;
+  margin: 8px 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  overflow: hidden;
+}
+
+.voice-setup-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width var(--transition);
+}
+
+.voice-setup-bar.indeterminate .voice-setup-fill {
+  width: 35%;
+  animation: voice-setup-slide 1.4s ease-in-out infinite;
+}
+
+@keyframes voice-setup-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(290%);
+  }
+}
+
+.voice-setup-bytes {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-setup-bar.indeterminate .voice-setup-fill {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
+
 .error {
   color: var(--bad);
 }

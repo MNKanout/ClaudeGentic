@@ -255,6 +255,25 @@ describe('VoiceProcess', () => {
     expect(voice.state.status).toBe('starting');
   });
 
+  it('leaves out the dev dependencies when told to, as voice setup does', () => {
+    const fake = fakeSpawn();
+    new VoiceProcess({
+      voiceDir: '/app/voice',
+      allowedOrigin: 'null',
+      spawnFn: fake.spawnFn,
+      locateUv: () => '/bin/uv',
+      noDev: true,
+    }).start();
+    expect(fake.calls[0].args).toEqual([
+      'run',
+      '--frozen',
+      '--exact',
+      '--no-dev',
+      'python',
+      'bot.py',
+    ]);
+  });
+
   it('follows status, ready and error events', async () => {
     const { voice, child } = makeProcess();
     const states: string[] = [];

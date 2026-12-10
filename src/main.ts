@@ -124,6 +124,8 @@ import { VoiceBridge } from './main/voiceBridge';
 import { addLoginPath } from './main/loginPath';
 import { voiceLocations } from './main/packagedPaths';
 import { VoiceProcess, findUv } from './main/voiceProcess';
+import { VoiceSetup, afterEngineSwitch } from './main/voiceSetup';
+import { hubCacheDir } from './main/voiceModels';
 import { watchWindowDraws } from './main/windowWatch';
 import {
   blendsTitleBar,
@@ -275,6 +277,40 @@ planLimits.on('change', () => broadcast());
 // Leads' reports on their way up to the orchestrator.
 let reports: Reports | undefined;
 let voice: VoiceProcess | undefined;
+// Where the voice code and its Python environment are (they differ when
+// packaged), and the check and download that put the voice models there.
+const voicePlaces = voiceLocations({
+  packaged: app.isPackaged,
+  appPath: app.getAppPath(),
+  resourcesPath: process.resourcesPath,
+  userData: app.getPath('userData'),
+});
+// Added to the Python children's environment: the packaged paths, and the one
+// model cache folder Node looks in, so Python can't pick another.
+const voiceEnvExtra = {
+  ...voicePlaces.voiceEnv,
+  HF_HUB_CACHE: hubCacheDir(),
+};
+const voiceSetup = new VoiceSetup({
+  voiceDir: voicePlaces.voiceDir,
+  envDir:
+    voicePlaces.voiceEnv.UV_PROJECT_ENVIRONMENT ??
+    path.join(voicePlaces.voiceDir, '.venv'),
+  stateDir: app.getPath('userData'),
+  speechToText: () => config.speechToText,
+  extraEnv: voiceEnvExtra,
+  bundledUv: voicePlaces.bundledUv,
+  // The voice process starts without the dev packages too (see voiceProcess()).
+  noDev: app.isPackaged,
+  locateUv: () => findUv(existsSync, process.env.PATH, voicePlaces.bundledUv),
+});
+voiceSetup.on('state', () => broadcast());
+// Files only: nothing is downloaded until the user says so.
+voiceSetup.check();
+// Whether the first-run question about the voice models may be shown: until
+// the user says "Not now" (saved in the config), and again when they turn
+// voice on while the models are missing.
+let voiceSetupAsk = !config.voiceSetupDeclined;
 let auth: AuthState = { status: 'checking' };
 let coreBridgeCleanup: (() => void) | undefined;
 // Whether the user turned voice on. It starts off: the microphone is not
@@ -369,6 +405,8 @@ function state(): AppState {
       ? { orchestratorTurn: orchestrator.currentTurn() }
       : {}),
     voice: voice?.state ?? { status: 'stopped' },
+    voiceSetup: voiceSetup.state,
+    voiceSetupDeclined: !voiceSetupAsk,
     voiceOn,
     dictating,
     globalMode: manager?.getGlobalMode() ?? config.defaultPermissionMode,
@@ -883,6 +921,10 @@ ipcMain.handle('voice-connect-info', (event) =>
 ipcMain.on('test-mode', (event) => {
   event.returnValue = TEST_MODE;
 });
+// Test mode hides the voice setup screen, except for a test of the screen.
+ipcMain.on('test-voice-setup', (event) => {
+  event.returnValue = TEST_MODE && process.env.VO_TEST_VOICE_SETUP === '1';
+});
 // Only the app's own window may act for the user.
 function fromApp(event: { sender: IpcMainEvent['sender'] }): boolean {
   return event.sender === mainWindow?.webContents;
@@ -984,12 +1026,28 @@ ipcMain.on('save-settings', (event, change: unknown) => {
   const sttBefore = config.speechToText;
   const patch = applyModelUpdate(parsed.data);
   if (!updateConfig(patch)) return;
-  // A speech model is loaded once per voice process: restart it to switch.
-  if (config.speechToText !== sttBefore && voice && (voiceOn || dictating)) {
-    const running = voice;
-    void running.stop().then(() => {
-      if (!quitting && (voiceOn || dictating)) running.start();
-    });
+  if (config.speechToText !== sttBefore) {
+    // The other engine's model may not be downloaded: ask, never fetch it
+    // behind the user's back (the voice process would).
+    const next = afterEngineSwitch(
+      voiceSetup.check().status === 'ready',
+      voiceOn || dictating,
+    );
+    if (next === 'ask') {
+      setVoiceMode('off');
+      voiceSetupAsk = true;
+      broadcast();
+    } else if (next === 'quiet') {
+      // Not now, and not saved: turning voice on asks (setVoiceMode).
+      voiceSetupAsk = false;
+      broadcast();
+    } else if (next === 'restart' && voice) {
+      // A speech model is loaded once per voice process: restart it to switch.
+      const running = voice;
+      void running.stop().then(() => {
+        if (!quitting && (voiceOn || dictating)) running.start();
+      });
+    }
   }
   if (parsed.data.theme !== undefined || parsed.data.uiScale !== undefined)
     applyLook();
@@ -1477,17 +1535,14 @@ function allowMicrophoneOnly(): void {
 // The voice process, made once and then started and stopped.
 function voiceProcess(): VoiceProcess {
   if (voice) return voice;
-  const where = voiceLocations({
-    packaged: app.isPackaged,
-    appPath: app.getAppPath(),
-    resourcesPath: process.resourcesPath,
-    userData: app.getPath('userData'),
-  });
   const made = new VoiceProcess({
-    voiceDir: where.voiceDir,
-    locateUv: () => findUv(existsSync, process.env.PATH, where.bundledUv),
-    extraEnv: where.voiceEnv,
-    bundledUv: where.bundledUv,
+    voiceDir: voicePlaces.voiceDir,
+    locateUv: () => findUv(existsSync, process.env.PATH, voicePlaces.bundledUv),
+    extraEnv: voiceEnvExtra,
+    bundledUv: voicePlaces.bundledUv,
+    // Setup installed the packages without them: asking for them again
+    // would need the network at every start.
+    noDev: app.isPackaged,
     allowedOrigin: appOrigin(appPage),
     kokoroVoice: config.kokoroVoice,
     speechToText: () => config.speechToText,
@@ -1515,6 +1570,13 @@ let askedForMic = false;
 // which frees the microphone and its memory.
 function setVoiceMode(mode: 'off' | 'dictation' | 'conversation'): void {
   if (quitting) return;
+  // Without the voice models voice can't start: show the setup screen again
+  // (so the user can download them) instead.
+  if (mode !== 'off' && voiceSetup.check().status !== 'ready') {
+    voiceSetupAsk = true;
+    broadcast();
+    return;
+  }
   const wasSpeaking = voiceOn;
   voiceOn = mode === 'conversation';
   dictating = mode === 'dictation';
@@ -1542,6 +1604,27 @@ function setVoice(on: boolean): void {
 ipcMain.on('set-voice', (event, on: unknown) => {
   if (!fromApp(event) || typeof on !== 'boolean') return;
   setVoice(on);
+});
+
+// The voice setup: all three only for the app's own window, and none takes
+// an argument.
+ipcMain.handle('start-voice-setup', (event) => {
+  // Also on a healthy install: it checks every file again (Settings, Repair).
+  if (!fromApp(event)) return;
+  void voiceSetup.run().catch(() => {});
+});
+
+ipcMain.handle('decline-voice-setup', (event) => {
+  if (!fromApp(event)) return;
+  voiceSetupAsk = false;
+  updateConfig({ voiceSetupDeclined: true });
+  // After a failed attempt, back to "not set up".
+  if (voiceSetup.state.status === 'error') voiceSetup.check();
+  broadcast();
+});
+
+ipcMain.handle('cancel-voice-setup', (event) => {
+  if (fromApp(event)) voiceSetup.cancel();
 });
 
 ipcMain.on('set-dictation', (event, on: unknown) => {
@@ -1615,6 +1698,7 @@ app.whenReady().then(() => {
 // stop() also cancels a restart that was waiting to run.
 app.on('before-quit', (event) => {
   bridge.disconnect();
+  voiceSetup.cancel();
   orchestrator?.close();
   manager?.closeAll();
   chatHistory?.flush();

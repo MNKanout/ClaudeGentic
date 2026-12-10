@@ -22,7 +22,9 @@ export function loadSdk(): Promise<Sdk> {
 // A packaged app does not ship the SDK's own copy of Claude Code (it is
 // proprietary), so every session runs the user's installed `claude` instead.
 // `locate` is asked at each start, so Claude Code installed later is found
-// without restarting the app. Without a path the SDK uses its own.
+// without restarting the app. `locate` returns undefined to let the SDK use
+// its own copy, or throws to refuse the start (the app does this when no
+// `claude` is installed).
 export function withClaudeCodePath<P extends { options: object }, R>(
   queryFn: (params: P) => R,
   locate: () => string | undefined,

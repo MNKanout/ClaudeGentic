@@ -454,7 +454,13 @@ async def main() -> int:
         paths = await asyncio.to_thread(ensure_models, True, stt)
     except ModelError as e:
         logger.error(str(e))
-        if stt == "parakeet":
+        if os.environ.get("VO_PACKAGED") == "1":
+            # The app has no terminal to point at: it can download them itself.
+            text = (
+                "The speech models are missing or damaged. "
+                "In Settings, under Voice setup, choose Repair."
+            )
+        elif stt == "parakeet":
             text = (
                 "The speech models are missing or damaged. To download them: "
                 "cd voice && uv run python models.py. "

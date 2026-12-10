@@ -15,12 +15,14 @@ import {
   type SpeechToText,
   type Theme,
   UI_SCALES,
+  type VoiceSetupState,
 } from '../shared/types';
 import { MODE_NAME } from './AgentCard';
 import { Dropdown } from './Dropdown';
 import { Segmented } from './Segmented';
 import { Stepper } from './Stepper';
 import { XIcon } from './icons';
+import { setupPercent } from './VoiceSetup';
 
 // Bypass is never global: it is set on one card at a time.
 const GLOBAL_MODES: Mode[] = ['manual', 'acceptEdits', 'auto'];
@@ -43,6 +45,23 @@ const SCALE_OPTIONS = UI_SCALES.map((value) => ({
   label: `${Math.round(value * 100)}%`,
 }));
 
+function setupLabel(setup: VoiceSetupState): string {
+  switch (setup.status) {
+    case 'ready':
+      return 'Ready';
+    case 'needed':
+      return 'Not set up';
+    case 'error':
+      return 'Failed';
+    case 'running': {
+      const percent = setupPercent(setup);
+      return percent === undefined ? 'Installing…' : `Downloading ${percent}%`;
+    }
+    default:
+      return 'Checking…';
+  }
+}
+
 // The Settings panel. Changes are saved to the config file at once and apply
 // to the next agent started.
 export function Settings({
@@ -50,12 +69,14 @@ export function Settings({
   settings,
   globalMode,
   availableModels,
+  voiceSetup,
   onClose,
 }: {
   auth: AuthState;
   settings: SettingsState;
   globalMode: Mode;
   availableModels: ModelOption[];
+  voiceSetup: VoiceSetupState;
   onClose?: () => void;
 }) {
   // Clicks on − and + add up; the value is saved once they stop.
@@ -245,8 +266,44 @@ export function Settings({
             />
             <p className="setting-help">
               Parakeet is much faster. Whisper is the earlier model. Switching
-              restarts voice (about 10 seconds); a model downloads the first
-              time it is used (Parakeet about 2.5 GB, Whisper about 1.6 GB).
+              restarts voice (about 10 seconds). Each model is downloaded in the
+              voice setup (Parakeet about 2.5 GB, Whisper about 1.6 GB).
+            </p>
+          </div>
+        </div>
+        <div className="setting-row">
+          <span className="setting-name">Voice setup</span>
+          <div className="setting-control-stack">
+            <div className="provider-summary-row">
+              <span
+                className="provider-summary"
+                data-testid="voice-setup-status"
+              >
+                {setupLabel(voiceSetup)}
+              </span>
+              {(voiceSetup.status === 'needed' ||
+                voiceSetup.status === 'error' ||
+                voiceSetup.status === 'ready') && (
+                <div className="setting-actions">
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => void window.api.startVoiceSetup()}
+                    data-testid={
+                      voiceSetup.status === 'ready'
+                        ? 'voice-setup-repair'
+                        : 'voice-setup-start'
+                    }
+                  >
+                    {voiceSetup.status === 'ready' ? 'Repair' : 'Set up voice'}
+                  </button>
+                </div>
+              )}
+            </div>
+            <p className="setting-help">
+              The speech models and Python packages voice runs on, on this Mac
+              only (about 4 GB). Repair checks every file again, and downloads
+              again what is missing or damaged.
             </p>
           </div>
         </div>

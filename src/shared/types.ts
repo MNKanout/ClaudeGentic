@@ -1,5 +1,7 @@
 // Types shared by the main process (Node) and the renderer (React).
 
+import type { LocalExtras } from './localExtras';
+
 // Thinking / reasoning effort levels.
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
@@ -323,6 +325,8 @@ export type Settings = {
   orchestratorEffort?: EffortLevel;
   agentModel?: string;
   agentEffort?: EffortLevel;
+  // What local agents get on top of their lean start.
+  localExtras?: LocalExtras;
 };
 
 export type SettingsChange = {
@@ -334,6 +338,8 @@ export type SettingsChange = {
   orchestratorEffort?: EffortLevel | null;
   agentModel?: string | null;
   agentEffort?: EffortLevel | null;
+  // Only the switches that changed.
+  localExtras?: Partial<LocalExtras>;
 };
 
 // --- The Plugins view (what's installed in the user's Claude Code) ---------

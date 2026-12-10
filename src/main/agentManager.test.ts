@@ -9,9 +9,12 @@ import {
   type QueryFn,
   fullInput,
   inputExtras,
+  leadBrief,
+  localAgentOptions,
   settleWaiting,
   waitingLine,
 } from './agentManager';
+import { DEFAULT_LOCAL_EXTRAS, type LocalExtras } from '../shared/localExtras';
 import type { EffortLevel } from '../shared/types';
 import { NAMES } from '../shared/agentLook';
 import type { KeptThread } from './chatHistory';
@@ -5394,5 +5397,159 @@ describe('AgentManager in Local mode', () => {
     await tick();
     expect(sessions[3].options.resume).toBeUndefined();
     expect(sessions[3].options.model).toBe('opus');
+  });
+});
+
+describe('AgentManager: lean local agents', () => {
+  const LOCAL = { url: 'http://localhost:1234', model: 'qwen' };
+  const LEAN = ['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep'];
+  const run = {
+    plugins: [{ type: 'local' as const, path: '/p', skipMcpDiscovery: true }],
+    mcpServers: {
+      plugin_x: { type: 'stdio' as const, command: 'python3', args: ['x.py'] },
+    },
+    readDirs: ['/p'],
+    remote: [],
+    labels: { plugin_x: 'The X plugin' },
+  };
+  const launch = (extras?: Partial<LocalExtras>, project = 'tiny') => {
+    const { queryFn, sessions } = fakeQuery();
+    new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      plugins: () => run,
+      localModel: (name) => (name === 'tiny' ? LOCAL : undefined),
+      ...(extras
+        ? { localExtras: () => ({ ...DEFAULT_LOCAL_EXTRAS, ...extras }) }
+        : {}),
+    }).start(project, `/dev/${project}`, 'task');
+    return sessions[0].options;
+  };
+
+  it('starts a local agent with the lean tools, no settings and no plugins', () => {
+    for (const options of [launch(), launch({})]) {
+      expect(options.tools).toEqual(LEAN);
+      expect(options.settingSources).toEqual([]);
+      expect(options.plugins).toBeUndefined();
+      expect(options.mcpServers).toBeUndefined();
+      expect(options.mcpServersDelivery).toBeUndefined();
+      expect(options.strictMcpConfig).toBe(true);
+      expect(options.sandbox?.filesystem?.allowRead).not.toContain('/p');
+      // The rest stays as for every agent.
+      expect(options.permissionMode).toBe('default');
+      expect(options.hooks?.PreToolUse).toHaveLength(1);
+    }
+  });
+
+  it('adds only the tool of each extra', () => {
+    expect(launch({ web: true }).tools).toEqual([...LEAN, 'WebFetch']);
+    expect(launch({ helpers: true }).tools).toEqual([...LEAN, 'Agent']);
+    expect(launch({ skills: true }).tools).toEqual([...LEAN, 'Skill']);
+    expect(launch({ claudeMd: true }).tools).toEqual(LEAN);
+    expect(launch({ plugins: true }).tools).toEqual(LEAN);
+  });
+
+  it('loads Claude Code settings (CLAUDE.md, skills) only with Skills or CLAUDE.md on', () => {
+    expect(launch({ web: true }).settingSources).toEqual([]);
+    expect('settingSources' in launch({ claudeMd: true })).toBe(false);
+    expect('settingSources' in launch({ skills: true })).toBe(false);
+  });
+
+  it('passes the allowed plugins, their folders and labels only with Plugins on', () => {
+    const options = launch({ plugins: true });
+    expect(options.plugins).toEqual(run.plugins);
+    expect(options.mcpServers).toEqual(run.mcpServers);
+    expect(options.mcpServersDelivery).toBe('initialize');
+    expect(options.sandbox?.filesystem?.allowRead).toContain('/p');
+    expect(options.settingSources).toEqual([]);
+  });
+
+  it('keeps the plugin labels for approval cards only with Plugins on', () => {
+    const labelsOf = (extras: Partial<LocalExtras>) => {
+      const { queryFn } = fakeQuery();
+      const manager = new AgentManager(queryFn, {
+        globalMode: 'manual',
+        projectModes: {},
+        rules: () => ({ deny: [], ask: [] }),
+        billing: () => undefined,
+        plugins: () => run,
+        localModel: () => LOCAL,
+        localExtras: () => ({ ...DEFAULT_LOCAL_EXTRAS, ...extras }),
+      });
+      manager.start('tiny', '/dev/tiny', 'task');
+      return (
+        manager as unknown as {
+          agents: Map<string, { serverLabels: Record<string, string> }>;
+        }
+      ).agents.get('tiny')?.serverLabels;
+    };
+    expect(labelsOf({ plugins: true })).toEqual(run.labels);
+    expect(labelsOf({})).toEqual({});
+  });
+
+  it('leaves a Claude agent exactly as it was, whatever the extras', () => {
+    const strip = (o: object) =>
+      JSON.parse(JSON.stringify(o)) as Record<string, unknown>;
+    const plain = launch(undefined, 'billing');
+    const withExtras = launch(
+      { web: true, helpers: true, skills: true, plugins: true },
+      'billing',
+    );
+    expect(strip(withExtras)).toEqual(strip(plain));
+    expect('tools' in plain).toBe(false);
+    expect('settingSources' in plain).toBe(false);
+  });
+
+  it('reads the extras at every start', () => {
+    let extras: LocalExtras = { ...DEFAULT_LOCAL_EXTRAS };
+    const { queryFn, sessions } = fakeQuery();
+    const manager = new AgentManager(queryFn, {
+      globalMode: 'manual',
+      projectModes: {},
+      rules: () => ({ deny: [], ask: [] }),
+      billing: () => undefined,
+      plugins: () => run,
+      localModel: () => LOCAL,
+      localExtras: () => extras,
+    });
+    manager.start('tiny', '/dev/tiny', 'task');
+    extras = { ...extras, web: true, plugins: true };
+    manager.start('tiny', '/dev/tiny', 'task', { newAgent: true });
+    expect(sessions[0].options.tools).toEqual(LEAN);
+    expect(sessions[1].options.tools).toEqual([...LEAN, 'WebFetch']);
+    expect(sessions[1].options.plugins).toEqual(run.plugins);
+  });
+
+  it('only tells a lead about the Agent tool when it has it', () => {
+    expect(launch().systemPrompt).not.toMatchObject({
+      append: expect.stringContaining('Agent tool'),
+    });
+    expect(launch({ helpers: true }).systemPrompt).toMatchObject({
+      append: expect.stringContaining('Agent tool'),
+    });
+    expect(launch(undefined, 'billing').systemPrompt).toMatchObject({
+      append: leadBrief('billing'),
+    });
+    expect(leadBrief('x')).toBe(leadBrief('x', true));
+    expect(leadBrief('x', false)).not.toContain('helpers');
+    expect(leadBrief('x', false)).toContain('Findings:');
+  });
+
+  it('decides tools and settings in localAgentOptions', () => {
+    expect(localAgentOptions(DEFAULT_LOCAL_EXTRAS)).toEqual({
+      tools: LEAN,
+      settingSources: [],
+    });
+    expect(
+      localAgentOptions({
+        web: true,
+        helpers: true,
+        claudeMd: true,
+        skills: true,
+        plugins: true,
+      }),
+    ).toEqual({ tools: [...LEAN, 'WebFetch', 'Agent', 'Skill'] });
   });
 });

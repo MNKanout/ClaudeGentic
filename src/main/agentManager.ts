@@ -32,6 +32,7 @@ import type {
   ModelOption,
   SlashCommandView,
 } from '../shared/types';
+import { DEFAULT_LOCAL_EXTRAS, type LocalExtras } from '../shared/localExtras';
 import { MODES } from '../shared/types';
 import { NAMES } from '../shared/agentLook';
 import type { RawModelInfo } from '../shared/models';
@@ -245,6 +246,9 @@ export type ModeSettings = {
   // The local model agents run on instead of the Max plan, in Local mode
   // (undefined: the Max plan). Read at every start.
   localModel?: (project: string) => LocalModel | undefined;
+  // What a local agent gets on top of its lean start (Settings). Read at
+  // every start. Missing: none of it.
+  localExtras?: () => LocalExtras;
 };
 
 export type ModeChange = 'click' | 'voice';
@@ -345,6 +349,7 @@ export class AgentManager extends EventEmitter {
   private plugins: () => PluginRun;
   private history: (project: string) => ThreadStore | undefined;
   private localModel: (project: string) => LocalModel | undefined;
+  private localExtras: () => LocalExtras;
   // Set by closeAll (the app is quitting): nothing is announced after it.
   private closing = false;
 
@@ -388,6 +393,7 @@ export class AgentManager extends EventEmitter {
     this.plugins = settings.plugins ?? (() => NO_PLUGINS);
     this.history = settings.history ?? (() => undefined);
     this.localModel = settings.localModel ?? (() => undefined);
+    this.localExtras = settings.localExtras ?? (() => DEFAULT_LOCAL_EXTRAS);
     this.limits = settings.limits;
     this.nameCursor =
       settings.nameStart ?? Math.floor(Math.random() * NAMES.length);
@@ -855,13 +861,17 @@ export class AgentManager extends EventEmitter {
     // and they start no tool servers (MCP) from files: a server is its own
     // program, outside the sandbox, and a project's .mcp.json is a file an
     // agent can write for the next agent in that folder to start.
+    // A local agent is the exception: it starts lean (localAgentOptions).
     // Never start a session whose settings could bill a paid backend.
     const risk = this.billing(cwd, Boolean(agent.local));
     if (risk) throw new Error(risk);
     const { deny, ask } = this.rules(cwd);
     // The user's allowed plugins: their skills, agents, hooks and tool
-    // servers, and read-only access to their own folders.
-    const run = this.plugins();
+    // servers, and read-only access to their own folders (a local agent
+    // only with the Plugins extra).
+    const extras = agent.local ? this.localExtras() : undefined;
+    const lean = extras && localAgentOptions(extras);
+    const run = extras && !extras.plugins ? NO_PLUGINS : this.plugins();
     agent.readDirs = run.readDirs;
     // So a shell command may name those folders without the read block
     // asking in every mode (readAllowRules). None without a plugin.
@@ -884,6 +894,9 @@ export class AgentManager extends EventEmitter {
         ...(agent.local
           ? { title: agent.view.task || agent.view.project }
           : {}),
+        // Lean tools and no Claude Code settings (skills, CLAUDE.md) for a
+        // local agent, unless Settings adds them back.
+        ...lean,
         // A lead on a local model gets the local server and a dummy token
         // on top: never another host, never the Max login (localModelEnv).
         env: (() => {
@@ -901,7 +914,7 @@ export class AgentManager extends EventEmitter {
         systemPrompt: {
           type: 'preset',
           preset: 'claude_code',
-          append: leadBrief(agent.view.project),
+          append: leadBrief(agent.view.project, extras?.helpers ?? true),
         },
         // An explicit mode: a project's own settings may not pick one for
         // an agent started by voice.
@@ -2166,13 +2179,41 @@ export function settleWaiting(activity: ActivityEntry[]): ActivityEntry[] {
   return kept.reverse();
 }
 
+// What makes a local agent lean: only the tools that matter (the rest cost
+// tokens a small model has to read before the user speaks), and no Claude
+// Code settings sources (no skills, no CLAUDE.md) unless Settings adds them
+// back. Without `settingSources` Claude Code reads them all, as on Claude.
+export function localAgentOptions(
+  extras: LocalExtras,
+): Pick<Options, 'tools' | 'settingSources'> {
+  return {
+    tools: [
+      'Bash',
+      'Read',
+      'Edit',
+      'Write',
+      'Glob',
+      'Grep',
+      ...(extras.web ? ['WebFetch'] : []),
+      ...(extras.helpers ? ['Agent'] : []),
+      ...(extras.skills ? ['Skill'] : []),
+    ],
+    ...(extras.skills || extras.claudeMd ? {} : { settingSources: [] }),
+  };
+}
+
 // What every agent is told about its place: the one lead (mini boss) of its
 // project or chat. The main orchestrator hands it the user's work and reads
 // its report to the user; it hands parts to its own helpers (Claude Code's
 // sub agents), whose full results come back to it.
-export function leadBrief(project: string): string {
-  return `You are the lead agent for "${project}" in ClaudeGentic, a voice app. The user talks to a main orchestrator, which hands work to one lead per project or chat: you. Messages come from the user directly, or from the orchestrator on their behalf.
-- For work that splits into independent parts, or needs a fresh context, hand those parts to helpers with the Agent tool. They work in this same folder, and their full results come back to you. Do small or tightly linked work yourself.
+// Without the Agent tool (a local agent without Helpers) it says nothing
+// of helpers.
+export function leadBrief(project: string, helpers = true): string {
+  const helpersLine = helpers
+    ? `
+- For work that splits into independent parts, or needs a fresh context, hand those parts to helpers with the Agent tool. They work in this same folder, and their full results come back to you. Do small or tightly linked work yourself.`
+    : '';
+  return `You are the lead agent for "${project}" in ClaudeGentic, a voice app. The user talks to a main orchestrator, which hands work to one lead per project or chat: you. Messages come from the user directly, or from the orchestrator on their behalf.${helpersLine}
 - When you finish a piece of work (not a quick answer), end your reply with a short report in plain words:
   Findings: what you found or did, the important parts only.
   Decisions needed: numbered questions only the user can answer, or "none".

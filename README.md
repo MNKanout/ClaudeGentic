@@ -70,7 +70,16 @@ flowchart TB
 
 The app is an Electron app in TypeScript and React. Every agent is a Claude Code session run through the Claude Agent SDK, locked to its project folder. The voice process is a Python Pipecat pipeline that runs Parakeet and Kokoro on the Mac's GPU, and the app starts it only while you use voice.
 
-## Quick start
+## Download
+
+You need a Mac with Apple Silicon (macOS 13.5 or later), [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) installed, and a Claude Pro or Max subscription.
+
+1. Download `ClaudeGentic-<version>-arm64.dmg` from the [latest release](https://github.com/MNKanout/ClaudeGentic/releases/latest).
+2. Open it and drag **ClaudeGentic** onto **Applications**.
+3. Open the app. It isn't notarized by Apple yet, so macOS stops it the first time. Open **System Settings → Privacy & Security** and click **Open Anyway**.
+4. Sign in when the app asks. It then offers to set up voice: about 4 GB, downloaded once.
+
+## Quick start (from source)
 
 You need a Mac with Apple Silicon, Node 24 and a Claude Pro or Max subscription. The first setup downloads about 3 GB of speech models, once.
 
